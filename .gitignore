@@ -1,0 +1,7 @@
+# Built binary
+/detective
+/dist/
+
+# Local configuration, which points at real endpoints and secrets
+/detective.yaml
+*.local.yaml

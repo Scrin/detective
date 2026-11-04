@@ -1,0 +1,103 @@
+// Command detective finds anomalies in an LGTM stack and reports the few that matter.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	_ "time/tzdata" // the configured timezone must load in images without zoneinfo
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/version"
+)
+
+const defaultConfigPath = "detective.yaml"
+
+type command struct {
+	name    string
+	summary string
+	run     func(ctx context.Context, args []string, stdout io.Writer) error
+}
+
+var commands = []command{
+	{"check", "connect to every configured backend and report what works", runCheck},
+	{"discover", "list entities and suggest an entities config", runDiscover},
+	{"probe", "test the LLM endpoint's features and limits", runProbe},
+	{"version", "print the version", runVersion},
+}
+
+// errFailed means the command ran and reported failures; it sets a non-zero exit status without more output.
+var errFailed = errors.New("failed")
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		usage(stderr)
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
+	}
+	for _, c := range commands {
+		if c.name != args[0] {
+			continue
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := c.run(ctx, args[1:], stdout)
+		switch {
+		case err == nil:
+			return 0
+		case errors.Is(err, flag.ErrHelp):
+			return 0
+		case errors.Is(err, errFailed):
+			return 1
+		}
+		fmt.Fprintf(stderr, "detective %s: %v\n", c.name, err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "detective: unknown command %q\n\n", args[0])
+	usage(stderr)
+	return 2
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintf(w, "Usage: detective <command> [flags]\n\nCommands:\n")
+	for _, c := range commands {
+		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
+	}
+	fmt.Fprintf(w, "\nRun 'detective <command> -h' for a command's flags.\n")
+}
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet("detective "+name, flag.ContinueOnError)
+	return fs
+}
+
+func configFlag(fs *flag.FlagSet) *string {
+	return fs.String("config", defaultConfigPath, "configuration file")
+}
+
+func loadConfig(path string) (*config.Config, error) {
+	return config.Load(path)
+}
+
+func runVersion(_ context.Context, args []string, stdout io.Writer) error {
+	fs := newFlagSet("version")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(stdout, "detective %s\n", version.String())
+	return err
+}

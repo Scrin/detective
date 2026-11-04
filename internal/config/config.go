@@ -1,0 +1,466 @@
+// Package config loads and validates Detective's YAML configuration.
+//
+// Every outbound connection takes Prometheus's http_config block (github.com/prometheus/common/config),
+// so authentication and TLS work the way LGTM users already know from scrape and remote-write configs.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	pconfig "github.com/prometheus/common/config"
+	"github.com/prometheus/common/model"
+	"go.yaml.in/yaml/v3"
+)
+
+// Defaults for settings that are omitted.
+const (
+	DefaultSourceTimeout     = 30 * time.Second
+	DefaultLLMTimeout        = 3 * time.Minute
+	DefaultGrafanaOrgID      = 1
+	DefaultMaxPerDay         = 5
+	DefaultRequestsPerMinute = 10
+	DefaultLLMMaxRetries     = 5
+)
+
+// Config is the root of the configuration file.
+type Config struct {
+	// Timezone is where the environment's schedules run, for seasonal baselines.
+	Timezone      string         `yaml:"timezone"`
+	Sources       Sources        `yaml:"sources"`
+	Alertmanagers []Alertmanager `yaml:"alertmanagers"`
+	Entities      Entities       `yaml:"entities"`
+	LLM           *LLM           `yaml:"llm"`
+	Notify        Notify         `yaml:"notify"`
+
+	// Location is Timezone, loaded.
+	Location *time.Location `yaml:"-"`
+}
+
+// Sources are the backends Detective reads from.
+type Sources struct {
+	Loki       *Source  `yaml:"loki"`
+	Prometheus *Source  `yaml:"prometheus"`
+	Tempo      *Source  `yaml:"tempo"`
+	Grafana    *Grafana `yaml:"grafana"`
+}
+
+// Source is a backend reached either directly at URL, or through Grafana's datasource proxy.
+type Source struct {
+	URL                  string                   `yaml:"url"`
+	GrafanaDatasourceUID string                   `yaml:"grafana_datasource_uid"`
+	HTTPConfig           pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout              model.Duration           `yaml:"timeout"`
+}
+
+// ViaGrafana reports whether the source is reached through Grafana's datasource proxy.
+func (s *Source) ViaGrafana() bool { return s.GrafanaDatasourceUID != "" }
+
+func (s *Source) UnmarshalYAML(unmarshal func(any) error) error {
+	*s = Source{HTTPConfig: pconfig.DefaultHTTPClientConfig, Timeout: model.Duration(DefaultSourceTimeout)}
+	type plain Source
+	return unmarshal((*plain)(s))
+}
+
+// Grafana is used for datasource lookups, short links, annotations and, optionally, as a proxy to the sources.
+type Grafana struct {
+	URL   string `yaml:"url"`
+	OrgID int64  `yaml:"org_id"`
+	// HTTPConfig carries a read-only (Viewer) credential.
+	HTTPConfig pconfig.HTTPClientConfig `yaml:"http_config"`
+	// AnnotationsHTTPConfig carries the credential that may write annotations (Editor in Grafana OSS).
+	// When nil, HTTPConfig is used for annotations too.
+	AnnotationsHTTPConfig *pconfig.HTTPClientConfig `yaml:"annotations_http_config"`
+	// DatasourceUIDs maps a source (loki, prometheus, tempo) to its Grafana datasource, for Explore links.
+	// Only needed where Grafana reaches a backend at a different URL than Detective does.
+	DatasourceUIDs map[string]string `yaml:"datasource_uids"`
+	Timeout        model.Duration    `yaml:"timeout"`
+}
+
+func (g *Grafana) UnmarshalYAML(unmarshal func(any) error) error {
+	*g = Grafana{
+		OrgID:      DefaultGrafanaOrgID,
+		HTTPConfig: pconfig.DefaultHTTPClientConfig,
+		Timeout:    model.Duration(DefaultSourceTimeout),
+	}
+	type plain Grafana
+	return unmarshal((*plain)(g))
+}
+
+// Alertmanager is one member of an Alertmanager cluster. Findings are sent to every configured member.
+type Alertmanager struct {
+	URL        string                   `yaml:"url"`
+	HTTPConfig pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout    model.Duration           `yaml:"timeout"`
+}
+
+func (a *Alertmanager) UnmarshalYAML(unmarshal func(any) error) error {
+	*a = Alertmanager{HTTPConfig: pconfig.DefaultHTTPClientConfig, Timeout: model.Duration(DefaultSourceTimeout)}
+	type plain Alertmanager
+	return unmarshal((*plain)(a))
+}
+
+// Entities configures how series and streams map onto entities.
+type Entities struct {
+	// Preset is kubernetes, compose or prometheus. Empty means prometheus.
+	Preset string `yaml:"preset"`
+	// Levels replaces the preset's label lists for every source. Empty lists keep the preset's.
+	Levels Levels `yaml:"levels"`
+	// Sources replaces label lists per source (loki, metrics, traces), on top of Levels.
+	Sources map[string]Levels `yaml:"sources"`
+	// PartitionLabels stay on the evidence but don't split entities, such as HA replica labels.
+	PartitionLabels []string `yaml:"partition_labels"`
+}
+
+// Levels are ordered label lists: the first label present on a series or stream wins.
+type Levels struct {
+	Scope    []string `yaml:"scope"`
+	Group    []string `yaml:"group"`
+	Workload []string `yaml:"workload"`
+}
+
+// LLM is the one OpenAI-compatible endpoint Detective uses.
+type LLM struct {
+	BaseURL string `yaml:"base_url"`
+	// APIKeyFile is sent as a Bearer token and re-read on every request.
+	APIKeyFile string `yaml:"api_key_file"`
+	Model      string `yaml:"model"`
+	// ClassifyModel is an optional cheaper model for log template classification.
+	ClassifyModel     string      `yaml:"classify_model"`
+	RequestsPerMinute float64     `yaml:"requests_per_minute"`
+	MaxRetries        int         `yaml:"max_retries"`
+	Features          LLMFeatures `yaml:"features"`
+	// ExtraBody is merged into every request body, for provider options such as OpenRouter's provider
+	// object or Qwen's chat_template_kwargs.
+	ExtraBody  map[string]any           `yaml:"extra_body"`
+	HTTPConfig pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout    model.Duration           `yaml:"timeout"`
+}
+
+// LLM feature settings, as reported by `detective probe`.
+const (
+	ToolsNative = "native"
+	ToolsPrompt = "prompt"
+
+	ResponseFormatJSONSchema = "json_schema"
+	ResponseFormatJSONObject = "json_object"
+	ResponseFormatNone       = "none"
+)
+
+// LLMFeatures says which OpenAI API features the endpoint honours.
+type LLMFeatures struct {
+	// Tools is native (OpenAI tool calling) or prompt (a JSON protocol in the prompt).
+	Tools string `yaml:"tools"`
+	// ResponseFormat is json_schema, json_object or none.
+	ResponseFormat string `yaml:"response_format"`
+}
+
+func (l *LLM) UnmarshalYAML(unmarshal func(any) error) error {
+	*l = LLM{
+		RequestsPerMinute: DefaultRequestsPerMinute,
+		MaxRetries:        DefaultLLMMaxRetries,
+		Features:          LLMFeatures{Tools: ToolsPrompt, ResponseFormat: ResponseFormatNone},
+		HTTPConfig:        pconfig.DefaultHTTPClientConfig,
+		Timeout:           model.Duration(DefaultLLMTimeout),
+	}
+	type plain LLM
+	return unmarshal((*plain)(l))
+}
+
+// Models returns the distinct configured models, the main model first.
+func (l *LLM) Models() []string {
+	if l.ClassifyModel == "" || l.ClassifyModel == l.Model {
+		return []string{l.Model}
+	}
+	return []string{l.Model, l.ClassifyModel}
+}
+
+// Notify configures where findings go.
+type Notify struct {
+	// Shadow keeps findings in the store and annotations only, with no Alertmanager notifications.
+	Shadow             bool               `yaml:"shadow"`
+	Alertmanager       NotifyAlertmanager `yaml:"alertmanager"`
+	GrafanaAnnotations NotifyAnnotations  `yaml:"grafana_annotations"`
+}
+
+// NotifyAlertmanager configures findings sent to Alertmanager.
+type NotifyAlertmanager struct {
+	MinSeverity    Severity `yaml:"min_severity"`
+	LLMMaxSeverity Severity `yaml:"llm_max_severity"`
+	MaxPerDay      int      `yaml:"max_per_day"`
+	// SeverityLabels maps Detective's severities to the values a routing tree expects.
+	SeverityLabels map[Severity]string `yaml:"severity_labels"`
+	ExtraLabels    map[string]string   `yaml:"extra_labels"`
+}
+
+// NotifyAnnotations configures findings written as Grafana annotations.
+type NotifyAnnotations struct {
+	Tags []string `yaml:"tags"`
+}
+
+// SeverityLabel returns the severity label value sent to Alertmanager for s.
+func (n *NotifyAlertmanager) SeverityLabel(s Severity) string {
+	if v, ok := n.SeverityLabels[s]; ok {
+		return v
+	}
+	return string(s)
+}
+
+// goTypeRE matches the Go type names YAML errors mention, which mean nothing to someone editing the file.
+var goTypeRE = regexp.MustCompile(` (in|into) type [\w.*\[\]]+`)
+
+// Default returns the configuration used for omitted settings.
+func Default() Config {
+	return Config{
+		Timezone: "UTC",
+		Notify: Notify{
+			Shadow: true,
+			Alertmanager: NotifyAlertmanager{
+				MinSeverity:    SeverityWarning,
+				LLMMaxSeverity: SeverityWarning,
+				MaxPerDay:      DefaultMaxPerDay,
+			},
+			GrafanaAnnotations: NotifyAnnotations{Tags: []string{"detective"}},
+		},
+	}
+}
+
+// Load reads, decodes and validates the file at path. Relative file paths in it resolve against its directory.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := Parse(b, filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Parse decodes and validates b. Relative file paths resolve against dir.
+func Parse(b []byte, dir string) (*Config, error) {
+	cfg := Default()
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return nil, errors.New(goTypeRE.ReplaceAllString(err.Error(), ""))
+	}
+	cfg.setDirectory(dir)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *Config) setDirectory(dir string) {
+	for _, s := range []*Source{c.Sources.Loki, c.Sources.Prometheus, c.Sources.Tempo} {
+		if s != nil {
+			s.HTTPConfig.SetDirectory(dir)
+		}
+	}
+	if g := c.Sources.Grafana; g != nil {
+		g.HTTPConfig.SetDirectory(dir)
+		g.AnnotationsHTTPConfig.SetDirectory(dir)
+	}
+	for i := range c.Alertmanagers {
+		c.Alertmanagers[i].HTTPConfig.SetDirectory(dir)
+	}
+	if l := c.LLM; l != nil {
+		l.APIKeyFile = pconfig.JoinDir(dir, l.APIKeyFile)
+		l.HTTPConfig.SetDirectory(dir)
+	}
+}
+
+// Validate checks the configuration and fills in derived values.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(field string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", field, err))
+		}
+	}
+
+	loc, err := time.LoadLocation(c.Timezone)
+	add("timezone", err)
+	c.Location = loc
+
+	g := c.Sources.Grafana
+	if g != nil {
+		add("sources.grafana", g.validate())
+	}
+	for name, s := range map[string]*Source{"loki": c.Sources.Loki, "prometheus": c.Sources.Prometheus, "tempo": c.Sources.Tempo} {
+		if s == nil {
+			continue
+		}
+		add("sources."+name, s.validate(g != nil))
+	}
+	for i := range c.Alertmanagers {
+		a := &c.Alertmanagers[i]
+		field := fmt.Sprintf("alertmanagers[%d]", i)
+		add(field, validateURL(a.URL))
+		add(field+".http_config", a.HTTPConfig.Validate())
+	}
+	add("entities", c.Entities.validate())
+	if c.LLM != nil {
+		add("llm", c.LLM.validate())
+	}
+	add("notify", c.Notify.validate())
+	return errors.Join(errs...)
+}
+
+func (s *Source) validate(haveGrafana bool) error {
+	switch {
+	case s.URL != "" && s.GrafanaDatasourceUID != "":
+		return errors.New("set either url or grafana_datasource_uid, not both")
+	case s.URL == "" && s.GrafanaDatasourceUID == "":
+		return errors.New("url or grafana_datasource_uid is required")
+	case s.ViaGrafana() && !haveGrafana:
+		return errors.New("grafana_datasource_uid needs sources.grafana")
+	}
+	if s.URL != "" {
+		if err := validateURL(s.URL); err != nil {
+			return err
+		}
+	}
+	if s.Timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	if err := s.HTTPConfig.Validate(); err != nil {
+		return fmt.Errorf("http_config: %w", err)
+	}
+	return nil
+}
+
+func (g *Grafana) validate() error {
+	if err := validateURL(g.URL); err != nil {
+		return err
+	}
+	if g.OrgID < 1 {
+		return errors.New("org_id must be 1 or greater")
+	}
+	if g.Timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	for k := range g.DatasourceUIDs {
+		if !slices.Contains([]string{"loki", "prometheus", "tempo"}, k) {
+			return fmt.Errorf("datasource_uids: unknown source %q (want loki, prometheus or tempo)", k)
+		}
+	}
+	if err := g.HTTPConfig.Validate(); err != nil {
+		return fmt.Errorf("http_config: %w", err)
+	}
+	if g.AnnotationsHTTPConfig != nil {
+		if err := g.AnnotationsHTTPConfig.Validate(); err != nil {
+			return fmt.Errorf("annotations_http_config: %w", err)
+		}
+	}
+	return nil
+}
+
+func (e *Entities) validate() error {
+	if e.Preset != "" && !slices.Contains(PresetNames, e.Preset) {
+		return fmt.Errorf("preset: unknown %q (want one of %s)", e.Preset, strings.Join(PresetNames, ", "))
+	}
+	for k := range e.Sources {
+		if !slices.Contains(EntitySources, k) {
+			return fmt.Errorf("sources: unknown source %q (want one of %s)", k, strings.Join(EntitySources, ", "))
+		}
+	}
+	return nil
+}
+
+func (l *LLM) validate() error {
+	if err := validateURL(l.BaseURL); err != nil {
+		return fmt.Errorf("base_url: %w", err)
+	}
+	if l.Model == "" {
+		return errors.New("model is required")
+	}
+	if l.RequestsPerMinute < 0 {
+		return errors.New("requests_per_minute must not be negative (0 means no pacing)")
+	}
+	if l.MaxRetries < 0 {
+		return errors.New("max_retries must not be negative")
+	}
+	if l.Timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	if !slices.Contains([]string{ToolsNative, ToolsPrompt}, l.Features.Tools) {
+		return fmt.Errorf("features.tools: unknown %q (want native or prompt)", l.Features.Tools)
+	}
+	if !slices.Contains([]string{ResponseFormatJSONSchema, ResponseFormatJSONObject, ResponseFormatNone}, l.Features.ResponseFormat) {
+		return fmt.Errorf("features.response_format: unknown %q (want json_schema, json_object or none)", l.Features.ResponseFormat)
+	}
+	if l.APIKeyFile != "" {
+		hc := &l.HTTPConfig
+		fromKeyFile := hc.Authorization != nil && hc.Authorization.CredentialsFile == l.APIKeyFile
+		if !fromKeyFile && (hc.Authorization != nil || hc.BasicAuth != nil || hc.OAuth2 != nil) {
+			return errors.New("set either api_key_file or authentication in http_config, not both")
+		}
+		hc.Authorization = &pconfig.Authorization{Type: "Bearer", CredentialsFile: l.APIKeyFile}
+	}
+	if err := l.HTTPConfig.Validate(); err != nil {
+		return fmt.Errorf("http_config: %w", err)
+	}
+	return nil
+}
+
+func (n *Notify) validate() error {
+	am := &n.Alertmanager
+	if err := am.MinSeverity.Validate(); err != nil {
+		return fmt.Errorf("alertmanager.min_severity: %w", err)
+	}
+	if err := am.LLMMaxSeverity.Validate(); err != nil {
+		return fmt.Errorf("alertmanager.llm_max_severity: %w", err)
+	}
+	if am.MaxPerDay < 0 {
+		return errors.New("alertmanager.max_per_day must not be negative (0 means no cap)")
+	}
+	for s, v := range am.SeverityLabels {
+		if err := s.Validate(); err != nil {
+			return fmt.Errorf("alertmanager.severity_labels: %w", err)
+		}
+		if v == "" {
+			return fmt.Errorf("alertmanager.severity_labels: empty value for %s", s)
+		}
+	}
+	for k := range am.ExtraLabels {
+		if !model.LegacyValidation.IsValidLabelName(k) {
+			return fmt.Errorf("alertmanager.extra_labels: invalid label name %q", k)
+		}
+		if k == "alertname" || k == "severity" {
+			return fmt.Errorf("alertmanager.extra_labels: %q is set by Detective", k)
+		}
+	}
+	return nil
+}
+
+func validateURL(s string) error {
+	if s == "" {
+		return errors.New("url is required")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("url %q: scheme must be http or https", s)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("url %q: host is missing", s)
+	}
+	if u.User != nil {
+		return fmt.Errorf("url %q: put credentials in http_config, not in the URL", u.Redacted())
+	}
+	return nil
+}

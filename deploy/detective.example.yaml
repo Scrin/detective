@@ -1,0 +1,74 @@
+# Detective example configuration. Every key shown; most are optional.
+# Relative file paths resolve against this file's directory.
+# Each http_config block is Prometheus's (https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config):
+# basic_auth, authorization, oauth2, tls_config, http_headers, proxy_url and so on, in any combination.
+# Files (passwords, tokens, certificates) are re-read, so rotating them needs no restart.
+
+timezone: UTC # where your schedules run, for seasonal baselines
+
+sources:
+  # Each source is reached directly at url, or through Grafana's datasource proxy with grafana_datasource_uid.
+  loki:
+    url: https://logs.example.com
+    http_config:
+      tls_config: # mTLS
+        cert_file: /run/secrets/loki-client.crt
+        key_file: /run/secrets/loki-client.key
+  prometheus: # the long-term store (Mimir, Thanos, ...), not a short-retention Prometheus
+    url: https://metrics.example.com/prometheus
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/metrics_password }
+  tempo:
+    url: https://traces.example.com
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/traces_password }
+      # http_headers: { X-Scope-OrgID: { values: [tenant-1] } }   # multi-tenant backends
+    timeout: 30s
+  grafana:
+    url: https://grafana.example.com
+    org_id: 1 # default: the main org
+    http_config: # a Viewer token: lookups, short links and proxy mode
+      authorization: { credentials_file: /run/secrets/grafana_token }
+    annotations_http_config: # an Editor token for writing annotations; omit to use the one above
+      authorization: { credentials_file: /run/secrets/grafana_annotations_token }
+    datasource_uids: { loki: loki-uid } # only where Grafana reaches a backend at another URL than Detective
+  # To reach a backend through Grafana instead:
+  # loki: { grafana_datasource_uid: loki-uid }
+
+alertmanagers: # every member of the cluster; findings go to each
+  - url: https://am1.example.com/alertmanager/
+    http_config: &am_auth
+      basic_auth: { username: detective, password_file: /run/secrets/am_password }
+  - url: https://am2.example.com/alertmanager/
+    http_config: *am_auth
+
+entities:
+  preset: compose # kubernetes, compose or prometheus; `detective discover` suggests one
+  partition_labels: [availability_zone] # HA replica or zone labels: kept on evidence, don't split entities
+  # levels: { workload: [container_name, unit] }   # replaces the preset's lists for every source
+  # sources:
+  #   loki: { workload: [container_name, unit, syslog_identifier, filename] }
+
+llm:
+  base_url: https://inference.example.com/v1
+  api_key_file: /run/secrets/llm_api_key
+  model: example-model
+  # classify_model: example-small-model   # optional, cheaper, for log template classification
+  requests_per_minute: 10 # the provider's limit; 0 turns pacing off
+  max_retries: 5 # on 429 and 5xx, honouring Retry-After
+  timeout: 3m
+  features: { tools: prompt, response_format: none } # `detective probe` tells what the endpoint supports
+  # extra_body passes provider options through, for example:
+  # extra_body: { chat_template_kwargs: { enable_thinking: false } }
+  # extra_body: { provider: { zdr: true, data_collection: deny, require_parameters: true } }
+
+notify:
+  shadow: true # store and annotate findings, but send nothing to Alertmanager
+  alertmanager:
+    min_severity: warning
+    llm_max_severity: warning # critical needs deterministic evidence
+    max_per_day: 5
+    # severity_labels: { critical: P1, warning: P2, info: P3 }   # if your routing tree uses another vocabulary
+    extra_labels: { source: detective }
+  grafana_annotations:
+    tags: [detective]

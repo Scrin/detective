@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/scrin/detective
+  GOLANGCI_LINT_VERSION: v2.15.0
+  # The image size budget, uncompressed.
+  IMAGE_MAX_MB: 25
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+      - name: Check formatting
+        run: golangci-lint fmt --diff
+      - name: Lint workflows
+        run: go tool actionlint
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test -race -shuffle=on ./...
+      - name: Check for vulnerabilities
+        run: go tool govulncheck ./...
+      - name: Build for amd64 and arm64
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o /dev/null ./cmd/detective
+          done
+
+  # Images are built only for master and tags, to save Actions minutes while the repo is private.
+  image:
+    if: github.event_name == 'push'
+    needs: [lint, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Only to run the arm64 image in the checks below; the build itself cross-compiles.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=edge,branch=master
+            type=sha,prefix=sha-
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+      - name: Check the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          ref="$IMAGE@$DIGEST"
+          for platform in linux/amd64 linux/arm64; do
+            docker pull --quiet --platform "$platform" "$ref"
+            arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")
+            user=$(docker image inspect --format '{{.Config.User}}' "$ref")
+            size=$(docker image inspect --format '{{.Size}}' "$ref")
+            echo "$platform: $arch, user $user, $((size / 1024 / 1024)) MB"
+            test "$arch" = "$platform"
+            test "$user" = "65532:65532"
+            test "$size" -le $((IMAGE_MAX_MB * 1024 * 1024))
+            docker run --rm --platform "$platform" "$ref" version
+            docker image rm "$ref"
+          done
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"

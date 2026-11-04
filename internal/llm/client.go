@@ -1,0 +1,333 @@
+// Package llm is a small client for one OpenAI-compatible chat completions endpoint: pacing to the
+// provider's request limit, and retries on 429 and 5xx. No SDK or framework.
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+)
+
+// Message is one chat message. Reasoning and ReasoningContent are only read from responses: servers put a
+// model's thinking in one or the other.
+type Message struct {
+	Role             string     `json:"role"`
+	Content          string     `json:"content"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	Reasoning        string     `json:"reasoning,omitempty"`
+}
+
+// ToolCall is a function call the model asks for.
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function FunctionCall `json:"function"`
+}
+
+// FunctionCall names the function and carries its arguments as a JSON string.
+type FunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// Tool is a function the model may call.
+type Tool struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction describes a callable function with a JSON Schema for its parameters.
+type ToolFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+// ResponseFormat asks for JSON output.
+type ResponseFormat struct {
+	Type       string      `json:"type"`
+	JSONSchema *JSONSchema `json:"json_schema,omitempty"`
+}
+
+// JSONSchema is a named schema for structured output.
+type JSONSchema struct {
+	Name   string         `json:"name"`
+	Schema map[string]any `json:"schema"`
+	Strict bool           `json:"strict,omitempty"`
+}
+
+// Request is a chat completion request.
+type Request struct {
+	Model          string          `json:"model"`
+	Messages       []Message       `json:"messages"`
+	Tools          []Tool          `json:"tools,omitempty"`
+	ToolChoice     any             `json:"tool_choice,omitempty"`
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	MaxTokens      int             `json:"max_tokens,omitempty"`
+	Temperature    *float64        `json:"temperature,omitempty"`
+	// Extra is merged into the body over the endpoint's extra_body, for per-request provider options.
+	Extra map[string]any `json:"-"`
+}
+
+// Response is a chat completion response.
+type Response struct {
+	ID      string   `json:"id"`
+	Model   string   `json:"model"`
+	Choices []Choice `json:"choices"`
+	Usage   Usage    `json:"usage"`
+
+	// Latency is the time of the successful attempt.
+	Latency time.Duration `json:"-"`
+	// Attempts counts tries, including retries.
+	Attempts int `json:"-"`
+	// Header holds the successful response's headers, such as rate-limit headers.
+	Header http.Header `json:"-"`
+}
+
+// Choice is one completion.
+type Choice struct {
+	Message      Message `json:"message"`
+	FinishReason string  `json:"finish_reason"`
+}
+
+// Usage counts tokens.
+type Usage struct {
+	PromptTokens            int `json:"prompt_tokens"`
+	CompletionTokens        int `json:"completion_tokens"`
+	TotalTokens             int `json:"total_tokens"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details,omitempty"`
+}
+
+// Message returns the first choice's message.
+func (r *Response) Message() Message {
+	if len(r.Choices) == 0 {
+		return Message{}
+	}
+	return r.Choices[0].Message
+}
+
+// Client sends chat completions to the configured endpoint.
+type Client struct {
+	ep         *conn.Endpoint
+	extraBody  map[string]any
+	maxRetries int
+	clock      clock.Clock
+	pacer      *pacer
+}
+
+// New returns a client for the endpoint in cfg.
+func New(cfg *config.LLM, clk clock.Clock) (*Client, error) {
+	ep, err := conn.New(conn.LLM, cfg.BaseURL, cfg.HTTPConfig, time.Duration(cfg.Timeout))
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		ep:         ep,
+		extraBody:  cfg.ExtraBody,
+		maxRetries: cfg.MaxRetries,
+		clock:      clk,
+		pacer:      newPacer(clk, cfg.RequestsPerMinute),
+	}, nil
+}
+
+// Endpoint returns the endpoint the client talks to.
+func (c *Client) Endpoint() *conn.Endpoint { return c.ep }
+
+// Chat sends req, waiting for its turn under the request limit and retrying on 429 and 5xx.
+func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
+	return c.chat(ctx, req, true, c.maxRetries)
+}
+
+// ChatOnce sends req immediately, once, without pacing or retries. It is for measuring the endpoint itself.
+func (c *Client) ChatOnce(ctx context.Context, req Request) (*Response, error) {
+	return c.chat(ctx, req, false, 0)
+}
+
+func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries int) (*Response, error) {
+	body, err := c.body(req)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		if pace {
+			if err := c.pacer.wait(ctx); err != nil {
+				return nil, err
+			}
+		}
+		start := c.clock.Now()
+		resp, retryAfter, err := c.send(ctx, body)
+		if err == nil {
+			resp.Latency = c.clock.Now().Sub(start)
+			resp.Attempts = attempt
+			return resp, nil
+		}
+		if !retryable(err) || attempt > maxRetries {
+			return nil, err
+		}
+		delay := backoff(attempt)
+		if retryAfter > 0 {
+			delay = retryAfter
+			c.pacer.holdUntil(c.clock.Now().Add(retryAfter))
+		}
+		if err := c.clock.Sleep(ctx, delay); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// body encodes req and merges the endpoint's extra_body and the request's Extra into it.
+func (c *Client) body(req Request) ([]byte, error) {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.extraBody) == 0 && len(req.Extra) == 0 {
+		return b, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	merge(m, c.extraBody)
+	merge(m, req.Extra)
+	return json.Marshal(m)
+}
+
+// merge copies src into dst, merging nested objects key by key.
+func merge(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			if dm, ok := dst[k].(map[string]any); ok {
+				merge(dm, sm)
+				continue
+			}
+			cp := map[string]any{}
+			merge(cp, sm)
+			dst[k] = cp
+			continue
+		}
+		dst[k] = v
+	}
+}
+
+func (c *Client) send(ctx context.Context, body []byte) (*Response, time.Duration, error) {
+	resp, err := c.ep.Do(ctx, http.MethodPost, "/chat/completions", nil, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if err := conn.CheckResponse(resp); err != nil {
+		return nil, retryAfter(resp.Header, c.clock.Now()), err
+	}
+	var r Response
+	if err := json.NewDecoder(io.LimitReader(resp.Body, conn.MaxResponseBytes)).Decode(&r); err != nil {
+		return nil, 0, &conn.DecodeError{URL: resp.Request.URL.Redacted(), ContentType: resp.Header.Get("Content-Type"), Err: err}
+	}
+	if len(r.Choices) == 0 {
+		return nil, 0, fmt.Errorf("response has no choices")
+	}
+	r.Header = resp.Header
+	return &r, 0, nil
+}
+
+// retryable reports whether a failed request is worth repeating: rate limits, server errors and network errors.
+func retryable(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if he, ok := errors.AsType[*conn.HTTPError](err); ok {
+		return he.StatusCode == http.StatusTooManyRequests || he.StatusCode >= 500
+	}
+	if _, ok := errors.AsType[*conn.DecodeError](err); ok {
+		return false
+	}
+	return true
+}
+
+// backoff is exponential from 2 s, capped at a minute, with jitter.
+func backoff(attempt int) time.Duration {
+	d := min(2*time.Second<<(attempt-1), time.Minute)
+	return d/2 + rand.N(d/2+1) //nolint:gosec // jitter needs no cryptographic randomness
+}
+
+// retryAfter reads Retry-After as seconds or an HTTP date, capped at five minutes.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	var d time.Duration
+	if s, err := strconv.ParseFloat(v, 64); err == nil {
+		d = time.Duration(s * float64(time.Second))
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = t.Sub(now)
+	}
+	return min(max(d, 0), 5*time.Minute)
+}
+
+// RateLimitHeaders returns the response headers that describe rate limits.
+func RateLimitHeaders(h http.Header) map[string]string {
+	out := map[string]string{}
+	for k, v := range h {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "ratelimit") || strings.Contains(lk, "rate-limit") || lk == "retry-after" {
+			out[lk] = strings.Join(v, ", ")
+		}
+	}
+	return out
+}
+
+// pacer spaces request starts evenly under a requests-per-minute limit.
+type pacer struct {
+	mu       sync.Mutex
+	clock    clock.Clock
+	interval time.Duration
+	next     time.Time
+}
+
+func newPacer(clk clock.Clock, perMinute float64) *pacer {
+	p := &pacer{clock: clk}
+	if perMinute > 0 {
+		p.interval = time.Duration(float64(time.Minute) / perMinute)
+	}
+	return p
+}
+
+// wait blocks until the next request may start, and reserves that slot.
+func (p *pacer) wait(ctx context.Context) error {
+	p.mu.Lock()
+	now := p.clock.Now()
+	start := now
+	if p.next.After(now) {
+		start = p.next
+	}
+	p.next = start.Add(p.interval)
+	p.mu.Unlock()
+	return p.clock.Sleep(ctx, start.Sub(now))
+}
+
+// holdUntil delays every later request until t, after the provider asked us to back off.
+func (p *pacer) holdUntil(t time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if t.After(p.next) {
+		p.next = t
+	}
+}
