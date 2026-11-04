@@ -1,0 +1,363 @@
+package inject_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inject"
+	"github.com/Scrin/detective/internal/inventory"
+)
+
+// The evaluation scenarios (plan §6), staged in a small synthetic stack: one host running a shop (api, worker), a
+// database and journald, with two weeks of ordinary history. Each scenario adds one fault and checks what the
+// pipeline makes of it before any LLM: one candidate, with the right signals and the right context attached.
+
+var (
+	loc, _ = time.LoadLocation("Europe/Helsinki")
+	day    = time.Date(2026, 11, 10, 0, 0, 0, 0, loc)
+	start  = day.AddDate(0, 0, -30)
+)
+
+type container struct {
+	project, name string
+	cpu           float64 // usual cores
+	lines         float64 // usual log lines a minute
+	line          func(m time.Time, i int) string
+}
+
+var containers = []container{
+	{"shop", "api", 0.6, 4, func(m time.Time, i int) string {
+		if m.Minute() == 17 && i == 0 {
+			return fmt.Sprintf(`level=error msg="upstream timeout after %dms"`, 3000+m.Hour())
+		}
+		return fmt.Sprintf(`level=info msg="GET /api/items/%d 200 %dms"`, m.Unix()%997+int64(i), 10+i)
+	}},
+	{"shop", "worker", 0.3, 2, func(m time.Time, i int) string {
+		return fmt.Sprintf(`level=info msg="processed job %d in %dms"`, m.Unix()+int64(i), 50+i)
+	}},
+	{"db", "postgres", 0.4, 1, func(m time.Time, _ int) string {
+		return fmt.Sprintf(`LOG:  checkpoint complete: wrote %d buffers`, m.Unix()%500)
+	}},
+}
+
+func labels(c container) map[string]string {
+	return map[string]string{"host": "web1", "compose_project": c.project, "container_name": c.name}
+}
+
+// world builds the ordinary stack. Faults replace its functions.
+func world() *inject.World {
+	w := &inject.World{Metrics: map[string][]inject.Series{}}
+	for _, c := range containers {
+		w.Metrics["cpu"] = append(w.Metrics["cpu"], inject.Series{Labels: labels(c), F: func(t time.Time) (float64, bool) {
+			return inject.Daily(t, loc, c.cpu, c.cpu/3, c.name), true
+		}})
+		w.Metrics["start"] = append(w.Metrics["start"], inject.Series{Labels: labels(c), F: func(time.Time) (float64, bool) {
+			return float64(start.Unix()), true
+		}})
+		w.Metrics["reload"] = append(w.Metrics["reload"], inject.Series{Labels: labels(c), F: func(time.Time) (float64, bool) {
+			return float64(start.Unix()), true
+		}})
+		img := labels(c)
+		img["image"] = "example/" + c.name + ":1.0"
+		w.Metrics["image"] = append(w.Metrics["image"], inject.Series{Labels: img, F: func(time.Time) (float64, bool) { return 1, true }})
+		w.Streams = append(w.Streams, inject.Stream{Labels: labels(c), Line: c.line, Rate: func(t time.Time) float64 {
+			return inject.Daily(t, loc, c.lines, c.lines/3, c.name+"/logs")
+		}})
+	}
+	w.Metrics["disk"] = []inject.Series{{Labels: map[string]string{"host": "web1", "mountpoint": "/data"}, F: func(t time.Time) (float64, bool) {
+		return 0.55 + 0.001*inject.Noise(t, "disk"), true
+	}}}
+	w.Streams = append(w.Streams, inject.Stream{
+		Labels: map[string]string{"host": "web1", "job": "systemd-journal", "unit": "systemd-journald.service"},
+		Rate: func(t time.Time) float64 {
+			if t.Minute()%10 == 0 {
+				return 1
+			}
+			return 0
+		},
+		Line: func(m time.Time, _ int) string {
+			return fmt.Sprintf("Runtime Journal (/run/log/journal/%x) is %d.0M", m.Unix()%4096, m.Hour())
+		},
+	})
+	return w
+}
+
+func signals() []config.Signal {
+	return []config.Signal{
+		{Name: "cpu", Description: "CPU cores a container uses", PromQL: "cpu", Detectors: []string{"deviation", "shift", "absence"}, Direction: "both", MinDelta: 0.2, Unit: "cores", Require: "workload"},
+		{Name: "disk", Description: "share of a filesystem's space in use", PromQL: "disk", Detectors: []string{"saturation"}, Limit: 1, Unit: "ratio", Keep: []string{"mountpoint"}},
+		{Name: "start", Description: "container start time", PromQL: "start", Detectors: []string{"restart"}, Restart: "start_time", Require: "workload"},
+		{Name: "image", Description: "a container's image", PromQL: "image", Detectors: []string{"version"}, VersionLabel: "image", Require: "workload"},
+		{Name: "reload", Description: "a container's configuration", PromQL: "reload", Detectors: []string{"reload"}},
+	}
+}
+
+func pipeline(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome {
+	t.Helper()
+	t.Parallel()
+	set := detect.NewSettings(config.DefaultDetect(), loc, time.Minute)
+	// A week of baselines and a few hours of log history are plenty for this small world, and keep the race
+	// detector's run short.
+	set.BaselineDays = 7
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	scopes := []config.Scope{{Name: "web1", Logs: `{host="web1"}`}}
+	out, err := inject.Pipeline(context.Background(), w, set, mapping, signals(), scopes, from, to, 6*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// only returns the one candidate that started within [from, to), failing if there isn't exactly one.
+func only(t *testing.T, out inject.Outcome, from, to time.Time) correlate.Candidate {
+	t.Helper()
+	var got []correlate.Candidate
+	for _, c := range out.Candidates {
+		if !c.Start.Before(from) && c.Start.Before(to) {
+			got = append(got, c)
+		}
+	}
+	if len(got) != 1 {
+		var titles []string
+		for _, c := range out.Candidates {
+			titles = append(titles, c.Start.In(loc).Format("01-02 15:04")+" "+c.Title)
+		}
+		t.Fatalf("want one candidate between %s and %s, got %d; all candidates:\n%s", from.In(loc).Format("01-02 15:04"), to.In(loc).Format("01-02 15:04"), len(got), strings.Join(titles, "\n"))
+	}
+	return got[0]
+}
+
+func has(c correlate.Candidate, detector, name string) bool {
+	return slices.ContainsFunc(c.Signals, func(s detect.Signal) bool {
+		return s.Detector == detector && (name == "" || strings.HasPrefix(s.Name, name)) && s.Entity.String() != ""
+	})
+}
+
+func hasChange(c correlate.Candidate, kind string) bool {
+	return slices.ContainsFunc(c.Changes, func(ch detect.Change) bool { return ch.Kind == kind })
+}
+
+func stream(w *inject.World, name string) *inject.Stream {
+	for i := range w.Streams {
+		if w.Streams[i].Labels["container_name"] == name || w.Streams[i].Labels["unit"] == name {
+			return &w.Streams[i]
+		}
+	}
+	panic("no stream " + name)
+}
+
+func series(w *inject.World, metric, name string) *inject.Series {
+	for i := range w.Metrics[metric] {
+		if w.Metrics[metric][i].Labels["container_name"] == name {
+			return &w.Metrics[metric][i]
+		}
+	}
+	panic("no series " + name)
+}
+
+func TestQuietDay(t *testing.T) {
+	out := pipeline(t, world(), day, day.Add(24*time.Hour))
+	if len(out.Candidates) != 0 {
+		for _, c := range out.Candidates {
+			t.Errorf("%s %s", c.Start.In(loc).Format("15:04"), c.Title)
+		}
+	}
+}
+
+func TestLogFloodDropsOthers(t *testing.T) {
+	// The api floods its log; journald rate-limits and the worker's lines get dropped.
+	at := day.Add(14 * time.Hour)
+	in := func(t time.Time) bool { return !t.Before(at) && t.Before(at.Add(time.Hour)) }
+	w := world()
+	api, worker, journald := stream(w, "api"), stream(w, "worker"), stream(w, "systemd-journald.service")
+	apiRate, apiLine, workerRate, jRate, jLine := api.Rate, api.Line, worker.Rate, journald.Rate, journald.Line
+	api.Rate = func(t time.Time) float64 {
+		if in(t) {
+			return 400
+		}
+		return apiRate(t)
+	}
+	api.Line = func(m time.Time, i int) string {
+		if in(m) {
+			return fmt.Sprintf(`level=info msg="cache refresh for key %d"`, i)
+		}
+		return apiLine(m, i)
+	}
+	worker.Rate = func(t time.Time) float64 {
+		if in(t) {
+			return 0
+		}
+		return workerRate(t)
+	}
+	journald.Rate = func(t time.Time) float64 {
+		if in(t) && t.Minute()%5 == 0 {
+			return 1
+		}
+		return jRate(t)
+	}
+	journald.Line = func(m time.Time, i int) string {
+		if in(m) {
+			return fmt.Sprintf("Suppressed %d messages from docker.service", 9000+m.Minute())
+		}
+		return jLine(m, i)
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at.Add(-time.Hour), at.Add(2*time.Hour))
+	if !has(c, "deviation", "log_volume") || !has(c, "signature", "log_suppression") {
+		t.Errorf("the flood and the suppression should be one candidate: %+v", c.Signals)
+	}
+	if p := c.Primary(); p.Detector != "signature" {
+		t.Errorf("primary = %s %s, want the suppression", p.Detector, p.Name)
+	}
+}
+
+func TestConfigChangeCutsLogVolume(t *testing.T) {
+	at := day.Add(11 * time.Hour)
+	w := world()
+	worker := stream(w, "worker")
+	rate := worker.Rate
+	worker.Rate = func(t time.Time) float64 {
+		if !t.Before(at) {
+			return 0
+		}
+		return rate(t)
+	}
+	reload := series(w, "reload", "worker")
+	reload.F = func(t time.Time) (float64, bool) {
+		if !t.Before(at.Add(-10 * time.Minute)) {
+			return float64(at.Add(-10 * time.Minute).Unix()), true
+		}
+		return float64(start.Unix()), true
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if dropped := has(c, "deviation", "log_volume") || has(c, "absence", "log_volume"); !dropped || !hasChange(c, detect.ChangeReload) {
+		t.Errorf("want the drop tied to the reload: signals %+v, changes %+v", c.Signals, c.Changes)
+	}
+}
+
+func TestNightlyJobBecomesRecurring(t *testing.T) {
+	// A new nightly job on the worker, from three nights before the test day.
+	first := day.AddDate(0, 0, -3)
+	w := world()
+	worker := stream(w, "worker")
+	rate := worker.Rate
+	worker.Rate = func(t time.Time) float64 {
+		l := t.In(loc)
+		if !t.Before(first) && l.Hour() == 3 && l.Minute() < 20 {
+			return 200
+		}
+		return rate(t)
+	}
+	out := pipeline(t, w, first, day.Add(24*time.Hour))
+	last := only(t, out, day.Add(3*time.Hour-10*time.Minute), day.Add(4*time.Hour))
+	if len(last.Recurrence) < 2 {
+		t.Errorf("by the fourth night it should be recognised as recurring: %d earlier nights, %q", len(last.Recurrence), last.Title)
+	}
+}
+
+func TestConfigChangeShiftsLevel(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "api")
+	f := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		v, ok := f(t)
+		if !t.Before(at) {
+			v += 1.2
+		}
+		return v, ok
+	}
+	img := series(w, "image", "api")
+	img.F = func(t time.Time) (float64, bool) { return 1, t.Before(at.Add(-5 * time.Minute)) }
+	newImg := map[string]string{"image": "example/api:1.1"}
+	for k, v := range labels(containers[0]) {
+		newImg[k] = v
+	}
+	w.Metrics["image"] = append(w.Metrics["image"], inject.Series{Labels: newImg, F: func(t time.Time) (float64, bool) { return 1, !t.Before(at.Add(-5 * time.Minute)) }})
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if changed := has(c, "shift", "cpu") || has(c, "deviation", "cpu"); !changed || !hasChange(c, detect.ChangeVersion) {
+		t.Errorf("want the CPU change tied to the new image: signals %+v, changes %+v", c.Signals, c.Changes)
+	}
+}
+
+func TestDiskFills(t *testing.T) {
+	// From the day before, the disk fills one percentage point an hour: full 45 hours later.
+	fill := day.AddDate(0, 0, -1)
+	w := world()
+	w.Metrics["disk"][0].F = func(t time.Time) (float64, bool) {
+		v := 0.55
+		if t.After(fill) {
+			v += 0.01 * t.Sub(fill).Hours()
+		}
+		return min(v, 1), true
+	}
+	full := fill.Add(45 * time.Hour)
+	out := pipeline(t, w, fill, full.Add(-2*time.Hour))
+	c := only(t, out, fill, full)
+	if !has(c, "saturation", "disk") || full.Sub(c.Start) < 18*time.Hour {
+		t.Errorf("want a forecast well before full: %s before, %+v", full.Sub(c.Start), c.Signals)
+	}
+	if !c.Critical {
+		t.Error("two hours from full, the forecast should justify critical")
+	}
+}
+
+func TestVersionBumpThenCrashLoop(t *testing.T) {
+	at := day.Add(15 * time.Hour)
+	w := world()
+	img := series(w, "image", "worker")
+	img.F = func(t time.Time) (float64, bool) { return 1, t.Before(at) }
+	newImg := map[string]string{"image": "example/worker:2.0"}
+	for k, v := range labels(containers[1]) {
+		newImg[k] = v
+	}
+	w.Metrics["image"] = append(w.Metrics["image"], inject.Series{Labels: newImg, F: func(t time.Time) (float64, bool) { return 1, !t.Before(at) }})
+	starts := []time.Time{start, at, at.Add(3 * time.Minute), at.Add(7 * time.Minute), at.Add(12 * time.Minute), at.Add(18 * time.Minute)}
+	series(w, "start", "worker").F = func(t time.Time) (float64, bool) {
+		cur := starts[0]
+		for _, s := range starts {
+			if !s.After(t) {
+				cur = s
+			}
+		}
+		return float64(cur.Unix()), true
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if !has(c, "restart", "start") || !hasChange(c, detect.ChangeVersion) {
+		t.Errorf("want the crash loop tied to the version bump: signals %+v, changes %+v", c.Signals, c.Changes)
+	}
+}
+
+func TestNewErrorAtLowVolume(t *testing.T) {
+	at := day.Add(20 * time.Hour)
+	w := world()
+	pg := stream(w, "postgres")
+	rate, line := pg.Rate, pg.Line
+	pg.Rate = func(t time.Time) float64 {
+		if !t.Before(at) && t.Before(at.Add(3*time.Minute)) {
+			return 1
+		}
+		return rate(t)
+	}
+	pg.Line = func(m time.Time, i int) string {
+		if !m.Before(at) && m.Before(at.Add(3*time.Minute)) {
+			return fmt.Sprintf(`ERROR:  could not read block %d in file "base/16384/2619": read only 0 of 8192 bytes`, 100+m.Minute())
+		}
+		return line(m, i)
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if !has(c, "template", "new/") {
+		t.Errorf("three lines of a new error should make a candidate: %+v", c.Signals)
+	}
+}

@@ -1,0 +1,429 @@
+// Package correlate groups related signals into candidates: one possible incident each, with the changes that
+// preceded it and whether it has happened at this time of day before.
+package correlate
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+)
+
+// Timing.
+const (
+	// Linger keeps a candidate open after its last signal ends, so a flapping problem stays one candidate.
+	Linger = 30 * time.Minute
+	// ChangeWindow is how far before a candidate changes are attached as possible causes.
+	ChangeWindow = 2 * time.Hour
+	// RecurrenceDays is how many previous days are checked for the same candidate at the same time of day.
+	RecurrenceDays = 7
+	// RecurrenceSlack is how far from the same time of day a previous occurrence may be.
+	RecurrenceSlack = time.Hour
+	// WaveWindow groups the same signal starting on many entities at once, such as every container a deploy
+	// recreated, or every probe a config change removed.
+	WaveWindow = 5 * time.Minute
+	// JoinWindow is how close in start time signals on neighbouring entities must be to join one candidate. Signals
+	// of the same workload join for as long as the candidate is open; neighbours only when they start together, so
+	// a long outage doesn't swallow everything else that happens on its host.
+	JoinWindow = 30 * time.Minute
+)
+
+// Candidate is a group of related signals: one possible incident.
+type Candidate struct {
+	ID string `json:"id"`
+	// Fingerprint identifies the same problem across occurrences: its primary signal's detector, name and series.
+	Fingerprint string    `json:"fingerprint"`
+	Start       time.Time `json:"start"`
+	// End is zero while the candidate is open.
+	End time.Time `json:"end,omitzero"`
+	// LastActive is when a signal of the candidate was last active.
+	LastActive time.Time       `json:"last_active"`
+	Signals    []detect.Signal `json:"signals"`
+	Changes    []detect.Change `json:"changes,omitempty"`
+	// Recurrence lists earlier days with the same fingerprint at about the same time of day.
+	Recurrence []time.Time `json:"recurrence,omitempty"`
+	// Critical means a signal justifies critical severity on its own.
+	Critical bool   `json:"critical,omitempty"`
+	Title    string `json:"title"`
+}
+
+// Open reports whether the candidate hasn't ended.
+func (c *Candidate) Open() bool { return c.End.IsZero() }
+
+func (c *Candidate) active() bool {
+	for _, s := range c.Signals {
+		if s.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// Primary returns the signal that best describes the candidate.
+func (c *Candidate) Primary() detect.Signal {
+	best := c.Signals[0]
+	for _, s := range c.Signals[1:] {
+		if rank(s) > rank(best) {
+			best = s
+		}
+	}
+	return best
+}
+
+// detectorRank orders detectors by how directly they point at a problem. A signature names the problem outright.
+var detectorRank = map[string]int{
+	detect.DetectorSignature:  7,
+	config.DetectorSaturation: 6,
+	config.DetectorHealth:     5,
+	config.DetectorRestart:    4,
+	detect.DetectorTemplate:   3,
+	config.DetectorAbsence:    3,
+	config.DetectorShift:      2,
+	config.DetectorDeviation:  1,
+}
+
+func rank(s detect.Signal) float64 {
+	r := float64(detectorRank[s.Detector]) * 1000
+	if s.Critical {
+		r += 10000
+	}
+	return r + min(s.Score, 999)
+}
+
+// Merge says that a signal linked two open candidates, and the newer was folded into the older.
+type Merge struct {
+	ID   string
+	Into string
+}
+
+// Correlator turns the engine's signals into candidates.
+type Correlator struct {
+	loc     *time.Location
+	open    []*Candidate
+	changes []detect.Change
+	// absorbed collects the candidates folded into others during one Update.
+	absorbed []absorbed
+	// seen holds the start times of earlier candidates by fingerprint, for recurrence.
+	seen map[string][]time.Time
+	seq  int
+}
+
+// New returns a correlator that measures time of day in loc.
+func New(loc *time.Location) *Correlator {
+	return &Correlator{loc: loc, seen: map[string][]time.Time{}}
+}
+
+// Remember loads the start times of earlier candidates, such as from storage, for recurrence.
+func (c *Correlator) Remember(starts map[string][]time.Time) {
+	for fp, ts := range starts {
+		c.seen[fp] = append(c.seen[fp], ts...)
+	}
+}
+
+type absorbed struct{ from, into *Candidate }
+
+// Update applies one evaluation's result, whose steps run up to now. It returns snapshots of the candidates that
+// opened and those that closed, and the earlier candidates that were folded into others, whose signals now show in
+// those. A candidate that opened and was folded within one Update is in neither list.
+func (c *Correlator) Update(res detect.Result, now time.Time) (opened, closed []Candidate, merged []Merge) {
+	c.absorbed = nil
+	type event struct {
+		at     time.Time
+		order  int
+		signal *detect.Signal
+		change *detect.Change
+		ended  bool
+	}
+	var events []event
+	for i := range res.Changes {
+		events = append(events, event{at: res.Changes[i].At, order: 0, change: &res.Changes[i]})
+	}
+	for i := range res.Opened {
+		events = append(events, event{at: res.Opened[i].Start, order: 1, signal: &res.Opened[i]})
+	}
+	for i := range res.Closed {
+		events = append(events, event{at: res.Closed[i].End, order: 2, signal: &res.Closed[i], ended: true})
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].at.Equal(events[j].at) {
+			return events[i].at.Before(events[j].at)
+		}
+		return events[i].order < events[j].order
+	})
+
+	isNew := map[*Candidate]bool{}
+	for _, ev := range events {
+		closed = append(closed, c.expire(ev.at)...)
+		switch {
+		case ev.change != nil:
+			c.addChange(*ev.change)
+		case ev.ended:
+			c.end(*ev.signal)
+		default:
+			if cand := c.add(*ev.signal); cand != nil {
+				isNew[cand] = true
+			}
+		}
+	}
+	closed = append(closed, c.expire(now)...)
+	gone := map[*Candidate]bool{}
+	for _, a := range c.absorbed {
+		gone[a.from] = true
+		if !isNew[a.from] {
+			merged = append(merged, Merge{ID: a.from.ID, Into: a.into.ID})
+		}
+	}
+	for cand := range isNew {
+		if cand.Open() && !gone[cand] {
+			opened = append(opened, c.snapshot(cand))
+		}
+	}
+	sort.Slice(opened, func(i, j int) bool { return opened[i].Start.Before(opened[j].Start) })
+	return opened, closed, merged
+}
+
+// Refresh replaces the snapshots of signals that are still active with newer ones, so open candidates carry their
+// signals' peaks, and a forecast that has come close enough to justify critical makes its candidate critical.
+func (c *Correlator) Refresh(active []detect.Signal) {
+	now := make(map[string]detect.Signal, len(active))
+	for _, s := range active {
+		now[s.ID+"@"+s.Start.String()] = s
+	}
+	for _, cand := range c.open {
+		for i, s := range cand.Signals {
+			if n, ok := now[s.ID+"@"+s.Start.String()]; ok && s.Active() {
+				cand.Signals[i] = n
+				cand.Critical = cand.Critical || n.Critical
+			}
+		}
+	}
+}
+
+// Open returns snapshots of the open candidates.
+func (c *Correlator) Open() []Candidate {
+	out := make([]Candidate, 0, len(c.open))
+	for _, cand := range c.open {
+		out = append(out, c.snapshot(cand))
+	}
+	return out
+}
+
+func (c *Correlator) snapshot(cand *Candidate) Candidate {
+	s := *cand
+	s.Signals = slices.Clone(cand.Signals)
+	s.Changes = slices.Clone(cand.Changes)
+	s.Recurrence = slices.Clone(cand.Recurrence)
+	p := s.Primary()
+	s.Title = p.Summary
+	if n := len(s.Signals) - 1; n > 0 {
+		s.Title += fmt.Sprintf(" (+%d related)", n)
+	}
+	return s
+}
+
+// add places a newly opened signal. It returns the candidate when the signal started a new one.
+func (c *Correlator) add(s detect.Signal) *Candidate {
+	var near []*Candidate
+	for _, cand := range c.open {
+		if slices.ContainsFunc(cand.Signals, func(o detect.Signal) bool { return live(o, s.Start) && linked(o, s) }) {
+			near = append(near, cand)
+		}
+	}
+	if len(near) == 0 {
+		c.seq++
+		cand := &Candidate{Start: s.Start, LastActive: s.Start, Signals: []detect.Signal{s}, Critical: s.Critical}
+		cand.Fingerprint = fingerprint(s)
+		cand.ID = fmt.Sprintf("%s@%d", cand.Fingerprint, s.Start.Unix())
+		cand.Recurrence = c.recurrence(cand.Fingerprint, s.Start)
+		c.attachChanges(cand, s.Entity, s.Start.Add(-ChangeWindow))
+		c.open = append(c.open, cand)
+		return cand
+	}
+	// Merge every linked candidate into the oldest.
+	into := near[0]
+	for _, other := range near[1:] {
+		into.Signals = append(into.Signals, other.Signals...)
+		for _, ch := range other.Changes {
+			if !slices.ContainsFunc(into.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
+				into.Changes = append(into.Changes, ch)
+			}
+		}
+		into.Critical = into.Critical || other.Critical
+		into.LastActive = laterOf(into.LastActive, other.LastActive)
+		c.open = slices.DeleteFunc(c.open, func(x *Candidate) bool { return x == other })
+		c.absorbed = append(c.absorbed, absorbed{from: other, into: into})
+	}
+	into.Signals = append(into.Signals, s)
+	into.Critical = into.Critical || s.Critical
+	into.LastActive = laterOf(into.LastActive, s.Start)
+	c.attachChanges(into, s.Entity, into.Start.Add(-ChangeWindow))
+	return nil
+}
+
+// end records that a signal ended.
+func (c *Correlator) end(s detect.Signal) {
+	for _, cand := range c.open {
+		for i := range cand.Signals {
+			if cand.Signals[i].ID == s.ID && cand.Signals[i].Start.Equal(s.Start) {
+				cand.Signals[i] = s
+				cand.Critical = cand.Critical || s.Critical
+				cand.LastActive = laterOf(cand.LastActive, s.End)
+				return
+			}
+		}
+	}
+}
+
+// expire closes candidates whose signals have all ended and stayed quiet for Linger.
+func (c *Correlator) expire(now time.Time) []Candidate {
+	var closed []Candidate
+	kept := c.open[:0]
+	for _, cand := range c.open {
+		if cand.active() || now.Sub(cand.LastActive) < Linger {
+			kept = append(kept, cand)
+			continue
+		}
+		cand.End = cand.LastActive
+		c.seen[cand.Fingerprint] = append(c.seen[cand.Fingerprint], cand.Start)
+		closed = append(closed, c.snapshot(cand))
+	}
+	c.open = kept
+	// Changes older than any open candidate's window can't be attached any more.
+	cut := now.Add(-ChangeWindow)
+	c.changes = slices.DeleteFunc(c.changes, func(ch detect.Change) bool { return ch.At.Before(cut) })
+	return closed
+}
+
+func (c *Correlator) addChange(ch detect.Change) {
+	c.changes = append(c.changes, ch)
+	for _, cand := range c.open {
+		if slices.ContainsFunc(cand.Signals, func(s detect.Signal) bool { return applies(ch, s.Entity) }) &&
+			!slices.ContainsFunc(cand.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
+			cand.Changes = append(cand.Changes, ch)
+		}
+	}
+}
+
+func (c *Correlator) attachChanges(cand *Candidate, e inventory.Entity, since time.Time) {
+	for _, ch := range c.changes {
+		if !ch.At.Before(since) && applies(ch, e) && !slices.ContainsFunc(cand.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
+			cand.Changes = append(cand.Changes, ch)
+		}
+	}
+	sort.Slice(cand.Changes, func(i, j int) bool { return cand.Changes[i].At.Before(cand.Changes[j].At) })
+}
+
+// recurrence lists earlier days on which the same fingerprint started at about the same local time.
+func (c *Correlator) recurrence(fp string, start time.Time) []time.Time {
+	var out []time.Time
+	local := start.In(c.loc)
+	for d := 1; d <= RecurrenceDays; d++ {
+		same := local.AddDate(0, 0, -d)
+		for _, t := range c.seen[fp] {
+			if diff := t.Sub(same); diff >= -RecurrenceSlack && diff <= RecurrenceSlack {
+				out = append(out, t)
+				break
+			}
+		}
+	}
+	// Forget what recurrence can no longer use.
+	cut := start.AddDate(0, 0, -RecurrenceDays-1)
+	c.seen[fp] = slices.DeleteFunc(c.seen[fp], func(t time.Time) bool { return t.Before(cut) })
+	return out
+}
+
+func fingerprint(s detect.Signal) string {
+	return s.Detector + "/" + s.Name + "/" + s.Entity.String() + keptLabels(s)
+}
+
+func keptLabels(s detect.Signal) string {
+	var parts []string
+	for k, v := range s.Labels {
+		if k != s.Entity.Scope.Label && k != s.Entity.Group.Label && k != s.Entity.Workload.Label {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// live reports whether o can still draw new signals at t: it's active, or ended less than Linger ago. Only live
+// signals link, so a candidate that one long signal keeps open doesn't gather everything near its earlier members.
+func live(o detect.Signal, t time.Time) bool {
+	return o.Active() || t.Sub(o.End) < Linger
+}
+
+// linked reports whether signal s belongs with o.
+func linked(o, s detect.Signal) bool {
+	if sameWorkload(o.Entity, s.Entity) {
+		return true
+	}
+	if d := s.Start.Sub(o.Start); d > JoinWindow || d < -JoinWindow {
+		return false
+	}
+	if (o.HostWide || s.HostWide) && o.Entity.Scope.Value != "" && o.Entity.Scope.Value == s.Entity.Scope.Value {
+		return true
+	}
+	return related(o.Entity, s.Entity) || wave(o, s)
+}
+
+// sameWorkload reports whether two entities name the same workload: the same container, or a container and the
+// trace service of the same name.
+func sameWorkload(a, b inventory.Entity) bool {
+	return a.Workload.Value != "" && a.Workload.Value == b.Workload.Value &&
+		(a.Scope.Value == "" || b.Scope.Value == "" || a.Scope.Value == b.Scope.Value)
+}
+
+// related reports whether two entities are close enough that their signals belong to one candidate: the same
+// workload name (a container and the trace service of the same name), the same group on the same scope, or an
+// entity without a workload, such as a host's node_exporter, and anything on its scope.
+func related(a, b inventory.Entity) bool {
+	if sameWorkload(a, b) {
+		return true
+	}
+	if a.Scope.Value != b.Scope.Value {
+		return false
+	}
+	if a.Group.Value != "" && a.Group.Value == b.Group.Value {
+		return true
+	}
+	hostLevel := func(e inventory.Entity) bool { return e.Scope.Value != "" && e.Workload.Value == "" }
+	return hostLevel(a) || hostLevel(b)
+}
+
+// applies reports whether a change may explain signals on e. A change without an entity applies to everything.
+func applies(ch detect.Change, e inventory.Entity) bool {
+	return ch.Entity == (inventory.Entity{}) || related(e, ch.Entity)
+}
+
+// wave reports whether two signals are the same signal starting at about the same time on the same scope or in the
+// same group.
+func wave(a, b detect.Signal) bool {
+	if a.Detector != b.Detector || a.Name != b.Name {
+		return false
+	}
+	if d := a.Start.Sub(b.Start); d > WaveWindow || d < -WaveWindow {
+		return false
+	}
+	return (a.Entity.Scope.Value != "" && a.Entity.Scope.Value == b.Entity.Scope.Value) ||
+		(a.Entity.Group.Value != "" && a.Entity.Group.Value == b.Entity.Group.Value)
+}
+
+func sameChange(a, b detect.Change) bool {
+	return a.At.Equal(b.At) && a.Kind == b.Kind && a.Name == b.Name && a.Entity == b.Entity
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

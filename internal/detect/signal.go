@@ -1,0 +1,78 @@
+// Package detect turns metric series into signals: deterministic, cheap detectors over seasonal baselines built
+// from the metrics store's own history. The same code runs live and in backtests, because time is a parameter.
+package detect
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/inventory"
+)
+
+// Signal is one detector's finding about one series, from Start until End. End is zero while it's active.
+type Signal struct {
+	// ID is stable for the same detector, catalogue signal and series, so it fingerprints the signal.
+	ID       string           `json:"id"`
+	Detector string           `json:"detector"`
+	Name     string           `json:"name"`
+	Entity   inventory.Entity `json:"entity"`
+	// Labels identify the series, including labels kept besides the entity's, such as mountpoint.
+	Labels map[string]string `json:"labels"`
+	Start  time.Time         `json:"start"`
+	End    time.Time         `json:"end,omitzero"`
+	// Value, Baseline and Score describe the signal at its peak. Score is comparable within a detector only.
+	Value    float64 `json:"value"`
+	Baseline float64 `json:"baseline"`
+	Score    float64 `json:"score"`
+	Summary  string  `json:"summary"`
+	// Critical means the signal justifies critical severity on its own, without the LLM's judgement.
+	Critical bool   `json:"critical,omitempty"`
+	Query    string `json:"query,omitempty"`
+	// Examples are a few raw log lines behind a log signal.
+	Examples []string `json:"examples,omitempty"`
+	// HostWide marks a signal about the whole scope, such as the kernel's OOM killer or journald dropping
+	// messages, whatever entity's log reported it.
+	HostWide bool `json:"host_wide,omitempty"`
+}
+
+// Active reports whether the signal hasn't ended.
+func (s *Signal) Active() bool { return s.End.IsZero() }
+
+// Change is something that changed on an entity and may explain signals after it. A change with an empty entity,
+// such as a deploy annotation, applies to everything.
+type Change struct {
+	At     time.Time         `json:"at"`
+	Kind   string            `json:"kind"`
+	Name   string            `json:"name"`
+	Entity inventory.Entity  `json:"entity"`
+	Labels map[string]string `json:"labels"`
+	Detail string            `json:"detail"`
+}
+
+// Change kinds.
+const (
+	ChangeRestart    = "restart"
+	ChangeVersion    = "version"
+	ChangeReload     = "reload"
+	ChangeAnnotation = "annotation"
+)
+
+// seriesKey renders labels in a stable order.
+func seriesKey(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(k)
+		b.WriteString("=")
+		b.WriteString(labels[k])
+	}
+	return b.String()
+}

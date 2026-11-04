@@ -1,0 +1,433 @@
+package detect_test
+
+import (
+	"context"
+	"hash/fnv"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
+)
+
+// synth is a metrics source whose series are functions of time, keyed by query.
+type synth map[string][]gen
+
+type gen struct {
+	labels map[string]string
+	f      func(t time.Time) (float64, bool)
+}
+
+func (s synth) Range(_ context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	if strings.HasPrefix(q, "count(") {
+		return []query.Series{{Points: []query.Point{{T: start, V: 1}}}}, nil
+	}
+	var out []query.Series
+	for _, g := range s[q] {
+		qs := query.Series{Labels: g.labels}
+		for t := start; !t.After(end); t = t.Add(step) {
+			if v, ok := g.f(t); ok {
+				qs.Points = append(qs.Points, query.Point{T: t, V: v})
+			}
+		}
+		if len(qs.Points) > 0 {
+			out = append(out, qs)
+		}
+	}
+	return out, nil
+}
+
+// noise is deterministic in t, between -0.5 and 0.5, so results don't depend on query order.
+func noise(t time.Time) float64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(t.UTC().Format(time.RFC3339)))
+	return float64(h.Sum64()%10000)/10000 - 0.5
+}
+
+// daily is a value with a daily cycle peaking mid-afternoon, plus noise.
+func daily(t time.Time, loc *time.Location) float64 {
+	l := t.In(loc)
+	hour := float64(l.Hour()) + float64(l.Minute())/60
+	return 100 + 40*math.Sin((hour-9)/24*2*math.Pi) + 4*noise(t)
+}
+
+var (
+	helsinki, _ = time.LoadLocation("Europe/Helsinki")
+	// The test day starts after the 2026-10-25 DST change, so baselines span it.
+	day   = time.Date(2026, 10, 28, 0, 0, 0, 0, helsinki)
+	hostA = map[string]string{"host": "a", "job": "node"}
+)
+
+func settings() detect.Settings {
+	s := detect.NewSettings(config.DefaultDetect(), helsinki, time.Minute)
+	s.BaselineDays = 7
+	return s
+}
+
+func run(t *testing.T, src synth, signals []config.Signal, from, to time.Time) (detect.Result, *detect.Engine) {
+	t.Helper()
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	e := detect.New(settings(), detect.Sources{Metrics: src, Logs: src}, mapping, signals, nil)
+	var all detect.Result
+	for cur := from; cur.Before(to); cur = cur.Add(6 * time.Hour) {
+		end := cur.Add(6 * time.Hour)
+		if end.After(to) {
+			end = to
+		}
+		r := e.Evaluate(context.Background(), cur, end)
+		for _, err := range r.Errors {
+			t.Fatal(err)
+		}
+		all.Opened = append(all.Opened, r.Opened...)
+		all.Closed = append(all.Closed, r.Closed...)
+		all.Changes = append(all.Changes, r.Changes...)
+	}
+	return all, e
+}
+
+func signal(name string, detectors ...string) config.Signal {
+	return config.Signal{Name: name, PromQL: name, Detectors: detectors, Direction: config.DirectionBoth, Restart: config.RestartStartTime, Limit: 1}
+}
+
+func TestDeviationIgnoresTheDailyCycleAndCatchesASpike(t *testing.T) {
+	spikeAt := day.Add(14 * time.Hour)
+	src := synth{"load": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		v := daily(t, helsinki)
+		if !t.Before(spikeAt) && t.Before(spikeAt.Add(30*time.Minute)) {
+			v *= 3
+		}
+		return v, true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("load", config.DetectorDeviation)}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 {
+		t.Fatalf("opened %d signals, want 1: %+v", len(res.Opened), res.Opened)
+	}
+	s := res.Opened[0]
+	if s.Start.Before(spikeAt) || s.Start.After(spikeAt.Add(5*time.Minute)) || s.Entity.Scope.Value != "a" {
+		t.Errorf("signal = %+v", s)
+	}
+	if len(res.Closed) != 1 || res.Closed[0].End.Before(spikeAt.Add(30*time.Minute)) || res.Closed[0].Score < 6 {
+		t.Errorf("closed = %+v", res.Closed)
+	}
+	if !strings.Contains(res.Closed[0].Summary, "above its usual") {
+		t.Errorf("summary = %q", res.Closed[0].Summary)
+	}
+}
+
+// A one-minute burst of log lines shows through the 5m log window for 5 evaluations. That's one more than a moment
+// shows through the 4m metric window, so log signals need one more evaluation than persist.
+func TestLogWindowBurstNeedsLongerPersistence(t *testing.T) {
+	burst := func(t time.Time) (float64, bool) {
+		v := daily(t, helsinki)
+		if at := day.Add(14 * time.Hour); !t.Before(at) && t.Before(at.Add(5*time.Minute)) {
+			v *= 3
+		}
+		return v, true
+	}
+	src := synth{"requests[4m]": {{labels: hostA, f: burst}}, `lines[5m]`: {{labels: hostA, f: burst}}}
+	metric := signal("requests", config.DetectorDeviation)
+	metric.PromQL = "requests[{{window}}]"
+	logs := signal("lines", config.DetectorDeviation)
+	logs.PromQL, logs.LogQL = "", "lines[{{window}}]"
+	res, _ := run(t, src, []config.Signal{metric, logs}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Name != "requests" {
+		t.Fatalf("opened %+v, want the metric signal alone", res.Opened)
+	}
+}
+
+// Docker's journald driver labels a container's lines with its ID, which changes when the container is recreated.
+// The log series continues per container, so the recreated one keeps its history and a later flood stands out.
+func TestRecreatedContainerKeepsItsLogHistory(t *testing.T) {
+	recreated, flood := day.Add(-36*time.Hour), day.Add(14*time.Hour)
+	labels := func(id string) map[string]string {
+		return map[string]string{"host": "a", "compose_project": "shop", "container_name": "api", "syslog_identifier": id}
+	}
+	src := synth{"lines[5m]": {
+		{labels: labels("0123456789ab"), f: func(t time.Time) (float64, bool) { return daily(t, helsinki), t.Before(recreated) }},
+		{labels: labels("ba9876543210"), f: func(t time.Time) (float64, bool) {
+			v := daily(t, helsinki)
+			if !t.Before(flood) && t.Before(flood.Add(30*time.Minute)) {
+				v *= 3
+			}
+			return v, !t.Before(recreated)
+		}},
+	}}
+	logs := signal("lines", config.DetectorDeviation)
+	logs.PromQL, logs.LogQL = "", "lines[{{window}}]"
+	res, _ := run(t, src, []config.Signal{logs}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Labels["syslog_identifier"] != "" || res.Opened[0].Entity.Workload.Value != "api" {
+		t.Fatalf("opened %+v, want one signal for the container, without its ID", res.Opened)
+	}
+}
+
+// min_relative is a factor either way: 1 lets a fall to a tenth count, where a share of the usual value would need
+// the volume to reach zero.
+func TestDropCountsWithoutReachingZero(t *testing.T) {
+	cut := day.Add(10 * time.Hour)
+	src := synth{"volume": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if !t.Before(cut) {
+			return daily(t, helsinki) / 10, true
+		}
+		return daily(t, helsinki), true
+	}}}}
+	s := signal("volume", config.DetectorDeviation)
+	s.MinRelative = 1
+	res, _ := run(t, src, []config.Signal{s}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || !strings.Contains(res.Opened[0].Summary, "below its usual low") {
+		t.Fatalf("opened %+v, want the drop", res.Opened)
+	}
+}
+
+// A lasting change is reported once: after six hours the deviation ends, and it stays quiet while the new level
+// holds, rather than staying open for the days the baseline takes to follow. Brief returns to the old level, ten
+// minutes every two hours, don't report it again.
+func TestLastingChangeEndsAfterSixHours(t *testing.T) {
+	from := day.Add(6 * time.Hour)
+	src := synth{"level": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if !t.Before(from) && t.Sub(from)%(2*time.Hour) >= 10*time.Minute {
+			return 3 * daily(t, helsinki), true
+		}
+		return daily(t, helsinki), true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("level", config.DetectorDeviation)}, day, day.Add(24*time.Hour))
+	settled := from.Add(6*time.Hour + 15*time.Minute)
+	if len(res.Opened) == 0 || len(res.Closed) != len(res.Opened) {
+		t.Fatalf("opened %d and closed %d, want the change, ended", len(res.Opened), len(res.Closed))
+	}
+	for _, s := range res.Opened {
+		if s.Start.After(settled) {
+			t.Errorf("a deviation started at %s, after the change had settled", s.Start)
+		}
+	}
+	if end := res.Closed[len(res.Closed)-1].End; end.After(settled) {
+		t.Errorf("the last deviation ended at %s, want by %s", end, settled)
+	}
+}
+
+func TestNightlyJobAcrossDST(t *testing.T) {
+	// A job runs at 03:00 local time every night. After the DST change it's at a different UTC hour, and the
+	// baseline still lines it up because it's measured in local time.
+	src := synth{"io": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		l := t.In(helsinki)
+		v := 10 + noise(t)
+		if l.Hour() == 3 && l.Minute() < 40 {
+			v = 90 + noise(t)
+		}
+		return v, true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("io", config.DetectorDeviation, config.DetectorShift)}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 0 {
+		t.Errorf("the nightly job raised signals: %+v", res.Opened)
+	}
+}
+
+func TestShift(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	src := synth{"mem": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if t.Before(at) {
+			return 100 + noise(t), true
+		}
+		return 160 + noise(t), true
+	}}}}
+	sig := signal("mem", config.DetectorShift)
+	sig.MinDelta = 10
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Detector != "shift" {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+	if s := res.Opened[0]; s.Start.Before(at) || s.Start.After(at.Add(40*time.Minute)) {
+		t.Errorf("shift found at %s, change was at %s", s.Start, at)
+	}
+	// Once the new level fills the reference window, it's the new normal.
+	if len(res.Closed) != 1 || !strings.Contains(res.Closed[0].Summary, "rose to") {
+		t.Errorf("closed = %+v", res.Closed)
+	}
+}
+
+func TestSaturation(t *testing.T) {
+	// 50% full, filling 2 percentage points an hour from the test day on: full 25 hours later.
+	src := synth{"disk": {{labels: map[string]string{"host": "a", "mountpoint": "/data"}, f: func(t time.Time) (float64, bool) {
+		v := 0.5
+		if t.After(day) {
+			v += 0.02 * t.Sub(day).Hours()
+		}
+		return math.Min(v, 1), true
+	}}}}
+	sig := signal("disk", config.DetectorSaturation)
+	sig.Keep = []string{"mountpoint"}
+	sig.Unit = "ratio"
+	res, e := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+	if s := res.Opened[0]; s.Start.Before(day.Add(3*time.Hour)) || s.Start.After(day.Add(8*time.Hour)) || s.Critical {
+		t.Errorf("forecast signal = %+v", s)
+	}
+	active := e.Active()
+	if len(active) != 1 || !active[0].Critical || !strings.Contains(active[0].Summary, "mountpoint=/data") {
+		t.Errorf("an hour from full it should be critical: %+v", active)
+	}
+}
+
+func TestAbsence(t *testing.T) {
+	gone := day.Add(12 * time.Hour)
+	src := synth{"up": {
+		{labels: map[string]string{"host": "a", "job": "node", "instance": "a:9100"}, f: func(t time.Time) (float64, bool) { return 1, t.Before(gone) }},
+		{labels: map[string]string{"host": "b", "job": "node", "instance": "b:9100"}, f: func(t time.Time) (float64, bool) { return 1, true }},
+		// A series that only ever showed up briefly isn't missed.
+		{labels: map[string]string{"host": "c", "job": "node", "instance": "c:9100"}, f: func(t time.Time) (float64, bool) {
+			return 1, t.After(day.Add(-2*time.Hour)) && t.Before(day.Add(time.Hour))
+		}},
+	}}
+	sig := signal("up", config.DetectorAbsence)
+	sig.Keep = []string{"job", "instance"}
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Labels["instance"] != "a:9100" {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+	if s := res.Opened[0]; !s.Start.Equal(gone) {
+		t.Errorf("start = %s, want %s", s.Start, gone)
+	}
+}
+
+func TestRestartsAndCrashLoop(t *testing.T) {
+	loopAt := day.Add(9 * time.Hour)
+	starts := []time.Time{day.Add(-30 * 24 * time.Hour), day.Add(2 * time.Hour), loopAt, loopAt.Add(5 * time.Minute), loopAt.Add(11 * time.Minute)}
+	src := synth{"start": {{labels: map[string]string{"host": "a", "compose_project": "shop", "container_name": "api"}, f: func(t time.Time) (float64, bool) {
+		var cur time.Time
+		for _, s := range starts {
+			if !s.After(t) {
+				cur = s
+			}
+		}
+		return float64(cur.Unix()), true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("start", config.DetectorRestart)}, day, day.Add(24*time.Hour))
+	if len(res.Changes) != 4 {
+		t.Errorf("changes = %d, want 4: %+v", len(res.Changes), res.Changes)
+	}
+	if len(res.Opened) != 1 || !res.Opened[0].Start.Equal(loopAt) || res.Opened[0].Entity.Workload.Value != "api" {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+	if len(res.Closed) != 1 || !strings.Contains(res.Closed[0].Summary, "restarted 3 times") {
+		t.Errorf("closed = %+v", res.Closed)
+	}
+}
+
+func TestHealthSkipsChronicConditions(t *testing.T) {
+	burst := day.Add(15 * time.Hour)
+	src := synth{"dropped": {
+		{labels: map[string]string{"host": "a", "reason": "rate_limited"}, f: func(t time.Time) (float64, bool) {
+			return 5, !t.Before(burst) && t.Before(burst.Add(20*time.Minute))
+		}},
+		{labels: map[string]string{"host": "b", "reason": "line_too_long"}, f: func(t time.Time) (float64, bool) { return 0.1, true }},
+	}}
+	sig := signal("dropped", config.DetectorHealth)
+	sig.Keep = []string{"reason"}
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Labels["reason"] != "rate_limited" || !strings.Contains(res.Opened[0].Summary, "reason=rate_limited") {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+}
+
+func TestRequireDropsUnplacedSeries(t *testing.T) {
+	src := synth{"cpu": {
+		{labels: map[string]string{"host": "a", "id": "/"}, f: func(t time.Time) (float64, bool) { return 1, true }},
+		{labels: map[string]string{"host": "a", "container_name": "api"}, f: func(t time.Time) (float64, bool) { return 1, true }},
+	}}
+	sig := signal("cpu", config.DetectorAbsence)
+	sig.Require = "workload"
+	_, e := run(t, src, []config.Signal{sig}, day, day.Add(time.Hour))
+	if got := e.Names(); len(got) != 1 {
+		t.Fatalf("names = %v", got)
+	}
+	// Nothing to assert on directly beyond no panic and no signals; the unplaced series is simply not tracked.
+}
+
+func TestCatalogue(t *testing.T) {
+	cat := detect.Catalogue()
+	if len(cat) < 20 {
+		t.Fatalf("catalogue has %d signals", len(cat))
+	}
+	custom := config.Signal{Name: "node_cpu", PromQL: "x"}
+	got, err := detect.Signals([]config.Signal{custom, {Name: "extra", PromQL: "y"}}, []string{"span_requests"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(cat) || got[0].PromQL != "x" || got[len(got)-1].Name != "extra" {
+		t.Errorf("custom signals not merged: %d signals, first %+v", len(got), got[0])
+	}
+	if _, err := detect.Signals(nil, []string{"nope"}); err == nil {
+		t.Error("unknown name in disable accepted")
+	}
+}
+
+func TestRecreatedContainerIsNotAbsent(t *testing.T) {
+	at := day.Add(12 * time.Hour)
+	src := synth{"cpu": {
+		{labels: map[string]string{"host": "a", "compose_project": "db", "container_name": "postgres"}, f: func(t time.Time) (float64, bool) { return 1, t.Before(at) }},
+		{labels: map[string]string{"host": "a", "compose_project": "db", "container_name": "3eed0402fad8_postgres"}, f: func(t time.Time) (float64, bool) {
+			return 1, !t.Before(at.Add(2 * time.Minute))
+		}},
+	}}
+	sig := signal("cpu", config.DetectorAbsence)
+	sig.Require = "workload"
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 0 {
+		t.Errorf("a recreated container counted as absent: %+v", res.Opened)
+	}
+}
+
+func TestNearFlatFilesystemIsNotFull(t *testing.T) {
+	// Barely used and creeping up by a few inodes: the trend's time to full is centuries, not "now".
+	src := synth{"inodes": {{labels: map[string]string{"host": "a", "mountpoint": "/"}, f: func(t time.Time) (float64, bool) {
+		return 0.0001 + 1e-12*float64(t.Unix()-day.Unix()), true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("inodes", config.DetectorSaturation)}, day, day.Add(12*time.Hour))
+	if len(res.Opened) != 0 {
+		t.Errorf("near-flat trend forecast as full: %+v", res.Opened)
+	}
+}
+
+func TestVersionChangesAndReloads(t *testing.T) {
+	bump := day.Add(8 * time.Hour)
+	reload := day.Add(16 * time.Hour)
+	base := map[string]string{"host": "a", "job": "loki", "component": "loki"}
+	with := func(v string) map[string]string {
+		l := map[string]string{"version": v}
+		for k, x := range base {
+			l[k] = x
+		}
+		return l
+	}
+	src := synth{
+		"build": {
+			{labels: with("3.5.0"), f: func(t time.Time) (float64, bool) { return 1, t.Before(bump.Add(time.Minute)) }},
+			{labels: with("3.6.1"), f: func(t time.Time) (float64, bool) { return 1, !t.Before(bump) }},
+		},
+		"reload": {{labels: map[string]string{"host": "a", "job": "prometheus"}, f: func(t time.Time) (float64, bool) {
+			if t.Before(reload) {
+				return float64(day.Add(-48 * time.Hour).Unix()), true
+			}
+			return float64(reload.Unix()), true
+		}}},
+	}
+	build := signal("build", config.DetectorVersion)
+	build.VersionLabel = "version"
+	build.Keep = []string{"component"}
+	res, _ := run(t, src, []config.Signal{build, signal("reload", config.DetectorReload)}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 0 || len(res.Changes) != 2 {
+		t.Fatalf("opened %d signals, changes %+v", len(res.Opened), res.Changes)
+	}
+	v, r := res.Changes[0], res.Changes[1]
+	if v.Kind != detect.ChangeVersion || !v.At.Equal(bump.Add(time.Minute)) || !strings.Contains(v.Detail, "from 3.5.0 to 3.6.1") {
+		t.Errorf("version change = %+v", v)
+	}
+	if r.Kind != detect.ChangeReload || !r.At.Equal(reload) {
+		t.Errorf("reload = %+v", r)
+	}
+}

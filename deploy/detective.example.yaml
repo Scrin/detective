@@ -5,6 +5,9 @@
 # Files (passwords, tokens, certificates) are re-read, so rotating them needs no restart.
 
 timezone: UTC # where your schedules run, for seasonal baselines
+data_dir: /data # the SQLite database; mount a volume so it outlives the container
+server:
+  listen: ":8080" # /healthz, /metrics and /status
 
 sources:
   # Each source is reached directly at url, or through Grafana's datasource proxy with grafana_datasource_uid.
@@ -48,6 +51,42 @@ entities:
   # levels: { workload: [container_name, unit] }   # replaces the preset's lists for every source
   # sources:
   #   loki: { workload: [container_name, unit, syslog_identifier, filename] }
+
+detect:
+  interval: 1m # raised to the scrape interval when that's longer
+  lag: 1m # evaluate this far behind now, so samples on their way through remote write have landed
+  baseline_days: 14 # history for seasonal baselines, read from the metrics store and Loki
+  threshold: 6 # robust z-score a deviation must reach
+  persist: 5 # evaluations in a row a condition must hold to start or end a signal
+  horizon: 24h # how far ahead saturation forecasts look
+  critical_within: 4h # a forecast to exhaustion this close justifies critical on its own
+  # disable: [span_requests]   # shipped catalogue signals to skip; `detective backtest` shows what each finds
+
+# Logs are analysed only for the scopes listed here; metrics are analysed for everything.
+scopes:
+  - name: platform
+    logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
+    # mask: [ip, email]   # replaced with stable placeholders before anything reaches the LLM
+
+# Signals of your own, in the shipped catalogue's schema (internal/detect/catalogue.yaml). {{by}} becomes the entity
+# labels and {{window}} a rate window. A custom signal named like a catalogue signal replaces it.
+custom_signals:
+  - name: http_5xx
+    description: share of requests answered with a 5xx
+    logql: >-
+      sum by ({{by}}) (rate({job="access-logs", status=~"5.."}[{{window}}]))
+      / sum by ({{by}}) (rate({job="access-logs"}[{{window}}]))
+    direction: up
+    min_delta: 0.02
+    unit: ratio
+  # An exporter with its own container metric names:
+  # - name: container_memory
+  #   promql: sum by ({{by}}) (docker_container_mem_usage_bytes)
+  #   detectors: [deviation, shift]
+  #   direction: up
+  #   min_delta: 104857600
+  #   unit: bytes
+  #   require: workload
 
 llm:
   base_url: https://inference.example.com/v1

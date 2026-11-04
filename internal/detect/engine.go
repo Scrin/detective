@@ -1,0 +1,489 @@
+package detect
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
+)
+
+// Source answers range queries. query.Metrics and query.Logs are the real ones; tests and the injector have their
+// own.
+type Source interface {
+	Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error)
+}
+
+// Sources are where signals' queries run: PromQL on the metrics store, LogQL metric queries on Loki.
+type Sources struct {
+	Metrics Source
+	Logs    Source
+}
+
+// Settings tune the engine.
+type Settings struct {
+	// Interval is the evaluation step.
+	Interval time.Duration
+	// HistoryStep is the resolution of the history baselines are built from.
+	HistoryStep time.Duration
+	// Window is the rate window that replaces {{window}} in PromQL.
+	Window time.Duration
+	// LogWindow replaces {{window}} in LogQL. Log lines are sparser than samples, so it's longer.
+	LogWindow      time.Duration
+	BaselineDays   int
+	Threshold      float64
+	Persist        int
+	Horizon        time.Duration
+	CriticalWithin time.Duration
+	// Location is where "the same time of day" is measured, so a 03:00 job still lines up after a DST change.
+	Location *time.Location
+	// Concurrency caps how many signals are queried at once.
+	Concurrency int
+}
+
+// NewSettings derives the engine's settings from the config and the source's scrape interval.
+func NewSettings(d config.Detect, loc *time.Location, scrape time.Duration) Settings {
+	if scrape <= 0 {
+		scrape = time.Minute
+	}
+	interval := max(time.Duration(d.Interval), scrape)
+	step := max(5*time.Minute, interval)
+	if step%interval != 0 {
+		step = (step/interval + 1) * interval
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	return Settings{
+		Interval:       interval,
+		HistoryStep:    step,
+		Window:         4 * scrape,
+		LogWindow:      step,
+		BaselineDays:   d.BaselineDays,
+		Threshold:      d.Threshold,
+		Persist:        d.Persist,
+		Horizon:        time.Duration(d.Horizon),
+		CriticalWithin: time.Duration(d.CriticalWithin),
+		Location:       loc,
+		Concurrency:    4,
+	}
+}
+
+// Timing constants that aren't worth configuring yet.
+const (
+	seasonalHalfWindow = 15 * time.Minute // each day's high and low are taken within this of the same time of day
+	minBaselineDays    = 3
+	replacedWithin     = 15 * time.Minute // a series that appears this close to another's disappearance replaces it
+	shiftRecent        = 30 * time.Minute
+	shiftReference     = 6 * time.Hour
+	// lastingDeviation ends a deviation that lasts this long: the value has a new level, which shift reports, and
+	// the baseline takes days to follow. Without it, one lasting change stays open for days.
+	lastingDeviation = 6 * time.Hour
+	// rearmAfter is how long a settled series must be back within its usual range before a deviation can start
+	// again, so brief returns don't report the same lasting change over and over.
+	rearmAfter        = time.Hour
+	absenceAfter      = 10 * time.Minute
+	absenceMaxAge     = 24 * time.Hour // a series gone this long is just gone
+	presenceWindow    = 24 * time.Hour // how long a series must have reported before its absence counts
+	crashLoopWindow   = 30 * time.Minute
+	crashLoopRestarts = 3
+	relativeFloor     = 0.05 // the smallest spread, as a share of the median, so flat baselines aren't hair-triggers
+)
+
+// Engine runs the detectors over every signal.
+type Engine struct {
+	set     Settings
+	src     Sources
+	watches []*watch
+	log     *slog.Logger
+}
+
+// New returns an engine for signals, resolving entities with mapping. Signals whose source is missing are skipped.
+func New(set Settings, src Sources, mapping inventory.Mapping, signals []config.Signal, log *slog.Logger) *Engine {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	e := &Engine{set: set, src: src, log: log}
+	for _, sig := range signals {
+		w := newWatch(sig, mapping, set)
+		w.src = src.Metrics
+		if sig.LogQL != "" {
+			w.src = src.Logs
+		}
+		if w.src != nil {
+			e.watches = append(e.watches, w)
+		}
+	}
+	return e
+}
+
+// ScopeSignals returns the log-volume signal of each scope: lines per second per entity.
+func ScopeSignals(scopes []config.Scope) []config.Signal {
+	out := make([]config.Signal, 0, len(scopes))
+	for _, s := range scopes {
+		out = append(out, config.Signal{
+			Name:        "log_volume_" + strings.ReplaceAll(s.Name, "-", "_"),
+			Description: "log lines a second",
+			LogQL:       fmt.Sprintf("sum by ({{by}}) (rate(%s[{{window}}]))", s.Logs),
+			Detectors:   []string{config.DetectorDeviation, config.DetectorShift, config.DetectorAbsence},
+			Direction:   config.DirectionBoth,
+			MinDelta:    0.1,
+			MinRelative: 1,
+			Unit:        "per_second",
+			Require:     "scope",
+		})
+	}
+	return out
+}
+
+// Skipped is a signal the engine doesn't evaluate, and why.
+type Skipped struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// Prune drops signals whose required metric has no series at t, and returns them.
+func (e *Engine) Prune(ctx context.Context, t time.Time) []Skipped {
+	var skipped []Skipped
+	kept := e.watches[:0]
+	for _, w := range e.watches {
+		if w.sig.Requires == "" {
+			kept = append(kept, w)
+			continue
+		}
+		ss, err := w.src.Range(ctx, "count("+w.sig.Requires+")", t, t, time.Minute)
+		switch {
+		case err != nil:
+			skipped = append(skipped, Skipped{w.sig.Name, "can't check for " + w.sig.Requires + ": " + err.Error()})
+		case len(ss) == 0 || len(ss[0].Points) == 0:
+			skipped = append(skipped, Skipped{w.sig.Name, "no " + w.sig.Requires + " series"})
+		default:
+			kept = append(kept, w)
+		}
+	}
+	e.watches = kept
+	return skipped
+}
+
+// Names returns the signals the engine evaluates.
+func (e *Engine) Names() []string {
+	out := make([]string, len(e.watches))
+	for i, w := range e.watches {
+		out[i] = w.sig.Name
+	}
+	return out
+}
+
+// Result is what one evaluation produced. Signals are snapshots.
+type Result struct {
+	Opened  []Signal
+	Closed  []Signal
+	Changes []Change
+	Errors  []error
+}
+
+// Evaluate runs every detector at each step after from, up to and including to. Calls must move forward in time;
+// the live loop calls it every interval and a backtest calls it a day at a time.
+func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
+	first := from.Truncate(e.set.Interval).Add(e.set.Interval)
+	last := to.Truncate(e.set.Interval)
+	var res Result
+	if last.Before(first) {
+		return res
+	}
+	var mu sync.Mutex
+	sem := make(chan struct{}, max(e.set.Concurrency, 1))
+	var wg sync.WaitGroup
+	for _, w := range e.watches {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var r Result
+			if err := w.evaluate(ctx, w.src, first, last, &r); err != nil {
+				r.Errors = append(r.Errors, fmt.Errorf("%s: %w", w.sig.Name, err))
+			}
+			mu.Lock()
+			res.Opened = append(res.Opened, r.Opened...)
+			res.Closed = append(res.Closed, r.Closed...)
+			res.Changes = append(res.Changes, r.Changes...)
+			res.Errors = append(res.Errors, r.Errors...)
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	sort.SliceStable(res.Opened, func(i, j int) bool { return res.Opened[i].Start.Before(res.Opened[j].Start) })
+	sort.SliceStable(res.Closed, func(i, j int) bool { return res.Closed[i].End.Before(res.Closed[j].End) })
+	sort.SliceStable(res.Changes, func(i, j int) bool { return res.Changes[i].At.Before(res.Changes[j].At) })
+	return res
+}
+
+// Active returns snapshots of the signals that haven't ended.
+func (e *Engine) Active() []Signal {
+	var out []Signal
+	for _, w := range e.watches {
+		for _, s := range w.series {
+			for _, c := range s.conds {
+				if c.active != nil {
+					out = append(out, *c.active)
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	return out
+}
+
+// watch is one signal's state: its series and their detectors.
+type watch struct {
+	sig    config.Signal
+	set    Settings
+	src    Source
+	source string // the entity mapping's source: metrics or loki
+	query  string
+	// persist is how many evaluations in a row a condition must hold, or stop holding.
+	persist int
+	mapping inventory.Mapping
+	series  map[string]*series
+	histEnd time.Time
+	// versions holds the current value of the version label per series, keyed without that label.
+	versions map[string]versionState
+}
+
+type versionState struct {
+	value string
+	at    time.Time
+}
+
+func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch {
+	source, q, window := inventory.SourceMetrics, sig.PromQL, set.Window
+	if sig.LogQL != "" {
+		source, q, window = inventory.SourceLoki, sig.LogQL, set.LogWindow
+	}
+	if sig.Levels != nil {
+		mapping = inventory.Mapping{Levels: map[string]config.Levels{source: *sig.Levels}}
+	}
+	var by []string
+	for _, l := range append(mapping.AllLabels(source), sig.Keep...) {
+		if !slices.Contains(by, l) {
+			by = append(by, l)
+		}
+	}
+	// A rate window shows a moment's burst for the window's whole length. Persist is tuned with the metric window, so
+	// a longer log window needs as many more evaluations, for log signals to need as long a real condition.
+	persist := set.Persist
+	if source == inventory.SourceLoki && strings.Contains(q, "{{window}}") && set.Interval > 0 {
+		persist += max(0, int((set.LogWindow-set.Window)/set.Interval))
+	}
+	return &watch{
+		sig:      sig,
+		set:      set,
+		source:   source,
+		query:    expand(q, by, window),
+		persist:  persist,
+		mapping:  mapping,
+		series:   map[string]*series{},
+		versions: map[string]versionState{},
+	}
+}
+
+// perEntity combines a log signal's series that name the same entity. A stream's labels can include a volatile
+// identifier, such as the container ID that Docker's journald driver writes as syslog_identifier; without this, a
+// recreated container would start over as a new series with no history. Values at the same time are added, as
+// volumes are; for a query that isn't a sum, the larger is kept.
+func (w *watch) perEntity(ss []query.Series) []query.Series {
+	if w.source != inventory.SourceLoki {
+		return ss
+	}
+	add := strings.HasPrefix(strings.TrimSpace(w.query), "sum")
+	type merged struct {
+		labels map[string]string
+		points map[time.Time]float64
+	}
+	byKey := map[string]*merged{}
+	var keys []string
+	for _, q := range ss {
+		labels := entityLabels(w.mapping.Resolve(w.source, q.Labels))
+		for _, k := range w.sig.Keep {
+			if v := q.Labels[k]; v != "" {
+				labels[k] = v
+			}
+		}
+		key := seriesKey(labels)
+		m := byKey[key]
+		if m == nil {
+			m = &merged{labels: labels, points: map[time.Time]float64{}}
+			byKey[key] = m
+			keys = append(keys, key)
+		}
+		for _, p := range q.Points {
+			if v, ok := m.points[p.T]; ok && !add {
+				m.points[p.T] = max(v, p.V)
+			} else {
+				m.points[p.T] += p.V
+			}
+		}
+	}
+	out := make([]query.Series, 0, len(keys))
+	for _, key := range keys {
+		m := byKey[key]
+		s := query.Series{Labels: m.labels}
+		for t, v := range m.points {
+			s.Points = append(s.Points, query.Point{T: t, V: v})
+		}
+		sort.Slice(s.Points, func(i, j int) bool { return s.Points[i].T.Before(s.Points[j].T) })
+		out = append(out, s)
+	}
+	return out
+}
+
+// entityLabels is the labels that name e. Log signals carry only these, so a stream's volatile labels, such as a
+// container ID, don't make the same problem look new.
+func entityLabels(e inventory.Entity) map[string]string {
+	labels := map[string]string{}
+	for _, r := range []inventory.Ref{e.Scope, e.Group, e.Workload} {
+		if r.Label != "" {
+			labels[r.Label] = r.Value
+		}
+	}
+	return labels
+}
+
+// get returns the series for labels, creating it, or nil when the signal's require level drops it.
+func (w *watch) get(labels map[string]string) *series {
+	key := seriesKey(labels)
+	if s, ok := w.series[key]; ok {
+		return s
+	}
+	ent := w.mapping.Resolve(w.source, labels)
+	switch w.sig.Require {
+	case "scope":
+		if ent.Scope.Label == "" {
+			return nil
+		}
+	case "group":
+		if ent.Group.Label == "" {
+			return nil
+		}
+	case "workload":
+		if ent.Workload.Label == "" {
+			return nil
+		}
+	}
+	s := &series{key: key, labels: labels, entity: ent, hist: newGrid(w.set.HistoryStep), conds: map[string]*cond{}}
+	for _, d := range w.sig.Detectors {
+		s.conds[d] = &cond{}
+	}
+	w.series[key] = s
+	return s
+}
+
+func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time, res *Result) error {
+	set := w.set
+	retain := time.Duration(set.BaselineDays)*24*time.Hour + time.Hour
+
+	// History for baselines, fetched once and then extended.
+	histFrom := first.Add(-retain).Truncate(set.HistoryStep)
+	if !w.histEnd.IsZero() {
+		histFrom = w.histEnd.Add(set.HistoryStep)
+	}
+	histTo := last.Truncate(set.HistoryStep)
+	if !histFrom.After(histTo) {
+		ss, err := src.Range(ctx, w.query, histFrom, histTo, set.HistoryStep)
+		if err != nil {
+			return fmt.Errorf("history: %w", err)
+		}
+		ss = w.perEntity(ss)
+		initial := w.histEnd.IsZero()
+		for _, q := range ss {
+			s := w.get(q.Labels)
+			if s == nil {
+				continue
+			}
+			for _, p := range q.Points {
+				s.hist.set(p.T, p.V)
+				if s.firstSeen.IsZero() || p.T.Before(s.firstSeen) {
+					s.firstSeen = p.T
+				}
+				// The version in force when evaluation starts comes from history before it.
+				if initial && w.sig.VersionLabel != "" && p.T.Before(first) {
+					k := w.versionKey(s)
+					if v := w.versions[k]; p.T.After(v.at) {
+						w.versions[k] = versionState{value: s.labels[w.sig.VersionLabel], at: p.T}
+					}
+				}
+			}
+		}
+		w.histEnd = histTo
+	}
+
+	// Values at each evaluation step.
+	ss, err := src.Range(ctx, w.query, first, last, set.Interval)
+	if err != nil {
+		return err
+	}
+	ss = w.perEntity(ss)
+	steps := int(last.Sub(first)/set.Interval) + 1
+	values := map[*series][]float64{}
+	for _, q := range ss {
+		s := w.get(q.Labels)
+		if s == nil {
+			continue
+		}
+		v := make([]float64, steps)
+		for i := range v {
+			v[i] = math.NaN()
+		}
+		for _, p := range q.Points {
+			if i := int(p.T.Sub(first) / set.Interval); i >= 0 && i < steps {
+				v[i] = p.V
+			}
+		}
+		values[s] = v
+	}
+	ordered := make([]*series, 0, len(w.series))
+	for _, s := range w.series {
+		ordered = append(ordered, s)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].key < ordered[j].key })
+
+	for i := range steps {
+		t := first.Add(time.Duration(i) * set.Interval)
+		for _, s := range ordered {
+			x := math.NaN()
+			if v, ok := values[s]; ok {
+				x = v[i]
+			}
+			w.step(s, t, x, res)
+		}
+		if w.sig.VersionLabel != "" {
+			w.trackVersions(t, i, ordered, values, res)
+		}
+	}
+
+	// Forget what's out of the baseline window, and series that have been gone that long.
+	for key, s := range w.series {
+		s.hist.trim(last.Add(-retain))
+		if s.hist.empty() && last.Sub(s.lastSeen) > retain && !s.active() {
+			delete(w.series, key)
+		}
+	}
+	return nil
+}
+
+// ScrapeInterval estimates the metrics source's scrape interval at t from how many samples `up` has in ten
+// minutes. It returns 0 when there's nothing to go on.
+func ScrapeInterval(ctx context.Context, src Source, t time.Time) time.Duration {
+	ss, err := src.Range(ctx, "quantile(0.5, count_over_time(up[10m]))", t, t, time.Minute)
+	if err != nil || len(ss) == 0 || len(ss[0].Points) == 0 || ss[0].Points[0].V < 1 {
+		return 0
+	}
+	return time.Duration(float64(10*time.Minute) / ss[0].Points[0].V).Round(time.Second)
+}

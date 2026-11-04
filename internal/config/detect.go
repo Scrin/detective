@@ -1,0 +1,305 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/prometheus/common/model"
+	"go.yaml.in/yaml/v3"
+)
+
+// Detector defaults.
+const (
+	DefaultInterval       = time.Minute
+	DefaultLag            = time.Minute
+	DefaultBaselineDays   = 14
+	DefaultThreshold      = 6.0
+	DefaultPersist        = 5
+	DefaultHorizon        = 24 * time.Hour
+	DefaultCriticalWithin = 4 * time.Hour
+)
+
+// Detectors a signal can feed.
+const (
+	DetectorDeviation  = "deviation"
+	DetectorShift      = "shift"
+	DetectorSaturation = "saturation"
+	DetectorAbsence    = "absence"
+	DetectorRestart    = "restart"
+	DetectorHealth     = "health"
+	// DetectorVersion and DetectorReload record changes rather than raising signals: a label such as a version or
+	// image changing, and a reload timestamp moving.
+	DetectorVersion = "version"
+	DetectorReload  = "reload"
+)
+
+// Detectors lists every detector a signal can name.
+var Detectors = []string{DetectorDeviation, DetectorShift, DetectorSaturation, DetectorAbsence, DetectorRestart, DetectorHealth, DetectorVersion, DetectorReload}
+
+// Directions of change that matter.
+const (
+	DirectionUp   = "up"
+	DirectionDown = "down"
+	DirectionBoth = "both"
+)
+
+// Restart modes: what a restart signal's value is.
+const (
+	RestartStartTime = "start_time"
+	RestartCounter   = "counter"
+)
+
+// Units a signal's values can have; they only change how values are written in summaries.
+var Units = []string{"", "ratio", "bytes", "seconds", "cores", "per_second", "count"}
+
+// Detect configures the detectors.
+type Detect struct {
+	// Interval is how often signals are evaluated. It's raised to the scrape interval when that's longer.
+	Interval model.Duration `yaml:"interval"`
+	// Lag is how far behind now evaluation runs, so samples on their way through remote write have landed.
+	Lag model.Duration `yaml:"lag"`
+	// BaselineDays is how much history seasonal baselines use.
+	BaselineDays int `yaml:"baseline_days"`
+	// Threshold is the robust z-score a deviation must reach.
+	Threshold float64 `yaml:"threshold"`
+	// Persist is how many evaluations in a row a condition must hold to start or end a signal.
+	Persist int `yaml:"persist"`
+	// Horizon is how far ahead saturation forecasts look.
+	Horizon model.Duration `yaml:"horizon"`
+	// CriticalWithin is the forecast time to exhaustion that justifies critical on its own.
+	CriticalWithin model.Duration `yaml:"critical_within"`
+	// Disable lists shipped catalogue signals to skip.
+	Disable []string `yaml:"disable"`
+}
+
+func (d *Detect) UnmarshalYAML(unmarshal func(any) error) error {
+	*d = DefaultDetect()
+	type plain Detect
+	return unmarshal((*plain)(d))
+}
+
+// DefaultDetect returns the detector defaults.
+func DefaultDetect() Detect {
+	return Detect{
+		Interval:       model.Duration(DefaultInterval),
+		Lag:            model.Duration(DefaultLag),
+		BaselineDays:   DefaultBaselineDays,
+		Threshold:      DefaultThreshold,
+		Persist:        DefaultPersist,
+		Horizon:        model.Duration(DefaultHorizon),
+		CriticalWithin: model.Duration(DefaultCriticalWithin),
+	}
+}
+
+func (d *Detect) validate() error {
+	var errs []error
+	if d.Interval < model.Duration(10*time.Second) {
+		errs = append(errs, errors.New("interval: must be at least 10s"))
+	}
+	if d.Lag < 0 {
+		errs = append(errs, errors.New("lag: must not be negative"))
+	}
+	if d.BaselineDays < 2 || d.BaselineDays > 90 {
+		errs = append(errs, errors.New("baseline_days: must be between 2 and 90"))
+	}
+	if d.Threshold < 2 {
+		errs = append(errs, errors.New("threshold: must be at least 2; lower values flag ordinary noise"))
+	}
+	if d.Persist < 1 {
+		errs = append(errs, errors.New("persist: must be at least 1"))
+	}
+	if d.Horizon <= 0 || d.CriticalWithin <= 0 || d.CriticalWithin > d.Horizon {
+		errs = append(errs, errors.New("horizon and critical_within: must be positive, and critical_within no longer than horizon"))
+	}
+	return errors.Join(errs...)
+}
+
+// Signal is a PromQL query whose result series the detectors watch. The shipped catalogue and custom_signals use
+// the same schema; a custom signal with a catalogue signal's name replaces it.
+type Signal struct {
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	// PromQL may use {{by}}, replaced with the entity labels plus Keep, and {{window}}, replaced with a rate
+	// window of at least four scrape intervals.
+	PromQL string `yaml:"promql"`
+	// LogQL is a Loki metric query, instead of PromQL. It takes the same placeholders.
+	LogQL string `yaml:"logql"`
+	// Requires names a metric the query needs. The signal is skipped, and says so, when it has no series.
+	Requires  string   `yaml:"requires"`
+	Detectors []string `yaml:"detectors"`
+	// Direction is which way a change matters for deviation and shift: up, down or both.
+	Direction string `yaml:"direction"`
+	// MinDelta is the smallest absolute change that counts, however unusual it is statistically. For the health
+	// detector it's the smallest value that counts.
+	MinDelta float64 `yaml:"min_delta"`
+	// MinRelative is the smallest change that counts, as a factor of the usual value either way: 1 means double, or
+	// half; 0.5 means half again, or a third less.
+	MinRelative float64 `yaml:"min_relative"`
+	Unit        string  `yaml:"unit"`
+	// Keep lists labels besides the entity's that tell series apart, such as mountpoint.
+	Keep []string `yaml:"keep"`
+	// Levels replaces the entity mapping's label lists for this signal, such as service for span metrics.
+	Levels *Levels `yaml:"levels"`
+	// Require drops series that don't resolve down to this level: scope, group or workload.
+	Require string `yaml:"require"`
+	// Limit is the value that means full, for the saturation detector.
+	Limit float64 `yaml:"limit"`
+	// Restart says what the value is for the restart detector: a start_time timestamp or a restart counter.
+	Restart string `yaml:"restart"`
+	// Critical marks a signal whose firing justifies critical severity on its own.
+	Critical bool `yaml:"critical"`
+	// VersionLabel is the label the version detector watches, such as version or image.
+	VersionLabel string `yaml:"version_label"`
+}
+
+var signalNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func (s *Signal) validate() error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if !signalNameRE.MatchString(s.Name) {
+		add("name: %q must be lower case letters, digits and underscores", s.Name)
+	}
+	if (strings.TrimSpace(s.PromQL) == "") == (strings.TrimSpace(s.LogQL) == "") {
+		add("set either promql or logql")
+	}
+	if len(s.Detectors) == 0 {
+		s.Detectors = []string{DetectorDeviation}
+	}
+	for _, d := range s.Detectors {
+		if !slices.Contains(Detectors, d) {
+			add("detectors: unknown %q (want %s)", d, strings.Join(Detectors, ", "))
+		}
+	}
+	if s.Direction == "" {
+		s.Direction = DirectionBoth
+	}
+	if !slices.Contains([]string{DirectionUp, DirectionDown, DirectionBoth}, s.Direction) {
+		add("direction: unknown %q (want up, down or both)", s.Direction)
+	}
+	if s.MinDelta < 0 {
+		add("min_delta: must not be negative")
+	}
+	if s.MinRelative < 0 {
+		add("min_relative: must not be negative")
+	}
+	if !slices.Contains(Units, s.Unit) {
+		add("unit: unknown %q (want one of %s)", s.Unit, strings.Join(Units[1:], ", "))
+	}
+	if s.Require != "" && !slices.Contains([]string{"scope", "group", "workload"}, s.Require) {
+		add("require: unknown %q (want scope, group or workload)", s.Require)
+	}
+	if slices.Contains(s.Detectors, DetectorSaturation) && s.Limit <= 0 {
+		add("limit: the saturation detector needs a positive limit")
+	}
+	if slices.Contains(s.Detectors, DetectorVersion) && s.VersionLabel == "" {
+		add("version_label: the version detector needs the label to watch")
+	}
+	if slices.Contains(s.Detectors, DetectorRestart) {
+		if s.Restart == "" {
+			s.Restart = RestartStartTime
+		}
+		if s.Restart != RestartStartTime && s.Restart != RestartCounter {
+			add("restart: unknown %q (want start_time or counter)", s.Restart)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validateSignals(signals []Signal) error {
+	var errs []error
+	seen := map[string]bool{}
+	for i := range signals {
+		s := &signals[i]
+		field := fmt.Sprintf("[%d]", i)
+		if s.Name != "" {
+			field = fmt.Sprintf("[%d] (%s)", i, s.Name)
+		}
+		if seen[s.Name] {
+			errs = append(errs, fmt.Errorf("%s: name used twice", field))
+		}
+		seen[s.Name] = true
+		if err := s.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", field, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Scope is a set of log streams Detective analyses. Logs are analysed only for listed scopes; metrics for
+// everything.
+type Scope struct {
+	Name string `yaml:"name"`
+	// Logs is a LogQL stream selector. It must narrow the streams: `{}` and match-anything selectors are refused,
+	// because they would make Detective read everything.
+	Logs string `yaml:"logs"`
+	// Mask lists what's replaced with stable placeholders before anything reaches the LLM: ip, email.
+	Mask []string `yaml:"mask"`
+}
+
+var (
+	scopeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	matcherRE   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"`)
+)
+
+func validateScopes(scopes []Scope) error {
+	var errs []error
+	seen := map[string]bool{}
+	for i, s := range scopes {
+		field := fmt.Sprintf("[%d]", i)
+		if !scopeNameRE.MatchString(s.Name) {
+			errs = append(errs, fmt.Errorf("%s.name: %q must be lower case letters, digits, - and _", field, s.Name))
+		}
+		if seen[s.Name] {
+			errs = append(errs, fmt.Errorf("%s.name: %q used twice", field, s.Name))
+		}
+		seen[s.Name] = true
+		if err := validateSelector(s.Logs); err != nil {
+			errs = append(errs, fmt.Errorf("%s.logs: %w", field, err))
+		}
+		for _, m := range s.Mask {
+			if m != "ip" && m != "email" {
+				errs = append(errs, fmt.Errorf("%s.mask: unknown %q (want ip or email)", field, m))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// validateSelector accepts a stream selector with at least one matcher that narrows the streams.
+func validateSelector(sel string) error {
+	sel = strings.TrimSpace(sel)
+	if !strings.HasPrefix(sel, "{") || !strings.HasSuffix(sel, "}") {
+		return fmt.Errorf("%q isn't a stream selector such as {namespace=\"shop\"}", sel)
+	}
+	for _, m := range matcherRE.FindAllStringSubmatch(sel, -1) {
+		switch m[2] {
+		case "=":
+			if m[3] != "" {
+				return nil
+			}
+		case "=~":
+			if m[3] != "" && m[3] != ".*" && m[3] != ".+" {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s would match every stream; name the streams to analyse, such as {namespace=\"shop\"}", sel)
+}
+
+// ParseSignals decodes and validates a list of signals, such as the shipped catalogue.
+func ParseSignals(b []byte) ([]Signal, error) {
+	var signals []Signal
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&signals); err != nil && !errors.Is(err, io.EOF) {
+		return nil, errors.New(goTypeRE.ReplaceAllString(err.Error(), ""))
+	}
+	return signals, validateSignals(signals)
+}

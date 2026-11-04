@@ -1,0 +1,267 @@
+// Package store keeps Detective's state in SQLite: candidates, the log template catalogue and cursors. Losing it
+// loses history, not function: baselines come back from the metrics store and Loki.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"sort"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // the CGO-free SQLite driver
+
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// Store is the SQLite database.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens or creates the database at path and brings its schema up to date.
+func Open(ctx context.Context, path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite allows one writer; one connection keeps writes from waiting on each other.
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		return err
+	}
+	var current int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		return err
+	}
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		var version int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(name, "migrations/"), "%d_", &version); err != nil {
+			return fmt.Errorf("migration %s: name must start with a number", name)
+		}
+		if version <= current {
+			continue
+		}
+		body, err := migrations.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version) VALUES (?)`, version); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Candidate is a stored candidate and the Grafana annotation that shows it.
+type Candidate struct {
+	correlate.Candidate
+	AnnotationID int64 `json:"annotation_id,omitempty"`
+}
+
+func ms(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixMilli()
+}
+
+// SaveCandidate inserts or updates a candidate. An annotation ID of 0 keeps the stored one.
+func (s *Store) SaveCandidate(ctx context.Context, c correlate.Candidate, annotationID int64, now time.Time) error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	var ann any
+	if annotationID != 0 {
+		ann = annotationID
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO candidates (id, fingerprint, start_ms, end_ms, critical, title, data, annotation_id, updated_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			end_ms = excluded.end_ms, critical = excluded.critical, title = excluded.title, data = excluded.data,
+			annotation_id = COALESCE(excluded.annotation_id, candidates.annotation_id), updated_ms = excluded.updated_ms`,
+		c.ID, c.Fingerprint, c.Start.UnixMilli(), ms(c.End), c.Critical, c.Title, string(data), ann, now.UnixMilli())
+	return err
+}
+
+// DeleteCandidate removes a candidate, such as one folded into another, whose signals that one now holds.
+func (s *Store) DeleteCandidate(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM candidates WHERE id = ?`, id)
+	return err
+}
+
+// Candidates returns candidates that started from `from` up to `to`, newest first, at most limit.
+func (s *Store) Candidates(ctx context.Context, from, to time.Time, limit int) ([]Candidate, error) {
+	return s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
+		WHERE start_ms >= ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, from.UnixMilli(), to.UnixMilli(), limit))
+}
+
+// OpenCandidates returns candidates without an end.
+func (s *Store) OpenCandidates(ctx context.Context) ([]Candidate, error) {
+	return s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
+		WHERE end_ms IS NULL ORDER BY start_ms`))
+}
+
+func (s *Store) candidates(rows *sql.Rows, err error) ([]Candidate, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Candidate
+	for rows.Next() {
+		var data string
+		var c Candidate
+		if err := rows.Scan(&data, &c.AnnotationID); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(data), &c.Candidate); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Starts returns the start times of candidates since `since`, by fingerprint, for recurrence.
+func (s *Store) Starts(ctx context.Context, since time.Time) (map[string][]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT fingerprint, start_ms FROM candidates WHERE start_ms >= ? ORDER BY start_ms`, since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]time.Time{}
+	for rows.Next() {
+		var fp string
+		var start int64
+		if err := rows.Scan(&fp, &start); err != nil {
+			return nil, err
+		}
+		out[fp] = append(out[fp], time.UnixMilli(start))
+	}
+	return out, rows.Err()
+}
+
+// SaveTemplates replaces the stored template catalogue and known set with the intake's.
+func (s *Store) SaveTemplates(ctx context.Context, templates []detect.TemplateState, known []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, t := range templates {
+		path, err := json.Marshal(t.Path)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO templates (id, template, path, count) VALUES (?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET template = excluded.template, count = excluded.count`,
+			t.ID, t.Template, string(path), t.Count); err != nil {
+			return err
+		}
+	}
+	for _, k := range known {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO known_templates (key) VALUES (?)`, k); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Templates returns the stored template catalogue and known set.
+func (s *Store) Templates(ctx context.Context) ([]detect.TemplateState, []string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, template, path, count FROM templates ORDER BY id`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var ts []detect.TemplateState
+	for rows.Next() {
+		var t detect.TemplateState
+		var path string
+		if err := rows.Scan(&t.ID, &t.Template, &path, &t.Count); err != nil {
+			return nil, nil, err
+		}
+		if err := json.Unmarshal([]byte(path), &t.Path); err != nil {
+			return nil, nil, err
+		}
+		ts = append(ts, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	krows, err := s.db.QueryContext(ctx, `SELECT key FROM known_templates`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer krows.Close()
+	var known []string
+	for krows.Next() {
+		var k string
+		if err := krows.Scan(&k); err != nil {
+			return nil, nil, err
+		}
+		known = append(known, k)
+	}
+	return ts, known, krows.Err()
+}
+
+// Cursor returns a named time, such as how far evaluation got. ok is false when it was never set.
+func (s *Store) Cursor(ctx context.Context, name string) (t time.Time, ok bool, err error) {
+	var v int64
+	err = s.db.QueryRowContext(ctx, `SELECT t_ms FROM cursors WHERE name = ?`, name).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return time.UnixMilli(v), true, nil
+}
+
+// SetCursor stores a named time.
+func (s *Store) SetCursor(ctx context.Context, name string, t time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cursors (name, t_ms) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET t_ms = excluded.t_ms`, name, t.UnixMilli())
+	return err
+}

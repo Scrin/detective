@@ -4,15 +4,18 @@ Detective watches an LGTM stack (Loki, Grafana, Tempo, Mimir) and reports the fe
 
 It is self-hosted: one static binary in a slim multi-arch image, one YAML file, and any OpenAI-compatible LLM endpoint.
 
-> **Status:** early development. The foundations work today: connecting to every backend with whatever authentication it needs, diagnosing connection problems, discovering entities, and probing the LLM endpoint. Detection and triage come next.
+> **Status:** early development. Detection works today: metric, log and change detectors over seasonal baselines, correlated into candidates, stored and shown as Grafana annotations, with backtests over your own history. LLM triage and Alertmanager notifications come next.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `detective run` | Watches the stack: evaluates every detector each minute, groups related signals into candidates with the changes before them, stores them and shows them as Grafana annotations. Serves `/healthz`, `/metrics` and `/status`. |
+| `detective backtest` | Runs the same detectors over history (`-from`, `-to`) and reports the candidates they would have raised, per day. Use it to tune before running live. |
 | `detective check` | Connects to every configured backend and reports each step: DNS, TCP, TLS, client certificate, authentication, API path. Then probes optional features (Loki patterns, span metrics, TraceQL metrics), history depth, scrape interval, Grafana datasources and permissions, and which Alertmanager receiver each severity would reach. Exits non-zero on any failure. |
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
 | `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off, `response_format`, and native tool calling. Suggests `llm.features`. `-burst N` measures the real rate limit. |
+| `detective healthcheck` | Asks a running Detective whether it's healthy; the image's `HEALTHCHECK` uses it, as there's no curl. |
 | `detective version` | Prints the version. |
 
 Every command takes `-config` (default `detective.yaml`); `-h` lists the rest.
@@ -21,16 +24,27 @@ Every command takes `-config` (default `detective.yaml`); `-h` lists the rest.
 
 Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Every outbound connection takes Prometheus's [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block, so mTLS, Basic auth, Bearer tokens, OAuth2, custom headers and proxies work as they do in scrape and remote-write configs, in any combination. Secrets come from files, which are re-read, so rotation needs no restart.
 
+## How detection works
+
+- **Metrics:** a shipped catalogue of PromQL (node_exporter, cAdvisor, kubelet, kube-state-metrics, span metrics, the telemetry pipeline's own metrics) feeds six detectors: deviation from the usual range at this time of day, level shifts, forecasts of disks, memory and volumes filling, absence, crash loops and pipeline health, including remote-write lag. Baselines come from the metrics store's own history, so there's no learning period.
+- **Logs**, for the scopes you list: volume per entity through the same detectors; a template miner (Drain) that flags error messages never seen before and error templates far above their usual rate; and curated signatures such as a full disk, I/O errors and the OOM killer.
+- **Changes:** restarts, version and image changes, configuration reloads and Grafana annotations are attached to the candidates that follow them.
+- **Candidates** group signals on the same workload, host or group, and say when the same thing happened at this time on earlier days.
+
 ## Running
 
 ```sh
-docker run --rm \
+docker run -d --name detective \
   -v "$PWD/detective.yaml:/etc/detective/detective.yaml:ro" \
   -v "$PWD/secrets:/run/secrets:ro" \
-  ghcr.io/scrin/detective:edge check
+  -v detective-data:/data \
+  -p 8080:8080 \
+  ghcr.io/scrin/detective:edge
 ```
 
-The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"`.
+The image runs `detective run` by default. Run `detective check` first to see that every connection works.
+
+The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
 
 ## Development
 

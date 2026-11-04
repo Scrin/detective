@@ -126,6 +126,10 @@ func TestParseErrors(t *testing.T) {
 		{"bad tools", "llm: { base_url: https://x, model: m, features: { tools: maybe } }\n", "features.tools"},
 		{"llm without model", "llm: { base_url: https://x }\n", "model is required"},
 		{"bad datasource key", "sources:\n  grafana: { url: https://g, datasource_uids: { mimir: x } }\n", `unknown source "mimir"`},
+		{"match-all scope", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".*\"}' }]\n", "would match every stream"},
+		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
+		{"signal with both queries", "custom_signals: [{ name: x, promql: up, logql: 'rate({a=\"b\"}[1m])' }]\n", "either promql or logql"},
+		{"unknown detector", "custom_signals: [{ name: x, promql: up, detectors: [magic] }]\n", `unknown "magic"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := config.Parse([]byte(tc.yaml), ".")

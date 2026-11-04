@@ -3,6 +3,7 @@ package loki
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"time"
@@ -126,6 +127,56 @@ func (c *Client) Patterns(ctx context.Context, query string, start, end time.Tim
 	q := timeRange(start, end)
 	q.Set("query", query)
 	return c.ep.GetJSON(ctx, "/loki/api/v1/patterns", q, nil)
+}
+
+// MatrixSeries is one series of a metric query's result. Each value is a Unix time in seconds and a number as text.
+type MatrixSeries struct {
+	Metric map[string]string `json:"metric"`
+	Values [][2]any          `json:"values"`
+}
+
+// Stream is one stream of a log query's result. Each value is a Unix time in nanoseconds and the line, both as text.
+type Stream struct {
+	Labels map[string]string `json:"stream"`
+	Values [][2]string       `json:"values"`
+}
+
+type queryResponse[T any] struct {
+	Data struct {
+		ResultType string `json:"resultType"`
+		Result     []T    `json:"result"`
+	} `json:"data"`
+}
+
+// MetricRange evaluates a LogQL metric query at each step from start to end.
+func (c *Client) MetricRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]MatrixSeries, error) {
+	q := timeRange(start, end)
+	q.Set("query", query)
+	q.Set("step", strconv.FormatFloat(step.Seconds(), 'f', -1, 64))
+	var r queryResponse[MatrixSeries]
+	if err := c.ep.GetJSON(ctx, "/loki/api/v1/query_range", q, &r); err != nil {
+		return nil, err
+	}
+	if r.Data.ResultType != "matrix" {
+		return nil, fmt.Errorf("loki: expected a matrix, got %q; is the query a metric query?", r.Data.ResultType)
+	}
+	return r.Data.Result, nil
+}
+
+// Logs returns up to limit lines matching query from start up to end, oldest first within each stream.
+func (c *Client) Logs(ctx context.Context, query string, start, end time.Time, limit int) ([]Stream, error) {
+	q := timeRange(start, end)
+	q.Set("query", query)
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("direction", "forward")
+	var r queryResponse[Stream]
+	if err := c.ep.GetJSON(ctx, "/loki/api/v1/query_range", q, &r); err != nil {
+		return nil, err
+	}
+	if r.Data.ResultType != "streams" {
+		return nil, fmt.Errorf("loki: expected streams, got %q; is the query a log query?", r.Data.ResultType)
+	}
+	return r.Data.Result, nil
 }
 
 func timeRange(start, end time.Time) url.Values {

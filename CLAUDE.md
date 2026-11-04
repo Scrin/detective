@@ -23,6 +23,16 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/source/*`: thin clients for Loki, the Prometheus API, Tempo, Grafana and Alertmanager.
 - `internal/check`: step-by-step connection diagnostics and capability probing.
 - `internal/inventory`: entity presets, label-to-entity mapping, discovery.
+- `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL and LogQL.
+- `internal/stats`: robust statistics (median, MAD, linear fits). Pure functions.
+- `internal/detect`: the signal catalogue (`catalogue.yaml`), the engine and its detectors over metrics and log volume, and the log intake (templates, signatures).
+- `internal/logmine`: the Drain template miner, line preparation and the signature pack.
+- `internal/correlate`: grouping signals into candidates, with changes and recurrence.
+- `internal/store`: SQLite (CGO-free) with embedded migrations.
+- `internal/finding`: Grafana annotations; Alertmanager comes with triage.
+- `internal/runner`: the live loop behind `detective run`, and its metrics.
+- `internal/server`: `/healthz`, `/metrics`, `/status`.
+- `internal/inject`: the anomaly injector, a synthetic stack the evaluation scenarios run against.
 - `internal/llm`: the OpenAI-compatible client (pacing, retries) and the endpoint probe.
 - `internal/report`: the item/section report the CLI prints.
 - `internal/clock`: real and manual clocks.
@@ -35,6 +45,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - Every outbound HTTP connection goes through `internal/conn` so it gets `http_config` auth and TLS.
 - Logic takes time from `internal/clock`, never `time.Now()`, so backtests can replay history. Measuring latency is the exception.
 - Config decoding is strict (`KnownFields`). Custom `UnmarshalYAML` methods must use the `func(unmarshal func(any) error) error` signature; yaml.v3's `*yaml.Node` form drops strictness for nested fields.
-- Tests run without network or Docker: use `httptest` with the `internal/testutil` servers and fakes.
+- Tests run without network or Docker: use `httptest` with the `internal/testutil` servers and fakes, or `internal/inject` for the detection pipeline.
+- Detection changes are checked against the scenarios (`internal/inject/scenarios_test.go`) and, before they're kept, a `detective backtest` over real history: count candidates per day and read them.
 - Comments and user-facing text use British spelling.
 - Error and report text says what failed and what to change, in plain words.

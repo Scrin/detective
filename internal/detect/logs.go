@@ -1,0 +1,365 @@
+package detect
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logmine"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/stats"
+)
+
+// Detectors that work on log lines rather than series.
+const (
+	DetectorSignature = "signature"
+	DetectorTemplate  = "template"
+)
+
+// Log intake tuning.
+const (
+	// logQuiet ends a log signal after this long without a matching line.
+	logQuiet = 15 * time.Minute
+	// maxLinesPerMinute caps the lines read per scope, so a flood can't make Detective read without end. Above it,
+	// the rest of the range is skipped and the read says so.
+	maxLinesPerMinute = 2000
+	// rateWindow, rateFactor and rateMinCount: an error template counts as spiking when it appears rateMinCount
+	// times within rateWindow, rateFactor times as often as its usual rate over the last rateDays days, and more
+	// often than in its usual busiest hour.
+	rateWindow   = 15 * time.Minute
+	rateFactor   = 10
+	rateMinCount = 20
+	rateDays     = 7
+	maxExamples  = 3
+	maxExample   = 300
+)
+
+// errorWords stand in for template classification until the LLM does it: a template with no level that uses one
+// of these words is treated as an error.
+var errorWords = regexp.MustCompile(`(?i)\b(error|errors|err|fail|failed|failure|fatal|panic|exception|critical|denied|refused|unable|cannot|can't|timed? ?out|timeout|unreachable|corrupt(ed)?)\b`)
+
+// levelLabels are stream labels that carry a line's level.
+var levelLabels = []string{"level", "detected_level", "severity", "lvl"}
+
+// LineSource reads log lines.
+type LineSource interface {
+	Lines(ctx context.Context, selector string, start, end time.Time, limit int) ([]query.LogLine, bool, error)
+}
+
+// Intake reads the scopes' log lines and turns them into signals: signature hits, templates never seen before, and
+// error templates far above their usual rate.
+type Intake struct {
+	set     Settings
+	src     LineSource
+	scopes  []config.Scope
+	mapping inventory.Mapping
+	miner   *logmine.Miner
+	// known holds the templates seen per entity group, so a template is new only where it hasn't appeared before.
+	known map[string]bool
+	// counts holds hourly counts of error templates per group, for their usual rate.
+	counts map[string]map[int64]int
+	recent map[string][]time.Time
+	active map[string]*logSignal
+	// warm is when templates start counting as new: before it, the miner is still learning what's usual.
+	warm time.Time
+	// Lines and Truncated count what was read, for reports.
+	Lines     int
+	Truncated int
+}
+
+type logSignal struct {
+	sig  *Signal
+	last time.Time
+}
+
+// NewIntake returns an intake for scopes. Templates count as new once the intake has seen warmUp of history.
+func NewIntake(set Settings, src LineSource, scopes []config.Scope, mapping inventory.Mapping) *Intake {
+	return &Intake{
+		set: set, src: src, scopes: scopes, mapping: mapping, miner: logmine.New(),
+		known: map[string]bool{}, counts: map[string]map[int64]int{}, recent: map[string][]time.Time{}, active: map[string]*logSignal{},
+	}
+}
+
+// TemplateState is a learned template, for storage.
+type TemplateState struct {
+	ID       int
+	Template string
+	Path     []string
+	Count    int
+}
+
+// State returns what the intake has learned: its templates, and which entity groups have seen which.
+func (in *Intake) State() (templates []TemplateState, known []string) {
+	for _, c := range in.miner.Clusters() {
+		templates = append(templates, TemplateState{ID: c.ID, Template: c.Template(), Path: c.Path, Count: c.Count})
+	}
+	for k := range in.known {
+		known = append(known, k)
+	}
+	sort.Strings(known)
+	return templates, known
+}
+
+// Restore loads what an earlier run learned.
+func (in *Intake) Restore(templates []TemplateState, known []string) {
+	for _, t := range templates {
+		in.miner.Restore(t.ID, t.Template, t.Path, t.Count)
+	}
+	for _, k := range known {
+		in.known[k] = true
+	}
+}
+
+// Templates returns how many templates the miner knows.
+func (in *Intake) Templates() int { return in.miner.Len() }
+
+// Seed reads history from `from` to `to` to learn the usual templates and rates, without raising signals.
+func (in *Intake) Seed(ctx context.Context, from, to time.Time) error {
+	in.warm = to
+	var res Result
+	return in.read(ctx, from, to, &res, false)
+}
+
+// Evaluate reads lines after from, up to and including to, and returns the signals that opened and closed.
+func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
+	var res Result
+	if in.warm.IsZero() {
+		in.warm = from
+	}
+	if err := in.read(ctx, from, to, &res, true); err != nil {
+		res.Errors = append(res.Errors, err)
+	}
+	in.expire(to, &res)
+	return res
+}
+
+func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, signal bool) error {
+	limit := max(1, int(to.Sub(from).Minutes())) * maxLinesPerMinute
+	for _, sc := range in.scopes {
+		lines, truncated, err := in.src.Lines(ctx, sc.Logs, from, to, limit)
+		if err != nil {
+			return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
+		}
+		in.Lines += len(lines)
+		if truncated {
+			in.Truncated++
+		}
+		for _, l := range lines {
+			if signal {
+				in.expire(l.T, res)
+			}
+			in.line(l, res, signal)
+		}
+	}
+	return nil
+}
+
+func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
+	ent := in.mapping.Resolve(inventory.SourceLoki, l.Labels)
+	group := ent.Scope.Value + "/" + ent.Group.Value
+
+	p := logmine.Prepare(l.Line)
+	level := p.Level
+	for _, k := range levelLabels {
+		if v := l.Labels[k]; v != "" && level == logmine.LevelUnknown {
+			level = logmine.Prepare(v).Level
+			if level == logmine.LevelUnknown {
+				level = normaliseLabelLevel(v)
+			}
+		}
+	}
+
+	// A line that says it's routine is trusted to be: info and debug lines quote patterns too, in rule queries and
+	// in plugin errors that are expected.
+	if signal && level != logmine.LevelInfo && level != logmine.LevelDebug {
+		for _, s := range logmine.MatchSignatures(l.Line) {
+			in.hit(res, DetectorSignature, s.Name, ent, l, logFlags{critical: s.Critical, hostWide: s.HostWide}, func(n int, example string) string {
+				return fmt.Sprintf("%s (%s): %d %s like %q", s.Description, ent, n, plural(n, "line"), example)
+			})
+		}
+	}
+
+	c, _ := in.miner.Add(p.Message)
+	key := fmt.Sprintf("%s#%d", group, c.ID)
+	isError := level == logmine.LevelError || ((level == logmine.LevelUnknown || level == logmine.LevelWarn) && errorWords.MatchString(p.Message))
+
+	isNew := !in.known[key]
+	in.known[key] = true
+	if !isError {
+		return
+	}
+	hour := l.T.Unix() / 3600
+	hc := in.counts[key]
+	if hc == nil {
+		hc = map[int64]int{}
+		in.counts[key] = hc
+	}
+	hc[hour]++
+	in.recent[key] = append(in.recent[key], l.T)
+	rec := in.recent[key]
+	for len(rec) > 0 && l.T.Sub(rec[0]) > rateWindow {
+		rec = rec[1:]
+	}
+	in.recent[key] = rec
+	if !signal || l.T.Before(in.warm) {
+		return
+	}
+	template := c.Template()
+	if isNew {
+		in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", c.ID), ent, l, logFlags{}, func(n int, example string) string {
+			return fmt.Sprintf("new error message from %s: %q (%d %s, such as %q)", ent, template, n, plural(n, "line"), example)
+		})
+		return
+	}
+	if _, ok := in.active[DetectorTemplate+"/new/"+fmt.Sprint(c.ID)+"/"+ent.String()]; ok {
+		in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", c.ID), ent, l, logFlags{}, nil)
+		return
+	}
+	if len(rec) >= rateMinCount && in.counted(hc, hour) {
+		usual := in.usualRate(hc, hour)
+		if n := float64(len(rec)); n >= rateFactor*usual && n > usualPeak(hc, hour) {
+			in.hit(res, DetectorTemplate, fmt.Sprintf("rate/%d", c.ID), ent, l, logFlags{}, func(n int, example string) string {
+				return fmt.Sprintf("error message from %s far above its usual rate: %q (%d %s in %s, usually about %.1f; such as %q)",
+					ent, template, len(in.recent[key]), plural(len(in.recent[key]), "line"), formatDuration(rateWindow), usual, example)
+			})
+		}
+	}
+	// Forget hours that no longer count towards the usual rate.
+	for h := range hc {
+		if h < hour-rateDays*24 {
+			delete(hc, h)
+		}
+	}
+}
+
+// counted reports whether a template has been counted for at least a day, so its usual rate means something.
+// After a restart, counts come back from the history the intake reads at startup.
+func (in *Intake) counted(hc map[int64]int, hour int64) bool {
+	for h := range hc {
+		if h <= hour-24 {
+			return true
+		}
+	}
+	return false
+}
+
+// usualRate is the template's average count per rateWindow over the rateDays days before the current hour.
+func (in *Intake) usualRate(hc map[int64]int, hour int64) float64 {
+	total := 0
+	for h, n := range hc {
+		if h < hour && h >= hour-rateDays*24 {
+			total += n
+		}
+	}
+	windows := float64(rateDays*24*time.Hour) / float64(rateWindow)
+	return float64(total) / windows
+}
+
+// usualPeak is a template's typical busiest hour: the median, over the days before the current hour, of each day's
+// highest hourly count. An error that comes in bursts most days is part of its usual range, as daily highs are in
+// the metric envelope; its average would make every burst look like a spike.
+func usualPeak(hc map[int64]int, hour int64) float64 {
+	first := hour
+	for h := range hc {
+		first = min(first, h)
+	}
+	var peaks []float64
+	for d := range int64(rateDays) {
+		to := hour - d*24
+		if to <= first {
+			break
+		}
+		peak := 0
+		for h := to - 24; h < to; h++ {
+			peak = max(peak, hc[h])
+		}
+		peaks = append(peaks, float64(peak))
+	}
+	return stats.Median(peaks)
+}
+
+type logFlags struct{ critical, hostWide bool }
+
+// hit records a matching line for a log signal, opening it if it isn't active. summary is nil for a line that only
+// keeps an open signal alive.
+func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l query.LogLine, flags logFlags, summary func(n int, example string) string) {
+	id := det + "/" + name + "/" + ent.String()
+	ls, ok := in.active[id]
+	if !ok {
+		if summary == nil {
+			return
+		}
+		ls = &logSignal{sig: &Signal{
+			ID: id, Detector: det, Name: name, Entity: ent, Labels: entityLabels(ent), Start: l.T, Critical: flags.critical, HostWide: flags.hostWide,
+		}}
+		in.active[id] = ls
+		defer func() { res.Opened = append(res.Opened, *ls.sig) }()
+	}
+	s := ls.sig
+	ls.last = l.T
+	s.Value++
+	s.Score = s.Value
+	if len(s.Examples) < maxExamples {
+		ex := strings.TrimSpace(l.Line)
+		if len(ex) > maxExample {
+			ex = ex[:maxExample] + "…"
+		}
+		s.Examples = append(s.Examples, ex)
+	}
+	if summary != nil {
+		s.Summary = summary(int(s.Value), s.Examples[0])
+	}
+}
+
+// expire ends log signals that have been quiet for logQuiet.
+func (in *Intake) expire(now time.Time, res *Result) {
+	var ended []string
+	for id, ls := range in.active {
+		if now.Sub(ls.last) >= logQuiet {
+			ls.sig.End = ls.last
+			res.Closed = append(res.Closed, *ls.sig)
+			ended = append(ended, id)
+		}
+	}
+	for _, id := range ended {
+		delete(in.active, id)
+	}
+	sort.SliceStable(res.Closed, func(i, j int) bool { return res.Closed[i].End.Before(res.Closed[j].End) })
+}
+
+// Active returns snapshots of the log signals that haven't ended.
+func (in *Intake) Active() []Signal {
+	out := make([]Signal, 0, len(in.active))
+	for _, ls := range in.active {
+		out = append(out, *ls.sig)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	return out
+}
+
+// normaliseLabelLevel maps syslog severities and similar label values that Prepare's level words don't cover.
+func normaliseLabelLevel(v string) string {
+	switch strings.ToLower(v) {
+	case "emerg", "alert", "crit", "err", "error", "fatal":
+		return logmine.LevelError
+	case "warning", "warn":
+		return logmine.LevelWarn
+	case "notice", "info", "informational":
+		return logmine.LevelInfo
+	case "debug", "trace":
+		return logmine.LevelDebug
+	}
+	return logmine.LevelUnknown
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}

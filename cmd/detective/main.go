@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	_ "time/tzdata" // the configured timezone must load in images without zoneinfo
+
+	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/version"
@@ -27,9 +30,12 @@ type command struct {
 }
 
 var commands = []command{
+	{"run", "watch the stack: detect, correlate, store and annotate", runRun},
+	{"healthcheck", "ask a running Detective whether it's healthy (for container health checks)", runHealthcheck},
 	{"check", "connect to every configured backend and report what works", runCheck},
 	{"discover", "list entities and suggest an entities config", runDiscover},
 	{"probe", "test the LLM endpoint's features and limits", runProbe},
+	{"backtest", "run the detectors over history and report what they find", runBacktest},
 	{"version", "print the version", runVersion},
 }
 
@@ -92,6 +98,8 @@ func configFlag(fs *flag.FlagSet) *string {
 func loadConfig(path string) (*config.Config, error) {
 	return config.Load(path)
 }
+
+func modelDuration(d time.Duration) model.Duration { return model.Duration(d) }
 
 func runVersion(_ context.Context, args []string, stdout io.Writer) error {
 	fs := newFlagSet("version")

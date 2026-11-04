@@ -1,0 +1,213 @@
+package correlate_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+)
+
+var t0 = time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+
+func ent(scope, group, workload string) inventory.Entity {
+	e := inventory.Entity{}
+	if scope != "" {
+		e.Scope = inventory.Ref{Label: "host", Value: scope}
+	}
+	if group != "" {
+		e.Group = inventory.Ref{Label: "compose_project", Value: group}
+	}
+	if workload != "" {
+		e.Workload = inventory.Ref{Label: "container_name", Value: workload}
+	}
+	return e
+}
+
+func sig(id string, e inventory.Entity, start time.Time, dur time.Duration) (opened, closed detect.Signal) {
+	s := detect.Signal{ID: id, Detector: "deviation", Name: id, Entity: e, Start: start, Summary: id, Score: 7}
+	c := s
+	c.End = start.Add(dur)
+	return s, c
+}
+
+// feed runs the correlator over signals minute by minute, as the live loop would.
+func feed(c *correlate.Correlator, from, to time.Time, opened, closed []detect.Signal, changes []detect.Change) (all []correlate.Candidate) {
+	for t := from; !t.After(to); t = t.Add(time.Minute) {
+		var res detect.Result
+		for _, s := range opened {
+			if s.Start.After(t.Add(-time.Minute)) && !s.Start.After(t) {
+				res.Opened = append(res.Opened, s)
+			}
+		}
+		for _, s := range closed {
+			if s.End.After(t.Add(-time.Minute)) && !s.End.After(t) {
+				res.Closed = append(res.Closed, s)
+			}
+		}
+		for _, ch := range changes {
+			if ch.At.After(t.Add(-time.Minute)) && !ch.At.After(t) {
+				res.Changes = append(res.Changes, ch)
+			}
+		}
+		_, done, _ := c.Update(res, t)
+		all = append(all, done...)
+	}
+	return all
+}
+
+func TestGrouping(t *testing.T) {
+	// The api container and its trace service share a workload name; the host's CPU links to everything on the
+	// host; the cache on the same host but another project only joins because of the host-level signal.
+	o1, c1 := sig("api_cpu", ent("web1", "shop", "api"), t0, 20*time.Minute)
+	o2, c2 := sig("api_latency", inventory.Entity{Workload: inventory.Ref{Label: "service", Value: "api"}}, t0.Add(2*time.Minute), 15*time.Minute)
+	o3, c3 := sig("cache_mem", ent("web1", "cache", "redis"), t0.Add(3*time.Minute), 10*time.Minute)
+	o4, c4 := sig("host_cpu", inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Group: inventory.Ref{Label: "job", Value: "node"}}, t0.Add(5*time.Minute), 10*time.Minute)
+	o5, c5 := sig("other_host", ent("web2", "shop", "worker"), t0.Add(4*time.Minute), 10*time.Minute)
+	restart := detect.Change{At: t0.Add(-time.Hour), Kind: detect.ChangeRestart, Name: "process_start", Entity: ent("web1", "shop", "api")}
+	old := detect.Change{At: t0.Add(-3 * time.Hour), Kind: detect.ChangeRestart, Name: "process_start", Entity: ent("web1", "shop", "api")}
+
+	c := correlate.New(time.UTC)
+	got := feed(c, t0.Add(-4*time.Hour), t0.Add(2*time.Hour),
+		[]detect.Signal{o1, o2, o3, o4, o5}, []detect.Signal{c1, c2, c3, c4, c5}, []detect.Change{old, restart})
+	if len(got) != 2 {
+		t.Fatalf("got %d candidates, want 2: %+v", len(got), got)
+	}
+	main, other := got[0], got[1]
+	if len(main.Signals) != 4 {
+		main, other = other, main
+	}
+	if len(main.Signals) != 4 || len(other.Signals) != 1 || other.Signals[0].ID != "other_host" {
+		t.Fatalf("grouping wrong: %d and %d signals", len(main.Signals), len(other.Signals))
+	}
+	if len(main.Changes) != 1 || !main.Changes[0].At.Equal(restart.At) {
+		t.Errorf("changes = %+v, want only the restart within the window", main.Changes)
+	}
+	if !main.Start.Equal(t0) || !main.End.Equal(t0.Add(20*time.Minute)) {
+		t.Errorf("candidate %s → %s", main.Start, main.End)
+	}
+}
+
+func TestLinger(t *testing.T) {
+	e := ent("web1", "shop", "api")
+	o1, c1 := sig("a", e, t0, 5*time.Minute)
+	o2, c2 := sig("b", e, t0.Add(25*time.Minute), 5*time.Minute) // within Linger of the first ending
+	o3, c3 := sig("c", e, t0.Add(80*time.Minute), 5*time.Minute) // well after
+	c := correlate.New(time.UTC)
+	got := feed(c, t0, t0.Add(3*time.Hour), []detect.Signal{o1, o2, o3}, []detect.Signal{c1, c2, c3}, nil)
+	if len(got) != 2 || len(got[0].Signals) != 2 || len(got[1].Signals) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestRecurrence(t *testing.T) {
+	e := ent("web1", "backup", "restic")
+	c := correlate.New(time.UTC)
+	var all []correlate.Candidate
+	for d := range 4 {
+		start := t0.AddDate(0, 0, d).Add(time.Duration(d*7) * time.Minute) // drifts a little each day
+		o, cl := sig("io", e, start, 20*time.Minute)
+		all = append(all, feed(c, start.Add(-time.Minute), start.Add(time.Hour), []detect.Signal{o}, []detect.Signal{cl}, nil)...)
+	}
+	if len(all) != 4 {
+		t.Fatalf("got %d candidates", len(all))
+	}
+	if n := len(all[3].Recurrence); n != 3 {
+		t.Errorf("fourth night recurrence = %d, want 3", n)
+	}
+	if len(all[0].Recurrence) != 0 || all[0].Fingerprint != all[3].Fingerprint {
+		t.Errorf("first = %+v, fingerprints %q %q", all[0].Recurrence, all[0].Fingerprint, all[3].Fingerprint)
+	}
+}
+
+func TestMergeAndPrimary(t *testing.T) {
+	o1, c1 := sig("x", ent("web1", "a", "x"), t0, 30*time.Minute)
+	o2, c2 := sig("y", ent("web1", "b", "y"), t0.Add(time.Minute), 30*time.Minute)
+	disk := detect.Signal{
+		ID: "disk", Detector: "saturation", Name: "node_disk_space", Entity: inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}},
+		Start: t0.Add(5 * time.Minute), Summary: "disk filling", Critical: true, Score: 3,
+	}
+	diskEnd := disk
+	diskEnd.End = t0.Add(40 * time.Minute)
+	c := correlate.New(time.UTC)
+	got := feed(c, t0, t0.Add(2*time.Hour), []detect.Signal{o1, o2, disk}, []detect.Signal{c1, c2, diskEnd}, nil)
+	if len(got) != 1 || len(got[0].Signals) != 3 {
+		t.Fatalf("got %+v", got)
+	}
+	if p := got[0].Primary(); p.ID != "disk" || !got[0].Critical || got[0].Title != "disk filling (+2 related)" {
+		t.Errorf("primary = %s, critical = %v, title = %q", p.ID, got[0].Critical, got[0].Title)
+	}
+}
+
+func TestWave(t *testing.T) {
+	// A deploy recreates containers in two projects on one host, and a config change removes a probe job's
+	// targets on two hosts: two waves, two candidates.
+	var opened, closed []detect.Signal
+	for i, e := range []inventory.Entity{ent("web1", "db", "postgres"), ent("web1", "cache", "redis"), ent("web1", "shop", "api")} {
+		o, c := sig("gone", e, t0.Add(time.Duration(i)*time.Minute), time.Hour)
+		o.Detector, c.Detector, o.ID, c.ID = "absence", "absence", e.String(), e.String()
+		opened, closed = append(opened, o), append(closed, c)
+	}
+	for _, host := range []string{"web2", "web3"} {
+		e := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: host}, Group: inventory.Ref{Label: "job", Value: "dns-checks"}}
+		o, c := sig("target_gone", e, t0.Add(3*time.Hour), time.Hour)
+		o.ID, c.ID = host, host
+		opened, closed = append(opened, o), append(closed, c)
+	}
+	got := feed(correlate.New(time.UTC), t0, t0.Add(6*time.Hour), opened, closed, nil)
+	if len(got) != 2 || len(got[0].Signals) != 3 || len(got[1].Signals) != 2 {
+		t.Fatalf("got %d candidates: %+v", len(got), got)
+	}
+}
+
+func TestLongOutageDoesNotSwallowItsHost(t *testing.T) {
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	o1, c1 := sig("target_down", host, t0, 10*time.Hour)
+	o2, c2 := sig("api_cpu", ent("web1", "shop", "api"), t0.Add(3*time.Hour), 20*time.Minute)
+	o3, c3 := sig("disk_io", host, t0.Add(10*time.Minute), 20*time.Minute)
+	got := feed(correlate.New(time.UTC), t0, t0.Add(12*time.Hour), []detect.Signal{o1, o2, o3}, []detect.Signal{c1, c2, c3}, nil)
+	if len(got) != 2 {
+		t.Fatalf("got %d candidates, want the outage (with the I/O signal that started with it) and the later CPU: %+v", len(got), got)
+	}
+}
+
+// A long signal keeps its candidate open, but only live members draw new signals: the database's error long after
+// it ended is a new candidate, not part of the memory problem that happened to start alongside it.
+func TestOnlyLiveSignalsDrawNewOnes(t *testing.T) {
+	o1, c1 := sig("cache_memory", ent("db1", "shop", "cache"), t0, 20*time.Hour)
+	o2, c2 := sig("db_errors", ent("db1", "shop", "db"), t0.Add(5*time.Minute), 30*time.Minute)
+	o3, c3 := sig("db_errors_again", ent("db1", "shop", "db"), t0.Add(6*time.Hour), 30*time.Minute)
+	got := feed(correlate.New(time.UTC), t0, t0.Add(22*time.Hour), []detect.Signal{o1, o2, o3}, []detect.Signal{c1, c2, c3}, nil)
+	if len(got) != 2 || len(got[0].Signals)+len(got[1].Signals) != 3 {
+		t.Fatalf("got %d candidates, want the memory problem with the first errors, and the later errors alone: %+v", len(got), got)
+	}
+}
+
+// When a signal links two open candidates, the newer is folded into the older and reported, so whoever showed it can
+// take it down. One that opened and was folded within the same update was never shown, and isn't reported.
+func TestMergeIsReported(t *testing.T) {
+	x, _ := sig("x", ent("web1", "a", "x"), t0, time.Hour)
+	y, _ := sig("y", ent("web1", "b", "y"), t0.Add(time.Minute), time.Hour)
+	disk := detect.Signal{
+		ID: "disk", Detector: "saturation", Name: "node_disk_space", Entity: inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}},
+		Start: t0.Add(5 * time.Minute),
+	}
+	c := correlate.New(time.UTC)
+	first, _, _ := c.Update(detect.Result{Opened: []detect.Signal{x}}, t0)
+	second, _, _ := c.Update(detect.Result{Opened: []detect.Signal{y}}, t0.Add(time.Minute))
+	opened, _, merged := c.Update(detect.Result{Opened: []detect.Signal{disk}}, t0.Add(5*time.Minute))
+	if len(first) != 1 || len(second) != 1 || len(opened) != 0 {
+		t.Fatalf("opened %d, %d, then %d candidates, want 1, 1, 0", len(first), len(second), len(opened))
+	}
+	if len(merged) != 1 || merged[0].ID != second[0].ID || merged[0].Into != first[0].ID {
+		t.Errorf("merged = %+v, want %s into %s", merged, second[0].ID, first[0].ID)
+	}
+
+	c = correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{x}}, t0)
+	opened, _, merged = c.Update(detect.Result{Opened: []detect.Signal{y, disk}}, t0.Add(5*time.Minute))
+	if len(opened) != 0 || len(merged) != 0 || len(c.Open()) != 1 || len(c.Open()[0].Signals) != 3 {
+		t.Errorf("opened %+v, merged %+v, open %+v; want one candidate with all three, reported as neither", opened, merged, c.Open())
+	}
+}

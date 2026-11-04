@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,8 +40,14 @@ type Config struct {
 	Sources       Sources        `yaml:"sources"`
 	Alertmanagers []Alertmanager `yaml:"alertmanagers"`
 	Entities      Entities       `yaml:"entities"`
-	LLM           *LLM           `yaml:"llm"`
-	Notify        Notify         `yaml:"notify"`
+	Detect        Detect         `yaml:"detect"`
+	CustomSignals []Signal       `yaml:"custom_signals"`
+	Scopes        []Scope        `yaml:"scopes"`
+	// DataDir holds the SQLite database. It must be writable and should outlive the container.
+	DataDir string `yaml:"data_dir"`
+	Server  Server `yaml:"server"`
+	LLM     *LLM   `yaml:"llm"`
+	Notify  Notify `yaml:"notify"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -218,10 +225,18 @@ func (n *NotifyAlertmanager) SeverityLabel(s Severity) string {
 // goTypeRE matches the Go type names YAML errors mention, which mean nothing to someone editing the file.
 var goTypeRE = regexp.MustCompile(` (in|into) type [\w.*\[\]]+`)
 
+// Server is Detective's own HTTP server: /healthz, /metrics and /status.
+type Server struct {
+	Listen string `yaml:"listen"`
+}
+
 // Default returns the configuration used for omitted settings.
 func Default() Config {
 	return Config{
 		Timezone: "UTC",
+		Detect:   DefaultDetect(),
+		DataDir:  "/data",
+		Server:   Server{Listen: ":8080"},
 		Notify: Notify{
 			Shadow: true,
 			Alertmanager: NotifyAlertmanager{
@@ -275,6 +290,7 @@ func (c *Config) setDirectory(dir string) {
 	for i := range c.Alertmanagers {
 		c.Alertmanagers[i].HTTPConfig.SetDirectory(dir)
 	}
+	c.DataDir = pconfig.JoinDir(dir, c.DataDir)
 	if l := c.LLM; l != nil {
 		l.APIKeyFile = pconfig.JoinDir(dir, l.APIKeyFile)
 		l.HTTPConfig.SetDirectory(dir)
@@ -311,10 +327,27 @@ func (c *Config) Validate() error {
 		add(field+".http_config", a.HTTPConfig.Validate())
 	}
 	add("entities", c.Entities.validate())
+	add("detect", c.Detect.validate())
+	add("custom_signals", validateSignals(c.CustomSignals))
+	add("scopes", validateScopes(c.Scopes))
+	if len(c.Scopes) > 0 && c.Sources.Loki == nil {
+		add("scopes", errors.New("scopes need sources.loki"))
+	}
+	for _, s := range c.CustomSignals {
+		if s.LogQL != "" && c.Sources.Loki == nil {
+			add("custom_signals", fmt.Errorf("%s uses logql, which needs sources.loki", s.Name))
+		}
+	}
 	if c.LLM != nil {
 		add("llm", c.LLM.validate())
 	}
 	add("notify", c.Notify.validate())
+	if c.DataDir == "" {
+		add("data_dir", errors.New("is required"))
+	}
+	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
+		add("server.listen", fmt.Errorf("%q isn't host:port, such as :8080: %w", c.Server.Listen, err))
+	}
 	return errors.Join(errs...)
 }
 

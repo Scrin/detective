@@ -4,6 +4,8 @@ package grafana
 import (
 	"context"
 	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/Scrin/detective/internal/conn"
 )
@@ -70,4 +72,25 @@ func (c *Client) Permissions(ctx context.Context) (map[string][]string, error) {
 	var p map[string][]string
 	err := c.ep.GetJSON(ctx, "/api/access-control/user/permissions", nil, &p)
 	return p, err
+}
+
+// Annotation is a Grafana annotation. Times are Unix milliseconds.
+type Annotation struct {
+	ID      int64    `json:"id"`
+	Time    int64    `json:"time"`
+	TimeEnd int64    `json:"timeEnd"`
+	Text    string   `json:"text"`
+	Tags    []string `json:"tags"`
+}
+
+// Annotations returns up to limit annotations between from and to, in the credential's org.
+func (c *Client) Annotations(ctx context.Context, from, to time.Time, limit int) ([]Annotation, error) {
+	q := url.Values{}
+	q.Set("from", strconv.FormatInt(from.UnixMilli(), 10))
+	q.Set("to", strconv.FormatInt(to.UnixMilli(), 10))
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("type", "annotation")
+	var out []Annotation
+	err := c.ep.GetJSON(ctx, "/api/annotations", q, &out)
+	return out, err
 }

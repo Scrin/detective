@@ -25,9 +25,11 @@ const DefaultPreset = "prometheus"
 var (
 	kubernetes = config.Levels{Scope: []string{"cluster"}, Group: []string{"namespace"}, Workload: []string{"container", "pod", "service_name"}}
 	compose    = config.Levels{
-		Scope:    []string{"host"},
-		Group:    []string{"compose_project", "job"},
-		Workload: []string{"container_name", "compose_service", "service_name", "unit", "syslog_identifier", "app_name", "filename"},
+		Scope: []string{"host"},
+		Group: []string{"compose_project", "job"},
+		// Loki fills in service_name on its own, often with something generic such as the job, so the labels that
+		// name a program go before it.
+		Workload: []string{"container_name", "compose_service", "unit", "syslog_identifier", "app_name", "service_name", "filename"},
 	}
 	plain = config.Levels{Scope: []string{"cluster"}, Group: []string{"job"}, Workload: []string{"instance"}}
 )

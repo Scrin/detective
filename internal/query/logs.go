@@ -1,0 +1,202 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/source/loki"
+)
+
+// LogLine is one log line.
+type LogLine struct {
+	T      time.Time
+	Labels map[string]string
+	Line   string
+}
+
+// LokiQuerier is the part of the Loki client the query layer uses.
+type LokiQuerier interface {
+	MetricRange(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]loki.MatrixSeries, error)
+	Logs(ctx context.Context, query string, start, end time.Time, limit int) ([]loki.Stream, error)
+}
+
+// Logs runs LogQL one query at a time, because a wide Loki query fans out into many subqueries on the server.
+type Logs struct {
+	api LokiQuerier
+	sem chan struct{}
+	// MaxSpan caps the time one metric query covers.
+	MaxSpan time.Duration
+	// PageSize is the most lines one request asks for: Loki's default max_entries_limit_per_query.
+	PageSize int
+	// PageBytes is about how many bytes of lines one request asks for. Inside Loki a response crosses gRPC at about
+	// twice that size, and over the 4 MiB gRPC default the request hangs until Loki's query timeout.
+	PageBytes int
+	// Observe, when set, is told about each request.
+	Observe Observer
+}
+
+const (
+	// firstPage is the lines a read's first request asks for, before it knows how long the lines are.
+	firstPage = 1000
+	// minPage is the fewest lines a request asks for after failed requests halved the page.
+	minPage = 100
+	// lineOverhead is the bytes a line costs on top of its text: its timestamp and framing.
+	lineOverhead = 32
+)
+
+// NewLogs returns a query layer over api.
+func NewLogs(api LokiQuerier) *Logs {
+	return &Logs{api: api, sem: make(chan struct{}, 1), MaxSpan: 24 * time.Hour, PageSize: 5000, PageBytes: 1 << 20}
+}
+
+func (l *Logs) acquire(ctx context.Context) error {
+	select {
+	case l.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *Logs) release() { <-l.sem }
+
+// Range evaluates a LogQL metric query at every step from start to end inclusive, in chunks, like Metrics.Range.
+func (l *Logs) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]Series, error) {
+	if step <= 0 {
+		return nil, fmt.Errorf("query: step must be positive, got %s", step)
+	}
+	span := l.MaxSpan / step * step
+	merged := map[string]*Series{}
+	for chunkStart := start; !chunkStart.After(end); chunkStart = chunkStart.Add(span + step) {
+		chunkEnd := chunkStart.Add(span)
+		if chunkEnd.After(end) {
+			chunkEnd = end
+		}
+		if err := l.acquire(ctx); err != nil {
+			return nil, err
+		}
+		// Loki's end is inclusive for metric queries, like Prometheus's.
+		started := time.Now()
+		res, err := l.api.MetricRange(ctx, q, chunkStart, chunkEnd, step)
+		l.Observe.observe(BackendLoki, started, err)
+		l.release()
+		if err != nil {
+			return nil, err
+		}
+		for _, ms := range res {
+			key := seriesKey(ms.Metric)
+			s := merged[key]
+			if s == nil {
+				s = &Series{Labels: ms.Metric}
+				merged[key] = s
+			}
+			for _, v := range ms.Values {
+				t, ok1 := v[0].(float64)
+				str, ok2 := v[1].(string)
+				if !ok1 || !ok2 {
+					continue
+				}
+				x, err := strconv.ParseFloat(str, 64)
+				if err != nil {
+					continue
+				}
+				s.Points = append(s.Points, Point{T: time.Unix(0, int64(t*1e9)).Round(time.Millisecond), V: x})
+			}
+		}
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]Series, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, *merged[k])
+	}
+	return out, nil
+}
+
+// Lines returns the lines matching selector from start up to end, oldest first, paging through Loki's limit. It
+// stops after limit lines and reports whether it did.
+//
+// Pages are sized by bytes, from the lines seen so far. A page that fails with a timeout or a server error is asked
+// for again at half the size, because that is how Loki fails when a response is too big to pass between its parts.
+func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time, limit int) (lines []LogLine, truncated bool, err error) {
+	cur := start
+	size, ceiling := min(firstPage, l.PageSize), l.PageSize
+	for cur.Before(end) {
+		if err := l.acquire(ctx); err != nil {
+			return nil, false, err
+		}
+		page := min(size, limit-len(lines))
+		started := time.Now()
+		streams, err := l.api.Logs(ctx, selector, cur, end, page)
+		l.Observe.observe(BackendLoki, started, err)
+		l.release()
+		if err != nil {
+			if !tooBig(ctx, err) || page <= minPage {
+				return nil, false, err
+			}
+			ceiling = max(minPage, page/2)
+			size = ceiling
+			continue
+		}
+		var got []LogLine
+		textBytes := 0
+		for _, st := range streams {
+			for _, v := range st.Values {
+				ns, err := strconv.ParseInt(v[0], 10, 64)
+				if err != nil {
+					continue
+				}
+				got = append(got, LogLine{T: time.Unix(0, ns), Labels: st.Labels, Line: v[1]})
+				textBytes += len(v[1]) + lineOverhead
+			}
+		}
+		sort.SliceStable(got, func(i, j int) bool { return got[i].T.Before(got[j].T) })
+		lines = append(lines, got...)
+		if len(got) < page {
+			return lines, false, nil
+		}
+		size = min(max(minPage, l.PageBytes/max(1, textBytes/len(got))), ceiling)
+		if len(lines) >= limit {
+			return lines, true, nil
+		}
+		// The next page starts after the newest line of this one. Lines sharing that exact nanosecond in the next
+		// page are rare, and losing one costs nothing here.
+		cur = got[len(got)-1].T.Add(time.Nanosecond)
+	}
+	return lines, false, nil
+}
+
+// tooBig reports whether a failed page may succeed when smaller: a timeout or a server error, rather than a refused
+// query or the caller giving up.
+func tooBig(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if _, ok := errors.AsType[*conn.DecodeError](err); ok {
+		return false
+	}
+	code := conn.StatusCode(err)
+	return code == 0 || code >= 500
+}
+
+func seriesKey(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "=" + labels[k] + ",")
+	}
+	return b.String()
+}
