@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/version"
@@ -31,6 +32,15 @@ type metrics struct {
 	skipped          *prometheus.GaugeVec
 	queries          *prometheus.CounterVec
 	queryDuration    *prometheus.HistogramVec
+	llmRequests      *prometheus.CounterVec
+	llmRetries       *prometheus.CounterVec
+	llmTokens        *prometheus.CounterVec
+	logEvents        *prometheus.CounterVec
+	unclassified     prometheus.Gauge
+	findings         *prometheus.CounterVec
+	notifications    *prometheus.CounterVec
+	feedback         *prometheus.CounterVec
+	pendingTriage    prometheus.Gauge
 
 	logLinesSeen int
 }
@@ -55,6 +65,15 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		annotationErrors: prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_annotation_errors_total", Help: "Grafana annotation writes that failed."}),
 		skipped:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
 		queries:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
+		llmRequests:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_requests_total", Help: "LLM requests by purpose and result: ok, or error once retries ran out."}, []string{"purpose", "result"}),
+		llmRetries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_retries_total", Help: "LLM requests repeated after a 429 or a server error, by purpose."}, []string{"purpose"}),
+		llmTokens:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_tokens_total", Help: "LLM tokens by purpose and kind: prompt or completion."}, []string{"purpose", "kind"}),
+		logEvents:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_events_total", Help: "Log lines read from the scopes, by entity group, workload and class: error, warning, info, debug, or unknown while unclassified."}, []string{"group", "workload", "class"}),
+		unclassified:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
+		findings:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
+		notifications:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_notifications_total", Help: "Findings sent to Alertmanager, by result."}, []string{"result"}),
+		feedback:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_feedback_total", Help: "Feedback recorded on findings: useful, noise or wrong-cause."}, []string{"feedback"}),
+		pendingTriage:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
 		queryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "detective_query_duration_seconds", Help: "How long requests to the metrics store and Loki took, by backend.",
 			Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
@@ -78,12 +97,33 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.skipped)
 	f(m.queries)
 	f(m.queryDuration)
+	f(m.llmRequests)
+	f(m.llmRetries)
+	f(m.llmTokens)
+	f(m.logEvents)
+	f(m.unclassified)
+	f(m.findings)
+	f(m.notifications)
+	f(m.feedback)
+	f(m.pendingTriage)
 	build := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_build_info", Help: "Always 1; the labels say what's running."}, []string{"version", "revision"})
 	build.WithLabelValues(version.String(), version.Revision).Set(1)
 	f(build)
 	f(collectors.NewGoCollector())
 	f(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
+}
+
+// llmUsage counts what LLM requests for purpose cost.
+func (m *metrics) llmUsage(purpose string, u agent.Usage, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	m.llmRequests.WithLabelValues(purpose, result).Add(float64(max(u.Requests, 1)))
+	m.llmRetries.WithLabelValues(purpose).Add(float64(u.Retries))
+	m.llmTokens.WithLabelValues(purpose, "prompt").Add(float64(u.PromptTokens))
+	m.llmTokens.WithLabelValues(purpose, "completion").Add(float64(u.CompletionTokens))
 }
 
 // observeQuery is the query layer's Observer.
@@ -123,6 +163,14 @@ func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, ac
 		m.logLines.Add(float64(intake.Lines - m.logLinesSeen))
 		m.logLinesSeen = intake.Lines
 		m.templates.Set(float64(intake.Templates()))
+		m.unclassified.Set(float64(intake.Waiting()))
+		for k, n := range intake.Events() {
+			class := k.Class
+			if class == "" {
+				class = "unknown"
+			}
+			m.logEvents.WithLabelValues(k.Group, k.Workload, class).Add(float64(n))
+		}
 	}
 	m.candidatesOpen.Set(float64(len(open)))
 }

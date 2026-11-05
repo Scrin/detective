@@ -45,12 +45,12 @@ func TestAnnotations(t *testing.T) {
 		Changes:    []detect.Change{{At: t0.Add(-time.Hour), Detail: "backup started"}},
 		Recurrence: []time.Time{t0.AddDate(0, 0, -1)},
 	}
-	id, err := a.Create(context.Background(), c)
+	id, err := a.Create(context.Background(), c, nil)
 	if err != nil || id != 7 {
 		t.Fatalf("create: %d, %v", id, err)
 	}
 	c.End = t0.Add(time.Hour)
-	if err := a.Update(context.Background(), id, c); err != nil {
+	if err := a.Update(context.Background(), id, c, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Delete(context.Background(), id); err != nil {

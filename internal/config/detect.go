@@ -241,10 +241,14 @@ type Scope struct {
 	Logs string `yaml:"logs"`
 	// Mask lists what's replaced with stable placeholders before anything reaches the LLM: ip, email.
 	Mask []string `yaml:"mask"`
+	// MaskPatterns adds masks of your own, as a placeholder name and a regular expression, such as
+	// matrix_id: '@[a-z0-9._=/+-]+:[a-z0-9.-]+'. Every scope's masks apply to all text sent to the LLM.
+	MaskPatterns map[string]string `yaml:"mask_patterns"`
 }
 
 var (
 	scopeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	maskNameRE  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	matcherRE   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"`)
 )
 
@@ -266,6 +270,16 @@ func validateScopes(scopes []Scope) error {
 		for _, m := range s.Mask {
 			if m != "ip" && m != "email" {
 				errs = append(errs, fmt.Errorf("%s.mask: unknown %q (want ip or email)", field, m))
+			}
+		}
+		for name, pattern := range s.MaskPatterns {
+			switch re, err := regexp.Compile(pattern); {
+			case !maskNameRE.MatchString(name) || name == "ip" || name == "email":
+				errs = append(errs, fmt.Errorf("%s.mask_patterns: name %q must be lower case letters, digits and _, and not ip or email", field, name))
+			case err != nil:
+				errs = append(errs, fmt.Errorf("%s.mask_patterns.%s: %w", field, name, err))
+			case re.MatchString(""):
+				errs = append(errs, fmt.Errorf("%s.mask_patterns.%s: %q matches empty text; it must match the thing to hide", field, name, pattern))
 			}
 		}
 	}

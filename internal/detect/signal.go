@@ -27,8 +27,10 @@ type Signal struct {
 	Score    float64 `json:"score"`
 	Summary  string  `json:"summary"`
 	// Critical means the signal justifies critical severity on its own, without the LLM's judgement.
-	Critical bool   `json:"critical,omitempty"`
-	Query    string `json:"query,omitempty"`
+	Critical bool `json:"critical,omitempty"`
+	// Query is the PromQL or LogQL behind a series signal, run against Source: metrics or loki.
+	Query  string `json:"query,omitempty"`
+	Source string `json:"source,omitempty"`
 	// Examples are a few raw log lines behind a log signal.
 	Examples []string `json:"examples,omitempty"`
 	// HostWide marks a signal about the whole scope, such as the kernel's OOM killer or journald dropping

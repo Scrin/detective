@@ -193,6 +193,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 				Start:    start(since),
 				Critical: w.sig.Critical,
 				Query:    w.query,
+				Source:   w.source,
 				Score:    math.Inf(-1),
 			}
 		}, update)

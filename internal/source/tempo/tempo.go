@@ -76,6 +76,97 @@ func (c *Client) MetricsQueryRange(ctx context.Context, query string, start, end
 	return c.ep.GetJSON(ctx, "/api/metrics/query_range", q, nil)
 }
 
+// TraceHit is a trace that a search matched.
+type TraceHit struct {
+	TraceID         string `json:"traceID"`
+	RootServiceName string `json:"rootServiceName"`
+	RootTraceName   string `json:"rootTraceName"`
+	StartUnixNano   string `json:"startTimeUnixNano"`
+	DurationMs      int    `json:"durationMs"`
+}
+
+// Search returns up to limit traces matching a TraceQL query between start and end.
+func (c *Client) Search(ctx context.Context, query string, start, end time.Time, limit int) ([]TraceHit, error) {
+	q := timeRange(start, end)
+	q.Set("q", query)
+	q.Set("limit", strconv.Itoa(limit))
+	var r struct {
+		Traces []TraceHit `json:"traces"`
+	}
+	err := c.ep.GetJSON(ctx, "/api/search", q, &r)
+	return r.Traces, err
+}
+
+// Span is one span of a trace, reduced to what a summary needs.
+type Span struct {
+	Service    string
+	Name       string
+	Start, End time.Time
+	Error      bool
+	// StatusMessage is the span's status message, when it has one.
+	StatusMessage string
+}
+
+// Trace returns a trace's spans.
+func (c *Client) Trace(ctx context.Context, id string) ([]Span, error) {
+	var r struct {
+		Trace struct {
+			ResourceSpans []struct {
+				Resource struct {
+					Attributes []attribute `json:"attributes"`
+				} `json:"resource"`
+				ScopeSpans []struct {
+					Spans []struct {
+						Name              string `json:"name"`
+						StartTimeUnixNano string `json:"startTimeUnixNano"`
+						EndTimeUnixNano   string `json:"endTimeUnixNano"`
+						Status            struct {
+							Code    string `json:"code"`
+							Message string `json:"message"`
+						} `json:"status"`
+					} `json:"spans"`
+				} `json:"scopeSpans"`
+			} `json:"resourceSpans"`
+		} `json:"trace"`
+	}
+	if err := c.ep.GetJSON(ctx, "/api/v2/traces/"+url.PathEscape(id), nil, &r); err != nil {
+		return nil, err
+	}
+	var out []Span
+	for _, rs := range r.Trace.ResourceSpans {
+		service := ""
+		for _, a := range rs.Resource.Attributes {
+			if a.Key == "service.name" {
+				service = a.Value.StringValue
+			}
+		}
+		for _, ss := range rs.ScopeSpans {
+			for _, sp := range ss.Spans {
+				out = append(out, Span{
+					Service: service, Name: sp.Name, Start: unixNano(sp.StartTimeUnixNano), End: unixNano(sp.EndTimeUnixNano),
+					Error: sp.Status.Code == "STATUS_CODE_ERROR", StatusMessage: sp.Status.Message,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+type attribute struct {
+	Key   string `json:"key"`
+	Value struct {
+		StringValue string `json:"stringValue"`
+	} `json:"value"`
+}
+
+func unixNano(s string) time.Time {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
 func timeRange(start, end time.Time) url.Values {
 	q := url.Values{}
 	if !start.IsZero() {

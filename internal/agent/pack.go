@@ -1,0 +1,347 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/stats"
+)
+
+// Evidence is one item of a pack. Causes cite it by ID.
+type Evidence struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+	// Untrusted means outsiders may control the text, such as request lines in an access log.
+	Untrusted bool `json:"untrusted,omitempty"`
+}
+
+// Pack is what the model gets to judge a candidate: evidence that code gathered and redacted.
+type Pack struct {
+	Candidate string     `json:"candidate"`
+	Items     []Evidence `json:"items"`
+}
+
+// Add appends an item, redacted, and returns its ID.
+func (p *Pack) Add(r *redact.Redactor, kind, title, text string, untrusted bool) string {
+	id := fmt.Sprintf("E%d", len(p.Items)+1)
+	p.Items = append(p.Items, Evidence{ID: id, Kind: kind, Title: r.String(title), Text: r.String(text), Untrusted: untrusted})
+	return id
+}
+
+// Item returns the item with id.
+func (p *Pack) Item(id string) (Evidence, bool) {
+	i := slices.IndexFunc(p.Items, func(e Evidence) bool { return e.ID == id })
+	if i < 0 {
+		return Evidence{}, false
+	}
+	return p.Items[i], true
+}
+
+// String renders the pack for the model.
+func (p *Pack) String() string {
+	var b strings.Builder
+	for _, e := range p.Items {
+		fmt.Fprintf(&b, "%s [%s] %s\n%s\n\n", e.ID, e.Kind, e.Title, strings.TrimSpace(e.Text))
+	}
+	return b.String()
+}
+
+// Past is an earlier finding for the same problem, with the feedback it got.
+type Past struct {
+	Start    time.Time
+	Verdict  string
+	Severity string
+	Title    string
+	Feedback string
+}
+
+// PastFindings returns earlier findings with a fingerprint, newest first.
+type PastFindings func(ctx context.Context, fingerprint string, limit int) ([]Past, error)
+
+// Builder gathers evidence packs.
+type Builder struct {
+	Sources       detect.Sources
+	Alertmanagers []*alertmanager.Client
+	Past          PastFindings
+	Redact        *redact.Redactor
+	Location      *time.Location
+}
+
+const (
+	maxPackSignals = 12
+	maxPackSeries  = 6
+	seriesBefore   = 2 * time.Hour
+	seriesRows     = 24
+)
+
+// untrustedRE spots text an outsider writes: request lines and user agents.
+var untrustedRE = regexp.MustCompile(`(?i)\b(GET|POST|PUT|DELETE|HEAD|PATCH|OPTIONS) /|\bHTTP/\d|user[- ]?agent|Mozilla/\d`)
+
+// Build gathers the evidence for candidate c at now. others are the other open candidates, for neighbours.
+func (b *Builder) Build(ctx context.Context, c correlate.Candidate, others []correlate.Candidate, now time.Time) *Pack {
+	p := &Pack{Candidate: c.ID}
+	sigs := slices.Clone(c.Signals)
+	primary := c.Primary()
+	sort.SliceStable(sigs, func(i, j int) bool {
+		if (sigs[i].ID == primary.ID) != (sigs[j].ID == primary.ID) {
+			return sigs[i].ID == primary.ID
+		}
+		return sigs[i].Start.Before(sigs[j].Start)
+	})
+	if len(sigs) > maxPackSignals {
+		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
+		sigs = sigs[:maxPackSignals]
+	}
+	series := 0
+	for _, s := range sigs {
+		b.addSignal(ctx, p, s, now, &series)
+	}
+	b.addChanges(p, c)
+	if len(c.Recurrence) > 0 {
+		var days []string
+		for _, t := range c.Recurrence {
+			days = append(days, t.In(b.Location).Format("Mon 2006-01-02 15:04"))
+		}
+		p.Add(b.Redact, "recurrence", "the same problem at about this time on earlier days", strings.Join(days, "\n"), false)
+	}
+	b.addAlerts(ctx, p, c)
+	b.addNeighbours(p, c, others)
+	b.addPast(ctx, p, c)
+	return p
+}
+
+func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now time.Time, series *int) {
+	end := "still active"
+	if !s.End.IsZero() {
+		end = "ended " + s.End.In(b.Location).Format("15:04")
+	}
+	text := fmt.Sprintf("%s\ndetector %s, signal %s, entity %s\nstarted %s, %s", s.Summary, s.Detector, s.Name, s.Entity,
+		s.Start.In(b.Location).Format("2006-01-02 15:04 MST"), end)
+	if s.Critical {
+		text += "\ncritical on its own evidence"
+	}
+	untrusted := false
+	if len(s.Examples) > 0 {
+		text += "\nlines like:\n" + strings.Join(s.Examples, "\n")
+		untrusted = untrustedRE.MatchString(strings.Join(s.Examples, "\n"))
+	}
+	p.Add(b.Redact, "signal", s.Summary, text, untrusted)
+	if s.Query == "" || *series >= maxPackSeries {
+		return
+	}
+	if t := b.seriesTable(ctx, s, now); t != "" {
+		*series++
+		p.Add(b.Redact, "series", "the values behind: "+s.Summary, t, false)
+	}
+}
+
+// seriesTable renders the signal's series from before it started until it ended or now.
+func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Time) string {
+	src := b.Sources.Metrics
+	if s.Source == inventory.SourceLoki {
+		src = b.Sources.Logs
+	}
+	if src == nil {
+		return ""
+	}
+	from, to := s.Start.Add(-seriesBefore), now
+	if !s.End.IsZero() && s.End.Add(30*time.Minute).Before(now) {
+		to = s.End.Add(30 * time.Minute)
+	}
+	step := max(time.Minute, (to.Sub(from) / seriesRows).Truncate(time.Minute))
+	ss, err := src.Range(ctx, s.Query, from, to, step)
+	if err != nil {
+		return "couldn't read the series: " + err.Error()
+	}
+	// The series are the signal's when they carry all its labels. Log series split by a volatile label are added.
+	sum := map[time.Time]float64{}
+	for _, q := range ss {
+		if !hasLabels(q.Labels, s.Labels) {
+			continue
+		}
+		for _, pt := range q.Points {
+			sum[pt.T] += pt.V
+		}
+	}
+	if len(sum) == 0 {
+		return ""
+	}
+	times := make([]time.Time, 0, len(sum))
+	vals := make([]float64, 0, len(sum))
+	for t := range sum {
+		times = append(times, t)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	var rows strings.Builder
+	for _, t := range times {
+		vals = append(vals, sum[t])
+		mark := ""
+		if !t.Before(s.Start) && (s.End.IsZero() || !t.After(s.End)) {
+			mark = "  <- during the signal"
+		}
+		fmt.Fprintf(&rows, "%s  %s%s\n", t.In(b.Location).Format("15:04"), number(sum[t]), mark)
+	}
+	slices.Sort(vals)
+	return fmt.Sprintf("every %s; min %s, median %s, max %s\n%s", step, number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
+}
+
+func hasLabels(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// number writes v with four significant digits, as plain as possible.
+func number(v float64) string {
+	if v == math.Trunc(v) && math.Abs(v) < 1e9 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.4g", v), "0"), ".")
+}
+
+func (b *Builder) addChanges(p *Pack, c correlate.Candidate) {
+	if len(c.Changes) == 0 {
+		return
+	}
+	var lines []string
+	for i, ch := range c.Changes {
+		if i == 30 {
+			lines = append(lines, fmt.Sprintf("and %d more", len(c.Changes)-i))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("%s %s: %s", ch.At.In(b.Location).Format("15:04"), ch.Kind, ch.Detail))
+	}
+	p.Add(b.Redact, "changes", "what changed in the 2 hours before", strings.Join(lines, "\n"), false)
+}
+
+// addAlerts lists the alerts and silences that mention the candidate's entities, from the first Alertmanager that
+// answers.
+func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate) {
+	values := entityValues(c)
+	for _, am := range b.Alertmanagers {
+		alerts, err := am.Alerts(ctx)
+		if err != nil {
+			continue
+		}
+		silences, _ := am.Silences(ctx)
+		var lines []string
+		for _, a := range alerts {
+			if mentions(a.Labels, values) {
+				state := ""
+				if a.Status != nil {
+					state = a.Status.State
+				}
+				lines = append(lines, fmt.Sprintf("alert %s (%s, since %s): %s", a.Labels["alertname"], state,
+					a.StartsAt.In(b.Location).Format("01-02 15:04"), labelText(a.Labels)))
+			}
+		}
+		for _, s := range silences {
+			if s.Status.State != "active" {
+				continue
+			}
+			for _, m := range s.Matchers {
+				if slices.Contains(values, m.Value) {
+					lines = append(lines, fmt.Sprintf("silence until %s on %s=%s: %s", s.EndsAt.In(b.Location).Format("01-02 15:04"), m.Name, m.Value, s.Comment))
+					break
+				}
+			}
+		}
+		text := "none"
+		if len(lines) > 0 {
+			text = strings.Join(lines[:min(len(lines), 20)], "\n")
+		}
+		p.Add(b.Redact, "alerts", "alerts and silences on these entities now", text, false)
+		return
+	}
+}
+
+func entityValues(c correlate.Candidate) []string {
+	var out []string
+	for _, s := range c.Signals {
+		for _, r := range []inventory.Ref{s.Entity.Scope, s.Entity.Group, s.Entity.Workload} {
+			if r.Value != "" && !slices.Contains(out, r.Value) {
+				out = append(out, r.Value)
+			}
+		}
+	}
+	return out
+}
+
+func mentions(labels map[string]string, values []string) bool {
+	for _, v := range labels {
+		if slices.Contains(values, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func labelText(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		if k != "alertname" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+labels[k])
+	}
+	return strings.Join(parts, " ")
+}
+
+// addNeighbours lists the other open candidates on the same scopes.
+func (b *Builder) addNeighbours(p *Pack, c correlate.Candidate, others []correlate.Candidate) {
+	scopes := map[string]bool{}
+	for _, s := range c.Signals {
+		scopes[s.Entity.Scope.Value] = true
+	}
+	var lines []string
+	for _, o := range others {
+		if o.ID == c.ID {
+			continue
+		}
+		if slices.ContainsFunc(o.Signals, func(s detect.Signal) bool { return scopes[s.Entity.Scope.Value] }) {
+			lines = append(lines, fmt.Sprintf("since %s: %s", o.Start.In(b.Location).Format("15:04"), o.Title))
+		}
+	}
+	if len(lines) > 0 {
+		p.Add(b.Redact, "neighbours", "other open candidates on the same hosts", strings.Join(lines[:min(len(lines), 10)], "\n"), false)
+	}
+}
+
+func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
+	if b.Past == nil {
+		return
+	}
+	past, err := b.Past(ctx, c.Fingerprint, 5)
+	if err != nil || len(past) == 0 {
+		return
+	}
+	var lines []string
+	for _, f := range past {
+		line := fmt.Sprintf("%s: %s, %s: %s", f.Start.In(b.Location).Format("2006-01-02 15:04"), f.Verdict, f.Severity, f.Title)
+		if f.Feedback != "" {
+			line += " (feedback: " + f.Feedback + ")"
+		}
+		lines = append(lines, line)
+	}
+	p.Add(b.Redact, "past", "earlier findings for the same problem", strings.Join(lines, "\n"), false)
+}

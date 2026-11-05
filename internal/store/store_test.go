@@ -2,12 +2,15 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/store"
 )
 
@@ -102,5 +105,60 @@ func TestReopenKeepsData(t *testing.T) {
 	defer s.Close()
 	if _, ok, _ := s.Cursor(ctx, "x"); !ok {
 		t.Error("data lost on reopen")
+	}
+}
+
+func TestClassifications(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	if err := s.SaveClassifications(ctx, []store.Classification{
+		{Template: "dial tcp <IP>: connection refused", Class: "error", Model: "m", Prompt: "classify/1", At: at},
+		{Template: "request served in <NUM>", Class: "info", Model: "m", Prompt: "classify/1", At: at},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveClassifications(ctx, []store.Classification{{Template: "request served in <NUM>", Class: "debug", Model: "m", Prompt: "classify/2", At: at}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Classes(ctx)
+	if err != nil || len(got) != 2 || got["dial tcp <IP>: connection refused"] != "error" || got["request served in <NUM>"] != "debug" {
+		t.Fatalf("classes = %v, %v", got, err)
+	}
+}
+
+func TestFindings(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	c := correlate.Candidate{ID: "c@1", Fingerprint: "fp", Start: t0, Title: "disk", Signals: []detect.Signal{{ID: "x"}}}
+	if err := s.SaveCandidate(ctx, c, 77, t0); err != nil {
+		t.Fatal(err)
+	}
+	f := finding.Finding{ID: "c@1", Fingerprint: "fp", Start: t0, Verdict: agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "Disk filling"}}
+	cs := &agent.Case{Candidate: "c@1", Model: "m", ToolCalls: 2}
+	if err := s.SaveFinding(ctx, f, cs, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.End = t0.Add(time.Hour)
+	if err := s.SaveFinding(ctx, f, nil, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, gotCase, err := s.Finding(ctx, f.Short())
+	if err != nil || got.ID != "c@1" || !got.End.Equal(f.End) || gotCase.ToolCalls != 2 {
+		t.Fatalf("finding %+v, case %+v, %v: want it by its short ID, with the case kept through the update", got, gotCase, err)
+	}
+	if id, err := s.CandidateByAnnotation(ctx, 77); err != nil || id != "c@1" {
+		t.Errorf("candidate by annotation = %q, %v", id, err)
+	}
+	if err := s.SetFeedback(ctx, "c@1", "noise", "a nightly job", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	past, err := s.PastFindings(ctx, "fp", t0.Add(24*time.Hour), 5)
+	if err != nil || len(past) != 1 || past[0].Feedback != "noise" || past[0].FeedbackNote != "a nightly job" {
+		t.Errorf("past = %+v, %v", past, err)
+	}
+	if err := s.SetFeedback(ctx, "nope", "noise", "", t0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("feedback on a missing finding: %v", err)
 	}
 }

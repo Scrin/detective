@@ -16,8 +16,10 @@ import (
 
 	_ "modernc.org/sqlite" // the CGO-free SQLite driver
 
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 )
 
 //go:embed migrations/*.sql
@@ -245,6 +247,180 @@ func (s *Store) Templates(ctx context.Context) ([]detect.TemplateState, []string
 		known = append(known, k)
 	}
 	return ts, known, krows.Err()
+}
+
+// SaveFinding inserts or updates a finding. The case is stored when it's given and kept otherwise.
+func (s *Store) SaveFinding(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) error {
+	data, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	caseJSON := ""
+	if cs != nil {
+		b, err := json.Marshal(cs)
+		if err != nil {
+			return err
+		}
+		caseJSON = string(b)
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO findings (id, candidate, fingerprint, start_ms, end_ms, verdict, severity, confidence, title, data, case_json, notified, updated_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			end_ms = excluded.end_ms, verdict = excluded.verdict, severity = excluded.severity, confidence = excluded.confidence,
+			title = excluded.title, data = excluded.data, notified = excluded.notified, updated_ms = excluded.updated_ms,
+			case_json = CASE WHEN excluded.case_json = '' THEN findings.case_json ELSE excluded.case_json END`,
+		f.ID, f.ID, f.Fingerprint, f.Start.UnixMilli(), ms(f.End), f.Verdict.Verdict, f.Verdict.Severity, f.Verdict.Confidence,
+		f.Verdict.Title, string(data), caseJSON, f.Notified, now.UnixMilli())
+	return err
+}
+
+// Finding returns the finding with id, or the one whose short ID it is, with its case.
+func (s *Store) Finding(ctx context.Context, id string) (finding.Finding, *agent.Case, error) {
+	// A short ID is a hash, so it can't be looked up; findings are few enough to scan.
+	rows, err := s.db.QueryContext(ctx, `SELECT data, case_json, feedback, feedback_note, feedback_ms FROM findings ORDER BY start_ms DESC`)
+	if err != nil {
+		return finding.Finding{}, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		f, caseJSON, err := scanFinding(rows)
+		if err != nil {
+			return finding.Finding{}, nil, err
+		}
+		if f.ID != id && f.Short() != id {
+			continue
+		}
+		var cs agent.Case
+		if caseJSON != "" {
+			if err := json.Unmarshal([]byte(caseJSON), &cs); err != nil {
+				return finding.Finding{}, nil, err
+			}
+		}
+		return f, &cs, nil
+	}
+	if err := rows.Err(); err != nil {
+		return finding.Finding{}, nil, err
+	}
+	return finding.Finding{}, nil, ErrNotFound
+}
+
+// ErrNotFound means no such record.
+var ErrNotFound = errors.New("not found")
+
+// Findings returns findings that started from `from` up to `to`, newest first, at most limit, without their cases.
+func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) ([]finding.Finding, error) {
+	return s.findings(s.db.QueryContext(ctx, `SELECT data, '', feedback, feedback_note, feedback_ms FROM findings
+		WHERE start_ms >= ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, from.UnixMilli(), to.UnixMilli(), limit))
+}
+
+// PastFindings returns the findings with a fingerprint that started before `before`, newest first, at most limit.
+func (s *Store) PastFindings(ctx context.Context, fingerprint string, before time.Time, limit int) ([]finding.Finding, error) {
+	return s.findings(s.db.QueryContext(ctx, `SELECT data, '', feedback, feedback_note, feedback_ms FROM findings
+		WHERE fingerprint = ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, fingerprint, before.UnixMilli(), limit))
+}
+
+func (s *Store) findings(rows *sql.Rows, err error) ([]finding.Finding, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []finding.Finding
+	for rows.Next() {
+		f, _, err := scanFinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func scanFinding(rows *sql.Rows) (finding.Finding, string, error) {
+	var data, caseJSON string
+	var feedback, note sql.NullString
+	var at sql.NullInt64
+	if err := rows.Scan(&data, &caseJSON, &feedback, &note, &at); err != nil {
+		return finding.Finding{}, "", err
+	}
+	var f finding.Finding
+	if err := json.Unmarshal([]byte(data), &f); err != nil {
+		return finding.Finding{}, "", err
+	}
+	f.Feedback, f.FeedbackNote = feedback.String, note.String
+	if at.Valid {
+		f.FeedbackAt = time.UnixMilli(at.Int64)
+	}
+	return f, caseJSON, nil
+}
+
+// SetFeedback records a person's feedback on a finding.
+func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET feedback = ?, feedback_note = ?, feedback_ms = ? WHERE id = ?`,
+		feedback, note, at.UnixMilli(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// CandidateByAnnotation returns the ID of the candidate a Grafana annotation shows.
+func (s *Store) CandidateByAnnotation(ctx context.Context, annotationID int64) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM candidates WHERE annotation_id = ?`, annotationID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// Classification is a log template's class and what produced it.
+type Classification struct {
+	Template string
+	Class    string
+	Model    string
+	Prompt   string
+	At       time.Time
+}
+
+// SaveClassifications stores template classes, replacing earlier ones for the same text.
+func (s *Store) SaveClassifications(ctx context.Context, cs []Classification) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, c := range cs {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO classifications (template, class, model, prompt, classified_ms) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (template) DO UPDATE SET class = excluded.class, model = excluded.model, prompt = excluded.prompt,
+				classified_ms = excluded.classified_ms`,
+			c.Template, c.Class, c.Model, c.Prompt, c.At.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Classes returns every stored template class, by template text.
+func (s *Store) Classes(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT template, class FROM classifications`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var t, c string
+		if err := rows.Scan(&t, &c); err != nil {
+			return nil, err
+		}
+		out[t] = c
+	}
+	return out, rows.Err()
 }
 
 // Cursor returns a named time, such as how far evaluation got. ok is false when it was never set.

@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/source/tempo"
+)
+
+// replaySettle is when a replayed candidate is triaged: as long after it opened as the live loop waits.
+const replaySettle = 3 * time.Minute
+
+// replayFinding is a replayed candidate's finding and whether it would have been notified.
+type replayFinding struct {
+	finding.Finding
+	Notify bool `json:"notify"`
+}
+
+// replayed is one candidate triaged in a backtest.
+type replayed struct {
+	Candidate string         `json:"candidate"`
+	At        time.Time      `json:"at"`
+	Finding   *replayFinding `json:"finding,omitempty"`
+	Case      *agent.Case    `json:"case"`
+	Took      time.Duration  `json:"took"`
+	Error     string         `json:"error,omitempty"`
+}
+
+// replayTriage triages up to n of the backtest's candidates as each looked when the live loop would have triaged it:
+// only the signals and changes known by then, and tools that see nothing later. Alerts are left out, because those
+// Alertmanager has now aren't those it had then.
+func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
+	cands []correlate.Candidate, n int, progress io.Writer,
+) ([]replayed, error) {
+	if cfg.LLM == nil {
+		return nil, fmt.Errorf("-triage needs an llm section in the config")
+	}
+	client, err := llm.New(cfg.LLM, clock.Real{})
+	if err != nil {
+		return nil, err
+	}
+	red, err := redact.ForScopes(cfg.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	card := ""
+	if cfg.SystemCard != "" {
+		b, err := os.ReadFile(cfg.SystemCard)
+		if err != nil {
+			return nil, err
+		}
+		card = string(b)
+	}
+	var at time.Time
+	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return at }, Location: cfg.Location}
+	if eps.Tempo != nil {
+		tools.Tempo = tempo.New(eps.Tempo)
+	}
+	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
+	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location}
+	picked := pick(cands, n)
+	var out []replayed
+	for i, c := range picked {
+		at = c.Start.Add(replaySettle)
+		if !c.End.IsZero() && c.End.Before(at) {
+			at = c.End
+		}
+		c = asOf(c, at)
+		var others []correlate.Candidate
+		for _, o := range cands {
+			if o.ID != c.ID && !o.Start.After(at) && (o.End.IsZero() || o.End.After(at)) {
+				others = append(others, asOf(o, at))
+			}
+		}
+		started := time.Now()
+		pack := builder.Build(ctx, c, others, at)
+		cs, err := triager.Triage(ctx, c, pack, cfg.Notify.Alertmanager.LLMMaxSeverity)
+		r := replayed{Candidate: c.ID, At: at, Case: cs, Took: time.Since(started)}
+		if err != nil {
+			r.Error = err.Error()
+		} else {
+			f := finding.New(c, cs)
+			r.Finding = &replayFinding{Finding: f, Notify: f.Notifiable(cfg.Notify.Alertmanager.MinSeverity)}
+		}
+		out = append(out, r)
+		verdict := r.Error
+		if r.Finding != nil {
+			verdict = r.Finding.Verdict.Verdict + " " + r.Finding.Verdict.Severity + ": " + r.Finding.Verdict.Title
+		}
+		fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", i+1, len(picked), r.Took.Round(time.Second), cs.ToolCalls, verdict)
+	}
+	return out, nil
+}
+
+// pick chooses up to n candidates spread evenly over the list, which is in time order.
+func pick(cands []correlate.Candidate, n int) []correlate.Candidate {
+	if n >= len(cands) {
+		return cands
+	}
+	out := make([]correlate.Candidate, 0, n)
+	for i := range n {
+		out = append(out, cands[i*len(cands)/n])
+	}
+	return out
+}
+
+// asOf returns c as it looked at t: the signals that had started, open if they hadn't ended, and the changes
+// before t.
+func asOf(c correlate.Candidate, t time.Time) correlate.Candidate {
+	out := c
+	out.Signals = nil
+	for _, s := range c.Signals {
+		if s.Start.After(t) {
+			continue
+		}
+		if s.End.After(t) {
+			s.End = time.Time{}
+		}
+		out.Signals = append(out.Signals, s)
+	}
+	if len(out.Signals) == 0 {
+		out.Signals = c.Signals[:1]
+	}
+	out.Changes = slices.DeleteFunc(slices.Clone(c.Changes), func(ch detect.Change) bool { return ch.At.After(t) })
+	if c.End.After(t) {
+		out.End = time.Time{}
+	}
+	p := out.Primary()
+	out.Title = p.Summary
+	if n := len(out.Signals) - 1; n > 0 {
+		out.Title += fmt.Sprintf(" (+%d related)", n)
+	}
+	return out
+}
+
+// writeReplay reports what triage made of the candidates.
+func writeReplay(w io.Writer, rs []replayed, loc *time.Location) error {
+	verdicts := map[string]int{}
+	notify, failed, calls, requests, prompt, completion := 0, 0, 0, 0, 0, 0
+	var took []time.Duration
+	for _, r := range rs {
+		if r.Case != nil {
+			calls += r.Case.ToolCalls
+			requests += r.Case.Usage.Requests
+			prompt += r.Case.Usage.PromptTokens
+			completion += r.Case.Usage.CompletionTokens
+		}
+		took = append(took, r.Took)
+		if r.Finding == nil {
+			failed++
+			continue
+		}
+		verdicts[r.Finding.Verdict.Verdict+" "+r.Finding.Verdict.Severity]++
+		if r.Finding.Notify {
+			notify++
+		}
+	}
+	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+	fmt.Fprintf(w, "\nTriage of %d candidates (%d failed):\n", len(rs), failed)
+	keys := make([]string, 0, len(verdicts))
+	for k := range verdicts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(w, "  %-22s %d\n", k, verdicts[k])
+	}
+	if len(rs) > 0 {
+		fmt.Fprintf(w, "  would notify          %d of %d (%.0f%%)\n", notify, len(rs), 100*float64(notify)/float64(len(rs)))
+		fmt.Fprintf(w, "  cost                  %d requests, %d tool calls, %d prompt and %d completion tokens; median %s a candidate\n",
+			requests, calls, prompt, completion, took[len(took)/2].Round(time.Second))
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "\n  STARTED\tVERDICT\tSEVERITY\tCONF\tNOTIFY\tTITLE AND FIRST CAUSE")
+	for _, r := range rs {
+		if r.Finding == nil {
+			fmt.Fprintf(tw, "  %s\tfailed\t\t\t\t%s\n", r.At.In(loc).Format("01-02 15:04"), r.Error)
+			continue
+		}
+		v := r.Finding.Verdict
+		line := v.Title
+		if len(v.Causes) > 0 {
+			line += " — " + v.Causes[0].Text
+		}
+		mark := ""
+		if r.Finding.Notify {
+			mark = "yes"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", r.Finding.Start.In(loc).Format("01-02 15:04"), v.Verdict, v.Severity, v.Confidence, mark,
+			strings.ReplaceAll(line, "\n", " "))
+	}
+	return tw.Flush()
+}

@@ -44,13 +44,26 @@ type Runner struct {
 	clk clock.Clock
 	m   *metrics
 
-	st      *store.Store
-	set     detect.Settings
-	engine  *detect.Engine
-	intake  *detect.Intake
-	corr    *correlate.Correlator
-	ann     *finding.Annotator
-	grafana *grafana.Client
+	st       *store.Store
+	set      detect.Settings
+	engine   *detect.Engine
+	intake   *detect.Intake
+	corr     *correlate.Correlator
+	ann      *finding.Annotator
+	grafana  *grafana.Client
+	work     *worker
+	notifier *finding.Notifier
+	sources  detect.Sources
+	logsQ    *query.Logs
+
+	// pending holds the candidates waiting for triage; findings, the open candidates' findings. lastSeen keeps
+	// the latest snapshot of candidates that may still need triage after they close.
+	pending    map[string]*pendingTriage
+	findings   map[string]*finding.Finding
+	lastSeen   map[string]correlate.Candidate
+	annIDs     map[string]int64
+	notifiedOn []time.Time
+	feedbackAt time.Time
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -78,6 +91,7 @@ type Status struct {
 	Skipped        []detect.Skipped `json:"skipped,omitempty"`
 	Scopes         []string         `json:"scopes,omitempty"`
 	Templates      int              `json:"templates"`
+	Unclassified   int              `json:"unclassified_templates"`
 	ActiveSignals  int              `json:"active_signals"`
 	OpenCandidates int              `json:"open_candidates"`
 	Annotations    string           `json:"annotations"`
@@ -85,7 +99,10 @@ type Status struct {
 
 // Run runs Detective until ctx ends.
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
-	r := &Runner{cfg: cfg, log: log, clk: clock.Real{}, annotated: map[string]annotated{}}
+	r := &Runner{
+		cfg: cfg, log: log, clk: clock.Real{}, annotated: map[string]annotated{},
+		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{}, annIDs: map[string]int64{},
+	}
 	r.status = Status{Version: version.String(), Started: r.clk.Now(), Phase: "starting", Annotations: "off: no sources.grafana"}
 	for _, s := range cfg.Scopes {
 		r.status.Scopes = append(r.status.Scopes, s.Name)
@@ -103,7 +120,10 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	reg := prometheus.NewRegistry()
 	r.m = newMetrics(reg)
-	srv := server.New(cfg.Server.Listen, reg, r.health, r.snapshot)
+	srv, err := server.New(cfg.Server, reg, r.health, r.snapshot, api{r})
+	if err != nil {
+		return err
+	}
 	if err := srv.Start(ctx); err != nil {
 		return fmt.Errorf("server.listen: %w", err)
 	}
@@ -153,6 +173,7 @@ func (r *Runner) setup(ctx context.Context) error {
 		sources.Logs = logsQ
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
+	r.sources, r.logsQ = sources, logsQ
 
 	now := r.clk.Now()
 	r.set = detect.NewSettings(cfg.Detect, cfg.Location, detect.ScrapeInterval(ctx, metricsQ, now))
@@ -174,6 +195,15 @@ func (r *Runner) setup(ctx context.Context) error {
 			return err
 		}
 		r.intake.Restore(templates, known)
+		if cfg.LLM != nil {
+			// Stored classes first, so reading history doesn't queue templates already classified.
+			classes, err := r.st.Classes(ctx)
+			if err != nil {
+				return err
+			}
+			r.intake.SetClasses(classes)
+			r.intake.Wait = classifyWait
+		}
 		seed := firstSeed
 		if len(templates) > 0 {
 			seed = laterSeed
@@ -216,6 +246,11 @@ func (r *Runner) setup(ctx context.Context) error {
 			r.annotate(ctx, c.Candidate, c.AnnotationID)
 		}
 	}
+	if cfg.LLM != nil {
+		if err := r.startWorker(ctx, eps); err != nil {
+			return fmt.Errorf("llm: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -238,6 +273,7 @@ func (r *Runner) loop(ctx context.Context) error {
 // tick evaluates everything after from, up to and including to.
 func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	started := time.Now()
+	r.classify(ctx)
 	res := r.engine.Evaluate(ctx, from, to)
 	if r.intake != nil {
 		lr := r.intake.Evaluate(ctx, from, to)
@@ -267,6 +303,8 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		if err := r.st.DeleteCandidate(ctx, m.ID); err != nil {
 			r.log.Warn("store", "candidate", m.ID, "err", err)
 		}
+		delete(r.pending, m.ID)
+		r.endFinding(ctx, m.ID, to, to)
 		r.m.merged.Inc()
 		r.log.Info("candidate merged", "id", m.ID, "into", m.Into)
 	}
@@ -275,6 +313,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.annotate(ctx, c, 0)
 		r.m.candidates.Inc()
 		r.log.Info("candidate opened", "id", c.ID, "critical", c.Critical, "signals", len(c.Signals))
+		if r.work != nil {
+			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to}
+		}
 	}
 	for _, c := range r.corr.Open() {
 		r.save(ctx, c)
@@ -288,8 +329,15 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			r.annotate(ctx, c, a.id)
 			delete(r.annotated, c.ID)
 		}
+		r.endFinding(ctx, c.ID, c.End, to)
 		r.log.Info("candidate closed", "id", c.ID, "minutes", c.End.Sub(c.Start).Minutes())
 	}
+	r.triage(ctx, to, r.corr.Open(), closed)
+	r.m.pendingTriage.Set(float64(len(r.pending)))
+	if r.notifier != nil && !r.cfg.Notify.Shadow {
+		r.resend(ctx, to)
+	}
+	r.readFeedback(ctx, to)
 
 	var errs []string
 	for _, err := range res.Errors {
@@ -304,6 +352,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		if r.intake != nil {
 			s.ActiveSignals += len(r.intake.Active())
 			s.Templates = r.intake.Templates()
+			s.Unclassified = r.intake.Waiting()
 		}
 	})
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
@@ -347,19 +396,25 @@ func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
 
 // annotate creates the candidate's annotation when id is 0 and updates it otherwise.
 func (r *Runner) annotate(ctx context.Context, c correlate.Candidate, id int64) {
+	r.annotateWith(ctx, c, id, r.findings[c.ID])
+}
+
+// annotateWith is annotate with the candidate's finding f, when it has one.
+func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int64, f *finding.Finding) {
 	if r.ann == nil {
 		return
 	}
 	var err error
 	if id == 0 {
-		id, err = r.ann.Create(ctx, c)
+		id, err = r.ann.Create(ctx, c, f)
 	} else {
-		err = r.ann.Update(ctx, id, c)
+		err = r.ann.Update(ctx, id, c, f)
 	}
 	if !r.annotationOK(c.ID, err) {
 		return
 	}
 	r.m.annotations.Inc()
+	r.annIDs[c.ID] = id
 	if c.Open() {
 		r.annotated[c.ID] = annotated{id: id, signals: len(c.Signals)}
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/Scrin/detective/internal/source/grafana"
 	"github.com/Scrin/detective/internal/source/loki"
 	"github.com/Scrin/detective/internal/source/prom"
+	"github.com/Scrin/detective/internal/store"
 )
 
 func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
@@ -35,6 +37,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	only := fs.String("signals", "", "comma-separated catalogue signals to run (default: all)")
 	seed := fs.Duration("seed", 48*time.Hour, "log history read before -from to learn the usual templates; 0 skips logs' templates")
 	output := fs.String("output", "text", "text or json")
+	triage := fs.Int("triage", 0, "triage up to this many of the candidates, spread over the period, with the LLM as the live loop would")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -104,6 +107,12 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	var intake *detect.Intake
 	if logs != nil && len(cfg.Scopes) > 0 {
 		intake = detect.NewIntake(set, logs, cfg.Scopes, mapping)
+		if classes, err := storedClasses(ctx, cfg); err != nil {
+			return err
+		} else if len(classes) > 0 {
+			intake.SetClasses(classes)
+			fmt.Fprintf(os.Stderr, "using %d template classes from %s\n", len(classes), cfg.DataDir)
+		}
 		if *seed > 0 {
 			fmt.Fprintf(os.Stderr, "learning log templates from the %s before -from\n", *seed)
 			if err := intake.Seed(ctx, from.Add(-*seed), from); err != nil {
@@ -175,12 +184,46 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	bt.Candidates = append(bt.Candidates, corr.Open()...)
 	sort.Slice(bt.Candidates, func(i, j int) bool { return bt.Candidates[i].Start.Before(bt.Candidates[j].Start) })
 
+	if *triage > 0 {
+		fmt.Fprintf(os.Stderr, "triaging %d of %d candidates\n", min(*triage, len(bt.Candidates)), len(bt.Candidates))
+		var lineSrc detect.LineSource
+		if logs != nil {
+			lineSrc = logs
+		}
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, bt.Candidates, *triage, os.Stderr)
+		if err != nil {
+			return err
+		}
+		bt.Triage = rs
+	}
+
 	if *output == "json" {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(bt)
 	}
-	return bt.writeText(stdout, cfg.Location)
+	if err := bt.writeText(stdout, cfg.Location); err != nil {
+		return err
+	}
+	if len(bt.Triage) > 0 {
+		return writeReplay(stdout, bt.Triage, cfg.Location)
+	}
+	return nil
+}
+
+// storedClasses returns the template classes a live Detective stored in data_dir, if there are any. Backtests
+// don't call the LLM; without stored classes, keywords decide what's an error.
+func storedClasses(ctx context.Context, cfg *config.Config) (map[string]string, error) {
+	path := filepath.Join(cfg.DataDir, "detective.db")
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil //nolint:nilerr // no store yet is fine
+	}
+	st, err := store.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	return st.Classes(ctx)
 }
 
 type backtest struct {
@@ -199,6 +242,7 @@ type backtest struct {
 	Templates      int        `json:"templates,omitempty"`
 	TruncatedReads int        `json:"truncated_reads,omitempty"`
 	Queries        *queryLoad `json:"queries"`
+	Triage         []replayed `json:"triage,omitempty"`
 }
 
 // queryLoad is what a backtest asked of each backend, including seeding and baselines.

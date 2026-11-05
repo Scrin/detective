@@ -1,0 +1,299 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logmine"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/source/tempo"
+	"github.com/Scrin/detective/internal/stats"
+)
+
+// Tools are the read-only queries the model may make while triaging. Each clamps its time range and caps its
+// output, and logs are read only from the configured scopes.
+type Tools struct {
+	Sources       detect.Sources
+	Lines         detect.LineSource
+	Scopes        []config.Scope
+	Tempo         *tempo.Client
+	Alertmanagers []*alertmanager.Client
+	Now           func() time.Time
+	Location      *time.Location
+}
+
+// Limits on what one tool call returns.
+const (
+	toolMaxHours    = 24
+	toolMaxSeries   = 20
+	toolMaxPoints   = 30
+	toolMaxLines    = 2000
+	toolMaxPatterns = 15
+	toolMaxTraces   = 10
+	toolMaxAlerts   = 30
+)
+
+// Definitions describes the tools the model may call.
+func (t *Tools) Definitions() []llm.Tool {
+	var scopes []string
+	for _, s := range t.Scopes {
+		scopes = append(scopes, s.Name)
+	}
+	defs := []llm.Tool{
+		tool("query_metrics", "Run a PromQL range query over the last hours, up to 24. Returns each series' labels, min, median, max and its values over time.",
+			map[string]any{
+				"query": map[string]any{"type": "string", "description": "PromQL"},
+				"hours": map[string]any{"type": "number", "description": "how far back, 1 to 24; default 3"},
+			}, "query"),
+		tool("get_alerts", "List the alerts firing now, and what silences them.", map[string]any{}),
+	}
+	if t.Lines != nil && len(scopes) > 0 {
+		defs = append(defs, tool("query_logs", "Read a log scope's lines over the last minutes, up to 360, optionally only lines containing a text. Returns the messages grouped into templates with counts and an example each.",
+			map[string]any{
+				"scope":    map[string]any{"type": "string", "enum": scopes},
+				"contains": map[string]any{"type": "string", "description": "keep only lines containing this text"},
+				"minutes":  map[string]any{"type": "number", "description": "how far back, 5 to 360; default 60"},
+			}, "scope"))
+	}
+	if t.Tempo != nil {
+		defs = append(defs,
+			tool("search_traces", "Find traces with TraceQL over the last minutes, up to 360. Returns up to 10 with their root service, name and duration.",
+				map[string]any{
+					"query":   map[string]any{"type": "string", "description": `TraceQL, such as {resource.service.name="api" && status=error}`},
+					"minutes": map[string]any{"type": "number", "description": "how far back, 5 to 360; default 60"},
+				}, "query"),
+			tool("get_trace_summary", "Summarise one trace: its services, error spans with their messages, and slowest spans.",
+				map[string]any{"trace_id": map[string]any{"type": "string"}}, "trace_id"))
+	}
+	return defs
+}
+
+func tool(name, description string, props map[string]any, required ...string) llm.Tool {
+	params := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+	if len(required) > 0 {
+		params["required"] = required
+	}
+	return llm.Tool{Type: "function", Function: llm.ToolFunction{Name: name, Description: description, Parameters: params}}
+}
+
+// Call runs a tool. Its errors are for the model to read, so they say what to change.
+func (t *Tools) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	var args struct {
+		Query    string  `json:"query"`
+		Hours    float64 `json:"hours"`
+		Minutes  float64 `json:"minutes"`
+		Scope    string  `json:"scope"`
+		Contains string  `json:"contains"`
+		TraceID  string  `json:"trace_id"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", fmt.Errorf("the arguments aren't a JSON object of the tool's parameters: %w", err)
+		}
+	}
+	switch name {
+	case "query_metrics":
+		return t.queryMetrics(ctx, args.Query, clamp(args.Hours, 1, toolMaxHours, 3))
+	case "query_logs":
+		return t.queryLogs(ctx, args.Scope, args.Contains, clamp(args.Minutes, 5, 360, 60))
+	case "search_traces":
+		return t.searchTraces(ctx, args.Query, clamp(args.Minutes, 5, 360, 60))
+	case "get_trace_summary":
+		return t.traceSummary(ctx, args.TraceID)
+	case "get_alerts":
+		return t.alerts(ctx)
+	}
+	return "", fmt.Errorf("there's no tool %q", name)
+}
+
+func clamp(v, lo, hi, def float64) float64 {
+	if v == 0 {
+		return def
+	}
+	return min(max(v, lo), hi)
+}
+
+func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (string, error) {
+	if strings.TrimSpace(q) == "" || t.Sources.Metrics == nil {
+		return "", errors.New("query is empty")
+	}
+	end := t.Now()
+	start := end.Add(-time.Duration(hours * float64(time.Hour)))
+	step := max(time.Minute, (end.Sub(start) / toolMaxPoints).Truncate(time.Minute))
+	ss, err := t.Sources.Metrics.Range(ctx, q, start, end, step)
+	if err != nil {
+		return "", err
+	}
+	if len(ss) == 0 {
+		return "no series", nil
+	}
+	sort.Slice(ss, func(i, j int) bool { return peak(ss[i].Points) > peak(ss[j].Points) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d series, values every %s from %s", len(ss), step, start.In(t.Location).Format("15:04"))
+	if len(ss) > toolMaxSeries {
+		fmt.Fprintf(&b, "; the %d with the highest peaks", toolMaxSeries)
+		ss = ss[:toolMaxSeries]
+	}
+	b.WriteString("\n")
+	for _, s := range ss {
+		vals := make([]float64, len(s.Points))
+		strs := make([]string, len(s.Points))
+		for i, p := range s.Points {
+			vals[i], strs[i] = p.V, number(p.V)
+		}
+		sorted := slices.Clone(vals)
+		slices.Sort(sorted)
+		fmt.Fprintf(&b, "{%s} min %s, median %s, max %s: %s\n", labelText(s.Labels), number(sorted[0]), number(stats.Median(sorted)),
+			number(sorted[len(sorted)-1]), strings.Join(strs, " "))
+	}
+	return b.String(), nil
+}
+
+func peak(ps []query.Point) float64 {
+	m := 0.0
+	for _, p := range ps {
+		m = max(m, p.V)
+	}
+	return m
+}
+
+func (t *Tools) queryLogs(ctx context.Context, scope, contains string, minutes float64) (string, error) {
+	i := slices.IndexFunc(t.Scopes, func(s config.Scope) bool { return s.Name == scope })
+	if i < 0 {
+		return "", fmt.Errorf("there's no scope %q", scope)
+	}
+	sel := t.Scopes[i].Logs
+	if contains != "" {
+		sel += " |= " + strconv.Quote(contains)
+	}
+	end := t.Now()
+	lines, truncated, err := t.Lines.Lines(ctx, sel, end.Add(-time.Duration(minutes*float64(time.Minute))), end, toolMaxLines)
+	if err != nil {
+		return "", err
+	}
+	if len(lines) == 0 {
+		return "no lines", nil
+	}
+	m := logmine.New()
+	count := map[int]int{}
+	example := map[int]string{}
+	for _, l := range lines {
+		c, _ := m.Add(logmine.Prepare(l.Line).Message)
+		count[c.ID]++
+		if _, ok := example[c.ID]; !ok {
+			example[c.ID] = trim(strings.TrimSpace(l.Line), 300)
+		}
+	}
+	clusters := m.Clusters()
+	sort.Slice(clusters, func(i, j int) bool { return count[clusters[i].ID] > count[clusters[j].ID] })
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d lines in the last %.0f minutes", len(lines), minutes)
+	if truncated {
+		fmt.Fprintf(&b, " (the first %d; there are more)", toolMaxLines)
+	}
+	fmt.Fprintf(&b, ", %d templates", len(clusters))
+	if len(clusters) > toolMaxPatterns {
+		fmt.Fprintf(&b, "; the %d most frequent", toolMaxPatterns)
+		clusters = clusters[:toolMaxPatterns]
+	}
+	b.WriteString(":\n")
+	for _, c := range clusters {
+		fmt.Fprintf(&b, "%d× %s\n   e.g. %s\n", count[c.ID], c.Template(), example[c.ID])
+	}
+	return b.String(), nil
+}
+
+func (t *Tools) searchTraces(ctx context.Context, q string, minutes float64) (string, error) {
+	end := t.Now()
+	hits, err := t.Tempo.Search(ctx, q, end.Add(-time.Duration(minutes*float64(time.Minute))), end, toolMaxTraces)
+	if err != nil {
+		return "", err
+	}
+	if len(hits) == 0 {
+		return "no traces", nil
+	}
+	var b strings.Builder
+	for _, h := range hits {
+		start := ""
+		if n, err := strconv.ParseInt(h.StartUnixNano, 10, 64); err == nil {
+			start = time.Unix(0, n).In(t.Location).Format("15:04:05")
+		}
+		fmt.Fprintf(&b, "%s at %s: %s %q, %d ms\n", h.TraceID, start, h.RootServiceName, h.RootTraceName, h.DurationMs)
+	}
+	return b.String(), nil
+}
+
+func (t *Tools) traceSummary(ctx context.Context, id string) (string, error) {
+	spans, err := t.Tempo.Trace(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if len(spans) == 0 {
+		return "the trace has no spans", nil
+	}
+	services := map[string]int{}
+	var errs []string
+	for _, s := range spans {
+		services[s.Service]++
+		if s.Error {
+			errs = append(errs, fmt.Sprintf("%s %q: %s", s.Service, s.Name, s.StatusMessage))
+		}
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].End.Sub(spans[i].Start) > spans[j].End.Sub(spans[j].Start) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d spans; services:", len(spans))
+	names := make([]string, 0, len(services))
+	for s := range services {
+		names = append(names, s)
+	}
+	sort.Strings(names)
+	for _, s := range names {
+		fmt.Fprintf(&b, " %s (%d)", s, services[s])
+	}
+	fmt.Fprintf(&b, "\nerror spans: %d\n", len(errs))
+	for _, e := range errs[:min(len(errs), 10)] {
+		b.WriteString("  " + e + "\n")
+	}
+	b.WriteString("slowest spans:\n")
+	for _, s := range spans[:min(len(spans), 5)] {
+		fmt.Fprintf(&b, "  %s %q %s\n", s.Service, s.Name, s.End.Sub(s.Start).Round(time.Millisecond))
+	}
+	return b.String(), nil
+}
+
+func (t *Tools) alerts(ctx context.Context) (string, error) {
+	for _, am := range t.Alertmanagers {
+		alerts, err := am.Alerts(ctx)
+		if err != nil {
+			continue
+		}
+		if len(alerts) == 0 {
+			return "no alerts", nil
+		}
+		var b strings.Builder
+		for i, a := range alerts {
+			if i == toolMaxAlerts {
+				fmt.Fprintf(&b, "and %d more\n", len(alerts)-i)
+				break
+			}
+			state := ""
+			if a.Status != nil {
+				state = a.Status.State
+			}
+			fmt.Fprintf(&b, "%s (%s, since %s): %s\n", a.Labels["alertname"], state, a.StartsAt.In(t.Location).Format("01-02 15:04"), labelText(a.Labels))
+		}
+		return b.String(), nil
+	}
+	return "", errors.New("no Alertmanager answered")
+}

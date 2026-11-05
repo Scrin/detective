@@ -27,6 +27,7 @@ import (
 const (
 	DefaultSourceTimeout     = 30 * time.Second
 	DefaultLLMTimeout        = 3 * time.Minute
+	DefaultMaxToolRounds     = 3
 	DefaultGrafanaOrgID      = 1
 	DefaultMaxPerDay         = 5
 	DefaultRequestsPerMinute = 10
@@ -45,9 +46,12 @@ type Config struct {
 	Scopes        []Scope        `yaml:"scopes"`
 	// DataDir holds the SQLite database. It must be writable and should outlive the container.
 	DataDir string `yaml:"data_dir"`
-	Server  Server `yaml:"server"`
-	LLM     *LLM   `yaml:"llm"`
-	Notify  Notify `yaml:"notify"`
+	// SystemCard is an optional Markdown or text file describing the environment for the LLM: services and what
+	// depends on what, schedules such as backups, known noise, what matters most.
+	SystemCard string `yaml:"system_card"`
+	Server     Server `yaml:"server"`
+	LLM        *LLM   `yaml:"llm"`
+	Notify     Notify `yaml:"notify"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -148,9 +152,14 @@ type LLM struct {
 	Features          LLMFeatures `yaml:"features"`
 	// ExtraBody is merged into every request body, for provider options such as OpenRouter's provider
 	// object or Qwen's chat_template_kwargs.
-	ExtraBody  map[string]any           `yaml:"extra_body"`
-	HTTPConfig pconfig.HTTPClientConfig `yaml:"http_config"`
-	Timeout    model.Duration           `yaml:"timeout"`
+	ExtraBody map[string]any `yaml:"extra_body"`
+	// ClassifyExtraBody is merged over ExtraBody for template classification only, such as to turn a thinking
+	// model's thinking off for this simple, frequent task.
+	ClassifyExtraBody map[string]any `yaml:"classify_extra_body"`
+	// MaxToolRounds is how many rounds of read-only tool calls triage may make before it must answer.
+	MaxToolRounds int                      `yaml:"max_tool_rounds"`
+	HTTPConfig    pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout       model.Duration           `yaml:"timeout"`
 }
 
 // LLM feature settings, as reported by `detective probe`.
@@ -175,6 +184,7 @@ func (l *LLM) UnmarshalYAML(unmarshal func(any) error) error {
 	*l = LLM{
 		RequestsPerMinute: DefaultRequestsPerMinute,
 		MaxRetries:        DefaultLLMMaxRetries,
+		MaxToolRounds:     DefaultMaxToolRounds,
 		Features:          LLMFeatures{Tools: ToolsPrompt, ResponseFormat: ResponseFormatNone},
 		HTTPConfig:        pconfig.DefaultHTTPClientConfig,
 		Timeout:           model.Duration(DefaultLLMTimeout),
@@ -228,6 +238,67 @@ var goTypeRE = regexp.MustCompile(` (in|into) type [\w.*\[\]]+`)
 // Server is Detective's own HTTP server: /healthz, /metrics and /status.
 type Server struct {
 	Listen string `yaml:"listen"`
+	// TLS serves HTTPS. Without it, put Detective behind a proxy that does, or keep it on a private network.
+	TLS *ServerTLS `yaml:"tls"`
+	// Auth protects /api, /status and, unless metrics_auth is false, /metrics. /healthz is always open.
+	Auth        *ServerAuth `yaml:"auth"`
+	MetricsAuth *bool       `yaml:"metrics_auth"`
+}
+
+// ServerTLS is the server's certificate. The files are read again when they change, so renewal needs no restart.
+type ServerTLS struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// ClientCAFile, when set, requires clients to present a certificate this CA signed.
+	ClientCAFile string `yaml:"client_ca_file"`
+}
+
+// ServerAuth is the credential clients must present: Basic or Bearer. Secrets come from files, read on each request.
+type ServerAuth struct {
+	BasicAuth       *ServerBasicAuth `yaml:"basic_auth"`
+	BearerTokenFile string           `yaml:"bearer_token_file"`
+}
+
+// ServerBasicAuth is a username and the file holding its password.
+type ServerBasicAuth struct {
+	Username     string `yaml:"username"`
+	PasswordFile string `yaml:"password_file"`
+}
+
+// AuthMetrics reports whether /metrics needs the credential.
+func (s Server) AuthMetrics() bool { return s.Auth != nil && (s.MetricsAuth == nil || *s.MetricsAuth) }
+
+func (s Server) validate() error {
+	if t := s.TLS; t != nil && (t.CertFile == "" || t.KeyFile == "") {
+		return errors.New("tls: cert_file and key_file are both required")
+	}
+	if a := s.Auth; a != nil {
+		basic := a.BasicAuth != nil
+		if basic == (a.BearerTokenFile != "") {
+			return errors.New("auth: set either basic_auth or bearer_token_file")
+		}
+		if basic && (a.BasicAuth.Username == "" || a.BasicAuth.PasswordFile == "") {
+			return errors.New("auth.basic_auth: username and password_file are both required")
+		}
+	}
+	return nil
+}
+
+func (s *Server) setDirectory(dir string) {
+	if t := s.TLS; t != nil {
+		t.CertFile, t.KeyFile = pconfig.JoinDir(dir, t.CertFile), pconfig.JoinDir(dir, t.KeyFile)
+		if t.ClientCAFile != "" {
+			t.ClientCAFile = pconfig.JoinDir(dir, t.ClientCAFile)
+		}
+	}
+	if a := s.Auth; a != nil {
+		if a.BasicAuth != nil {
+			a.BasicAuth.PasswordFile = pconfig.JoinDir(dir, a.BasicAuth.PasswordFile)
+		}
+		if a.BearerTokenFile != "" {
+			a.BearerTokenFile = pconfig.JoinDir(dir, a.BearerTokenFile)
+		}
+	}
 }
 
 // Default returns the configuration used for omitted settings.
@@ -291,6 +362,10 @@ func (c *Config) setDirectory(dir string) {
 		c.Alertmanagers[i].HTTPConfig.SetDirectory(dir)
 	}
 	c.DataDir = pconfig.JoinDir(dir, c.DataDir)
+	c.Server.setDirectory(dir)
+	if c.SystemCard != "" {
+		c.SystemCard = pconfig.JoinDir(dir, c.SystemCard)
+	}
 	if l := c.LLM; l != nil {
 		l.APIKeyFile = pconfig.JoinDir(dir, l.APIKeyFile)
 		l.HTTPConfig.SetDirectory(dir)
@@ -347,6 +422,8 @@ func (c *Config) Validate() error {
 	}
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		add("server.listen", fmt.Errorf("%q isn't host:port, such as :8080: %w", c.Server.Listen, err))
+	} else {
+		add("server", c.Server.validate())
 	}
 	return errors.Join(errs...)
 }
@@ -424,6 +501,9 @@ func (l *LLM) validate() error {
 	}
 	if l.MaxRetries < 0 {
 		return errors.New("max_retries must not be negative")
+	}
+	if l.MaxToolRounds < 0 {
+		return errors.New("max_tool_rounds must not be negative (0 means no tools)")
 	}
 	if l.Timeout <= 0 {
 		return errors.New("timeout must be positive")

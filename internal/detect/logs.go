@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,8 +40,38 @@ const (
 	maxExample   = 300
 )
 
-// errorWords stand in for template classification until the LLM does it: a template with no level that uses one
-// of these words is treated as an error.
+// Template classes, from the classifier or a line's own level.
+const (
+	ClassError   = "error"
+	ClassWarning = "warning"
+	ClassInfo    = "info"
+	ClassDebug   = "debug"
+)
+
+// Classes lists the template classes, most serious first.
+var Classes = []string{ClassError, ClassWarning, ClassInfo, ClassDebug}
+
+// Unclassified is a template waiting for the classifier: where it was first seen, the level its lines claim, if
+// any, and a few of them.
+type Unclassified struct {
+	Template string
+	Group    string
+	Workload string
+	Level    string
+	Examples []string
+}
+
+// EventKey counts log lines by entity and class, for detective_log_events_total. Class is empty while unknown.
+type EventKey struct{ Group, Workload, Class string }
+
+const (
+	// maxPending caps the templates waiting for the classifier; past it, new ones wait for room.
+	maxPending      = 5000
+	pendingExamples = 2
+)
+
+// errorWords stand in for template classification until a template is classified: one with no level, or only
+// warn, that uses one of these words is treated as an error.
 var errorWords = regexp.MustCompile(`(?i)\b(error|errors|err|fail|failed|failure|fatal|panic|exception|critical|denied|refused|unable|cannot|can't|timed? ?out|timeout|unreachable|corrupt(ed)?)\b`)
 
 // levelLabels are stream labels that carry a line's level.
@@ -67,6 +98,16 @@ type Intake struct {
 	active map[string]*logSignal
 	// warm is when templates start counting as new: before it, the miner is still learning what's usual.
 	warm time.Time
+	// Wait is how long a template first seen live waits for its class before keywords decide whether it's a new
+	// error. 0 decides at once, as backtests do without an LLM.
+	Wait time.Duration
+	// deferred holds the templates first seen live that wait for their class, by group and template.
+	deferred map[string]*deferredNew
+	// classes holds template classes by template text; pending, the templates waiting for one, in arrival order.
+	classes map[string]string
+	pending map[string]*Unclassified
+	order   []string
+	events  map[EventKey]int
 	// Lines and Truncated count what was read, for reports.
 	Lines     int
 	Truncated int
@@ -82,7 +123,134 @@ func NewIntake(set Settings, src LineSource, scopes []config.Scope, mapping inve
 	return &Intake{
 		set: set, src: src, scopes: scopes, mapping: mapping, miner: logmine.New(),
 		known: map[string]bool{}, counts: map[string]map[int64]int{}, recent: map[string][]time.Time{}, active: map[string]*logSignal{},
+		classes: map[string]string{}, pending: map[string]*Unclassified{}, events: map[EventKey]int{}, deferred: map[string]*deferredNew{},
 	}
+}
+
+// deferredNew is a template first seen live, waiting for its class to tell whether it's a new error.
+type deferredNew struct {
+	id       int
+	template string
+	ent      inventory.Entity
+	keywords bool // what the keyword rule says, for when no class comes
+	lines    []query.LogLine
+	n        int
+}
+
+// newError opens or extends the signal for an error template seen for the first time in its group.
+func (in *Intake) newError(res *Result, id int, template string, ent inventory.Entity, l query.LogLine) {
+	in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", id), ent, l, logFlags{}, func(n int, example string) string {
+		return fmt.Sprintf("new error message from %s: %q (%d %s, such as %q)", ent, template, n, plural(n, "line"), example)
+	})
+}
+
+// resolve decides the templates that waited for their class: an error opens "new error message" from its first
+// line, and one that waited Wait without a class is decided by keywords.
+func (in *Intake) resolve(now time.Time, res *Result) {
+	keys := make([]string, 0, len(in.deferred))
+	for k := range in.deferred {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		d := in.deferred[k]
+		class, classified := in.classes[d.template]
+		if !classified && now.Sub(d.lines[0].T) < in.Wait {
+			continue
+		}
+		if class == ClassError || !classified && d.keywords {
+			for _, l := range d.lines {
+				in.newError(res, d.id, d.template, d.ent, l)
+			}
+			if ls := in.active[DetectorTemplate+"/new/"+fmt.Sprint(d.id)+"/"+d.ent.String()]; ls != nil && d.n > len(d.lines) {
+				ls.sig.Value += float64(d.n - len(d.lines))
+				ls.sig.Score = ls.sig.Value
+			}
+		}
+		delete(in.deferred, k)
+	}
+}
+
+// SetClasses records template classes, such as the classifier's or stored ones.
+func (in *Intake) SetClasses(classes map[string]string) {
+	for t, c := range classes {
+		in.classes[t] = c
+		delete(in.pending, t)
+	}
+	in.order = slices.DeleteFunc(in.order, func(t string) bool { return in.pending[t] == nil })
+}
+
+// Unclassified returns up to n templates waiting for the classifier: first those holding back a decision on a new
+// error, then the rest, oldest first. They stay waiting until SetClasses gives them a class.
+func (in *Intake) Unclassified(n int) []Unclassified {
+	var first []string
+	for _, d := range in.deferred {
+		if in.pending[d.template] != nil && !slices.Contains(first, d.template) {
+			first = append(first, d.template)
+		}
+	}
+	sort.Strings(first)
+	out := make([]Unclassified, 0, n)
+	for _, t := range append(first, in.order...) {
+		if len(out) == n {
+			break
+		}
+		if slices.ContainsFunc(out, func(u Unclassified) bool { return u.Template == t }) {
+			continue
+		}
+		u := *in.pending[t]
+		u.Examples = slices.Clone(u.Examples)
+		out = append(out, u)
+	}
+	return out
+}
+
+// Waiting returns how many templates wait for the classifier.
+func (in *Intake) Waiting() int { return len(in.order) }
+
+// Events returns the log lines counted by entity and class since the last call.
+func (in *Intake) Events() map[EventKey]int {
+	out := in.events
+	in.events = map[EventKey]int{}
+	return out
+}
+
+// classOf returns a line's class: its own level when that's decisive, else its template's class. classified is
+// false while a template that needs the classifier waits for it; the template is queued then.
+func (in *Intake) classOf(template, level string, l query.LogLine, ent inventory.Entity) (class string, classified bool) {
+	switch level {
+	case logmine.LevelError:
+		return ClassError, true
+	case logmine.LevelInfo:
+		return ClassInfo, true
+	case logmine.LevelDebug:
+		return ClassDebug, true
+	}
+	if c, ok := in.classes[template]; ok {
+		return c, true
+	}
+	if u := in.pending[template]; u != nil {
+		if len(u.Examples) < pendingExamples {
+			u.Examples = append(u.Examples, example(l.Line))
+		}
+	} else if len(in.order) < maxPending {
+		in.pending[template] = &Unclassified{
+			Template: template, Group: ent.Group.Value, Workload: ent.Workload.Value, Level: level, Examples: []string{example(l.Line)},
+		}
+		in.order = append(in.order, template)
+	}
+	if level == logmine.LevelWarn {
+		return ClassWarning, false
+	}
+	return "", false
+}
+
+func example(line string) string {
+	ex := strings.TrimSpace(line)
+	if len(ex) > maxExample {
+		ex = ex[:maxExample] + "…"
+	}
+	return ex
 }
 
 // TemplateState is a learned template, for storage.
@@ -134,6 +302,7 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	if err := in.read(ctx, from, to, &res, true); err != nil {
 		res.Errors = append(res.Errors, err)
 	}
+	in.resolve(to, &res)
 	in.expire(to, &res)
 	return res
 }
@@ -186,10 +355,26 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 
 	c, _ := in.miner.Add(p.Message)
 	key := fmt.Sprintf("%s#%d", group, c.ID)
-	isError := level == logmine.LevelError || ((level == logmine.LevelUnknown || level == logmine.LevelWarn) && errorWords.MatchString(p.Message))
+	template := c.Template()
+	class, classified := in.classOf(template, level, l, ent)
+	isError := class == ClassError || (!classified && errorWords.MatchString(p.Message))
+	if signal {
+		in.events[EventKey{Group: ent.Group.Value, Workload: ent.Workload.Value, Class: class}]++
+	}
 
 	isNew := !in.known[key]
 	in.known[key] = true
+	if d := in.deferred[key]; d != nil {
+		d.n++
+		if len(d.lines) < maxExamples {
+			d.lines = append(d.lines, l)
+		}
+		return
+	}
+	if isNew && !classified && signal && in.Wait > 0 && !l.T.Before(in.warm) {
+		in.deferred[key] = &deferredNew{id: c.ID, template: template, ent: ent, keywords: isError, lines: []query.LogLine{l}, n: 1}
+		return
+	}
 	if !isError {
 		return
 	}
@@ -209,11 +394,8 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 	if !signal || l.T.Before(in.warm) {
 		return
 	}
-	template := c.Template()
 	if isNew {
-		in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", c.ID), ent, l, logFlags{}, func(n int, example string) string {
-			return fmt.Sprintf("new error message from %s: %q (%d %s, such as %q)", ent, template, n, plural(n, "line"), example)
-		})
+		in.newError(res, c.ID, template, ent, l)
 		return
 	}
 	if _, ok := in.active[DetectorTemplate+"/new/"+fmt.Sprint(c.ID)+"/"+ent.String()]; ok {
@@ -296,6 +478,7 @@ func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l que
 		}
 		ls = &logSignal{sig: &Signal{
 			ID: id, Detector: det, Name: name, Entity: ent, Labels: entityLabels(ent), Start: l.T, Critical: flags.critical, HostWide: flags.hostWide,
+			Source: inventory.SourceLoki,
 		}}
 		in.active[id] = ls
 		defer func() { res.Opened = append(res.Opened, *ls.sig) }()
@@ -305,11 +488,7 @@ func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l que
 	s.Value++
 	s.Score = s.Value
 	if len(s.Examples) < maxExamples {
-		ex := strings.TrimSpace(l.Line)
-		if len(ex) > maxExample {
-			ex = ex[:maxExample] + "…"
-		}
-		s.Examples = append(s.Examples, ex)
+		s.Examples = append(s.Examples, example(l.Line))
 	}
 	if summary != nil {
 		s.Summary = summary(int(s.Value), s.Examples[0])

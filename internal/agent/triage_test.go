@@ -1,0 +1,155 @@
+package agent_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
+)
+
+// calls answers with a tool call first, then with whatever the rest of the replies say.
+type calls struct {
+	fake
+	toolName, toolArgs string
+}
+
+func (c *calls) Chat(ctx context.Context, req llm.Request) (*llm.Response, error) {
+	if c.toolName != "" && len(req.Tools) > 0 {
+		c.reqs = append(c.reqs, req)
+		name := c.toolName
+		c.toolName = ""
+		return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
+			{ID: "c1", Type: "function", Function: llm.FunctionCall{Name: name, Arguments: c.toolArgs}},
+		}}, FinishReason: "tool_calls"}}}, nil
+	}
+	return c.fake.Chat(ctx, req)
+}
+
+// series answers every range query with one series rising from 10 to 40.
+type series struct{}
+
+func (series) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	s := query.Series{Labels: map[string]string{"host": "web1"}}
+	for t := start; !t.After(end); t = t.Add(step) {
+		s.Points = append(s.Points, query.Point{T: t, V: 10 + 30*float64(t.Sub(start))/float64(end.Sub(start))})
+	}
+	return []query.Series{s}, nil
+}
+
+var now = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+
+func candidate(critical bool) correlate.Candidate {
+	s := detect.Signal{ID: "disk", Detector: "saturation", Name: "node_disk_space", Start: now.Add(-time.Hour), Summary: "disk / on web1 is 91.2% full and rising", Critical: critical}
+	return correlate.Candidate{ID: "c1", Fingerprint: "fp", Start: s.Start, Signals: []detect.Signal{s}, Title: s.Summary, Critical: critical}
+}
+
+func triager(t *testing.T, c agent.Chatter, features config.LLMFeatures) *agent.Triager {
+	t.Helper()
+	r, err := redact.New([]string{"ip"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: series{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	return agent.NewTriager(c, &config.LLM{Model: "m", Features: features, MaxToolRounds: 3}, tools, r, "web1 serves the shop.")
+}
+
+func TestTriageWithATool(t *testing.T) {
+	answer := `{"verdict":"anomaly","severity":"critical","confidence":"high","title":"Disk on web1 filling",` +
+		`"summary":"The root disk on web1 is 91.2% full. Usage rose from 10 to 40.","causes":[{"text":"Usage rose from 10 to 40 in three hours","evidence":["E1","E2"],"quotes":["91.2% full"]}],` +
+		`"next_checks":["Look for large new files"]}`
+	c := &calls{fake: fake{replies: []string{answer}}, toolName: "query_metrics", toolArgs: `{"query":"node_filesystem_avail_bytes","hours":3}`}
+	tr := triager(t, c, config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema})
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{Candidate: "c1"}
+	p.Add(r, "signal", "disk / on web1 is 91.2% full and rising", "disk / on web1 is 91.2% full and rising", false)
+	cs, err := tr.Triage(context.Background(), candidate(false), p, config.SeverityWarning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.ToolCalls != 1 || len(p.Items) != 2 || p.Items[1].Kind != "tool" || !strings.Contains(p.Items[1].Text, "min 10") {
+		t.Fatalf("tool calls %d, pack %+v", cs.ToolCalls, p.Items)
+	}
+	v := cs.Verdict
+	if v.Verdict != "anomaly" || len(v.Causes) != 1 || v.Severity != "warning" {
+		t.Errorf("verdict = %+v, problems %v: want the cause kept and critical lowered to warning", v, cs.Problems)
+	}
+	if !strings.Contains(c.reqs[0].Messages[0].Content, "web1 serves the shop.") {
+		t.Error("the system card isn't in the prompt")
+	}
+	last := cs.Transcript[len(cs.Transcript)-1]
+	if last.Role != "assistant" || !strings.Contains(last.Content, "Disk on web1") {
+		t.Errorf("transcript ends with %+v", last)
+	}
+}
+
+func TestTriageRepairsAnAnswer(t *testing.T) {
+	bad := `{"verdict":"broken","severity":"warning","confidence":"high","title":"x","summary":"One. Two. Three. Four.","causes":[],"next_checks":[]}`
+	good := `{"verdict":"expected","severity":"warning","confidence":"medium","title":"Nightly backup","summary":"A backup fills the disk. It runs nightly. It ends by six. Nothing else.","causes":[],"next_checks":[]}`
+	f := &fake{replies: []string{bad, good}}
+	tr := triager(t, f, config.LLMFeatures{Tools: config.ToolsPrompt, ResponseFormat: config.ResponseFormatNone})
+	cs, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.Verdict.Verdict != "expected" || cs.Verdict.Severity != "info" || len(f.reqs) != 2 || cs.Verdict.Summary != "A backup fills the disk. It runs nightly. It ends by six." {
+		t.Errorf("verdict %+v after %d requests, problems %v", cs.Verdict, len(f.reqs), cs.Problems)
+	}
+	said, answers := false, 0
+	for _, m := range f.reqs[1].Messages {
+		said = said || strings.Contains(m.Content, `verdict "broken"`)
+		if m.Role == "assistant" {
+			answers++
+		}
+	}
+	if !said || answers != 1 {
+		t.Errorf("the repair request must say what's wrong and hold the answer once: %+v", f.reqs[1].Messages)
+	}
+}
+
+func TestVerify(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "log lines a second on api", "rose to 94.5/s from 2/s at 14:49", false)
+	p.Add(r, "signal", "requests", `GET /login?next=/admin HTTP/1.1 from a crawler`, true)
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "t", Summary: "s", Causes: []agent.Cause{
+		{Text: "volume rose to 94.5/s", Evidence: []string{"E1"}, Quotes: []string{"rose to 94.5/s"}},
+		{Text: "volume rose to 95/s", Evidence: []string{"E1"}},
+		{Text: "volume rose to 300/s", Evidence: []string{"E1"}},
+		{Text: "x", Evidence: []string{"E9"}},
+		{Text: "x", Evidence: []string{"E1"}, Quotes: []string{"rose to 99/s"}},
+	}}
+	kept, notes := agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 2 || len(notes) != 3 {
+		t.Errorf("kept %+v, notes %v: want the first two causes, rounding allowed", kept.Causes, notes)
+	}
+	// Quotes may leave words out with an ellipsis and lose JSON escapes; one cited from the wrong item gains the
+	// right one.
+	p.Add(r, "logs", "errors", `msg="read udp4 ip_a72f:51744->ip_c4c8:53: i/o timeout" count=12`, false)
+	v = agent.Verdict{Verdict: "anomaly", Severity: "warning", Causes: []agent.Cause{
+		{Text: "DNS timeouts", Evidence: []string{"E3"}, Quotes: []string{`msg=\"read udp4 … i/o timeout\"`}},
+		{Text: "DNS timeouts", Evidence: []string{"E1"}, Quotes: []string{"i/o timeout"}},
+	}}
+	kept, notes = agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 2 || !slices.Contains(kept.Causes[1].Evidence, "E3") {
+		t.Errorf("kept %+v, notes %v", kept.Causes, notes)
+	}
+	// Evidence that outsiders write can't carry a notification on its own.
+	v = agent.Verdict{Verdict: "anomaly", Severity: "warning", Causes: []agent.Cause{{Text: "a crawler", Evidence: []string{"E2"}}}}
+	if kept, _ := agent.Verify(v, p, candidate(false), config.SeverityWarning); kept.Severity != "info" {
+		t.Errorf("severity %s, want info", kept.Severity)
+	}
+	// Critical stands when the candidate carries deterministic evidence for it.
+	v = agent.Verdict{Verdict: "anomaly", Severity: "critical", Causes: []agent.Cause{{Text: "x", Evidence: []string{"E1"}}}}
+	if kept, _ := agent.Verify(v, p, candidate(true), config.SeverityWarning); kept.Severity != "critical" {
+		t.Errorf("severity %s, want critical", kept.Severity)
+	}
+}

@@ -157,3 +157,60 @@ func TestErrorTemplateRate(t *testing.T) {
 		t.Errorf("signal = %+v", s)
 	}
 }
+
+// A class decides what a line without a level is: an error with no error words counts, and a routine line that
+// mentions one doesn't. Lines are counted by class.
+func TestClassesDecideErrors(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	src := lines{
+		{T: at, Labels: appLabels, Line: `replica set lost quorum, writes paused`},
+		{T: at.Add(time.Minute), Labels: appLabels, Line: `query |= "error" served in 12ms`},
+	}
+	in := intake(src, day.Add(-time.Hour), day)
+	in.SetClasses(map[string]string{
+		`replica set lost quorum, writes paused`: detect.ClassError,
+		`query |= "error" served in <NUM>`:       detect.ClassInfo,
+	})
+	res := evaluate(t, in, day, day.Add(12*time.Hour))
+	if len(res.Opened) != 1 || !strings.Contains(res.Opened[0].Summary, "lost quorum") {
+		t.Fatalf("opened %+v, want the quorum loss alone", res.Opened)
+	}
+	events := in.Events()
+	if events[detect.EventKey{Group: "shop", Workload: "api", Class: detect.ClassError}] != 1 ||
+		events[detect.EventKey{Group: "shop", Workload: "api", Class: detect.ClassInfo}] != 1 {
+		t.Errorf("events = %v", events)
+	}
+}
+
+// A template first seen live waits for its class, and goes to the front of the classifier's queue. Without a class
+// in time, the keyword rule decides.
+func TestNewTemplateWaitsForItsClass(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	src := lines{
+		{T: at.Add(-30 * time.Minute), Labels: appLabels, Line: `cache warmed with 120 entries`},
+		{T: at, Labels: appLabels, Line: `write failed: disk quota warning threshold reached`},
+		{T: at.Add(time.Second), Labels: appLabels, Line: `replica set lost quorum, writes paused`},
+		{T: at.Add(2 * time.Second), Labels: appLabels, Line: `upstream connect failed after 3 tries`},
+	}
+	ctx := context.Background()
+	in := intake(src, day, day.Add(9*time.Hour))
+	in.Wait = 15 * time.Minute
+	if r := in.Evaluate(ctx, day.Add(9*time.Hour), at.Add(time.Minute)); len(r.Opened) != 0 {
+		t.Fatalf("opened %+v before any class came", r.Opened)
+	}
+	if u := in.Unclassified(10); len(u) != 4 || u[3].Template != `cache warmed with <NUM> entries` {
+		t.Errorf("queue = %+v, want the three waiting templates before the older one", u)
+	}
+	in.SetClasses(map[string]string{
+		`write failed: disk quota warning threshold reached`: detect.ClassWarning,
+		`replica set lost quorum, writes paused`:             detect.ClassError,
+	})
+	r := in.Evaluate(ctx, at.Add(time.Minute), at.Add(2*time.Minute))
+	if len(r.Opened) != 1 || !strings.Contains(r.Opened[0].Summary, "lost quorum") || !r.Opened[0].Start.Equal(at.Add(time.Second)) {
+		t.Fatalf("opened %+v, want the quorum loss from its first line", r.Opened)
+	}
+	r = in.Evaluate(ctx, at.Add(2*time.Minute), at.Add(20*time.Minute))
+	if len(r.Opened) != 1 || !strings.Contains(r.Opened[0].Summary, "upstream connect failed") {
+		t.Fatalf("opened %+v, want the unclassified failure decided by keywords", r.Opened)
+	}
+}

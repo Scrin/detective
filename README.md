@@ -4,14 +4,17 @@ Detective watches an LGTM stack (Loki, Grafana, Tempo, Mimir) and reports the fe
 
 It is self-hosted: one static binary in a slim multi-arch image, one YAML file, and any OpenAI-compatible LLM endpoint.
 
-> **Status:** early development. Detection works today: metric, log and change detectors over seasonal baselines, correlated into candidates, stored and shown as Grafana annotations, with backtests over your own history. LLM triage and Alertmanager notifications come next.
+> **Status:** early development. Detection and LLM triage work: metric, log and change detectors over seasonal baselines, correlated into candidates; log templates classified by the LLM; each candidate triaged with an evidence pack and read-only tools, verified, stored and shown as a Grafana annotation. Alertmanager notifications are built and off by default (shadow mode) while findings are reviewed.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `detective run` | Watches the stack: evaluates every detector each minute, groups related signals into candidates with the changes before them, stores them and shows them as Grafana annotations. Serves `/healthz`, `/metrics` and `/status`. |
-| `detective backtest` | Runs the same detectors over history (`-from`, `-to`) and reports the candidates they would have raised, per day. Use it to tune before running live. |
+| `detective backtest` | Runs the same detectors over history (`-from`, `-to`) and reports the candidates they would have raised, per day. `-triage N` also triages N of them with the LLM, each as it looked when it opened. Use it to tune before running live. |
+| `detective investigate` | Asks the LLM what happened to something over a time window, such as `-entity host=web1 -from "2026-11-05 14:00" "why was it slow?"`. It starts from what Detective stored and uses the same read-only tools as triage. |
+| `detective findings` | Lists recent findings: verdict, severity, whether they were notified, and their feedback. `-show ID` prints one in full, with the evidence the LLM saw and what the verifier dropped. |
+| `detective feedback` | Records a finding as `useful`, `noise` or `wrong-cause`, with an optional note. Tagging its Grafana annotation `detective:useful` (and so on) does the same. |
 | `detective check` | Connects to every configured backend and reports each step: DNS, TCP, TLS, client certificate, authentication, API path. Then probes optional features (Loki patterns, span metrics, TraceQL metrics), history depth, scrape interval, Grafana datasources and permissions, and which Alertmanager receiver each severity would reach. Exits non-zero on any failure. |
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
 | `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off, `response_format`, and native tool calling. Suggests `llm.features`. `-burst N` measures the real rate limit. |
@@ -30,6 +33,9 @@ Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Eve
 - **Logs**, for the scopes you list: volume per entity through the same detectors; a template miner (Drain) that flags error messages never seen before and error templates far above their usual rate; and curated signatures such as a full disk, I/O errors and the OOM killer.
 - **Changes:** restarts, version and image changes, configuration reloads and Grafana annotations are attached to the candidates that follow them.
 - **Candidates** group signals on the same workload, host or group, and say when the same thing happened at this time on earlier days.
+- **Triage:** the LLM gets an evidence pack that code builds and redacts: the signals and their series, log examples, changes, recurrence, alerts, neighbouring problems and earlier findings with their feedback. It may make a few read-only queries (PromQL, a scope's logs as templates, traces, alerts), then gives a verdict: `anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, and next checks.
+- **Verification:** code checks the verdict before it goes anywhere. Causes must cite real evidence, quote it verbatim and get its numbers right, or they're dropped. `critical` needs deterministic evidence, such as a full disk; the LLM's judgement alone stops at `warning`. Low-confidence findings are stored, not notified.
+- **Redaction:** secrets are always masked. IPs, emails and patterns of your own (`mask_patterns`) are replaced with stable placeholders before anything reaches the LLM.
 
 ## Running
 

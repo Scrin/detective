@@ -36,6 +36,9 @@ var commands = []command{
 	{"discover", "list entities and suggest an entities config", runDiscover},
 	{"probe", "test the LLM endpoint's features and limits", runProbe},
 	{"backtest", "run the detectors over history and report what they find", runBacktest},
+	{"investigate", "ask the LLM what happened to something over a time window", runInvestigate},
+	{"findings", "list findings, or show one in full with its evidence", runFindings},
+	{"feedback", "record whether a finding was useful, noise or the wrong cause", runFeedback},
 	{"version", "print the version", runVersion},
 }
 
