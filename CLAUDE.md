@@ -29,10 +29,12 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/logmine`: the Drain template miner, line preparation and the signature pack.
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
 - `internal/store`: SQLite (CGO-free) with embedded migrations.
-- `internal/finding`: Grafana annotations; Alertmanager comes with triage.
+- `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
 - `internal/runner`: the live loop behind `detective run`, and its metrics.
-- `internal/server`: `/healthz`, `/metrics`, `/status`.
-- `internal/inject`: the anomaly injector, a synthetic stack the evaluation scenarios run against.
+- `internal/server`: `/healthz`, `/metrics`, `/status` and `/api`, with optional TLS and auth.
+- `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process, and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
+- `internal/agent`: what the LLM does: template classification, evidence packs, triage with tools, the verifier. Prompts are versioned files in `prompts/`.
+- `internal/redact`: secrets and personal data masked before anything reaches the LLM.
 - `internal/llm`: the OpenAI-compatible client (pacing, retries) and the endpoint probe.
 - `internal/report`: the item/section report the CLI prints.
 - `internal/clock`: real and manual clocks.
@@ -47,5 +49,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - Config decoding is strict (`KnownFields`). Custom `UnmarshalYAML` methods must use the `func(unmarshal func(any) error) error` signature; yaml.v3's `*yaml.Node` form drops strictness for nested fields.
 - Tests run without network or Docker: use `httptest` with the `internal/testutil` servers and fakes, or `internal/inject` for the detection pipeline.
 - Detection changes are checked against the scenarios (`internal/inject/scenarios_test.go`) and, before they're kept, a `detective backtest` over real history: count candidates per day and read them.
+- Prompt and verifier changes are checked with `detective backtest -triage N` over real history: read the verdicts and what the verifier dropped. A changed prompt gets a new version (`TriagePrompt`, `ClassifyPrompt`); findings record it.
+- Text sent to the LLM goes through `internal/redact` first, including tool results and entity names.
 - Comments and user-facing text use British spelling.
 - Error and report text says what failed and what to change, in plain words.

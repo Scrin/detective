@@ -1,0 +1,44 @@
+# Detective against grafana/otel-lgtm, for development, demos and the CI integration tests. Everything is on
+# 127.0.0.1: in compose.yaml the containers share lgtm's network, and in CI the ports are published.
+timezone: UTC
+data_dir: /data # the image provides it; CI creates it
+server: { listen: ":8080" }
+
+sources:
+  loki: { url: http://127.0.0.1:3100 }
+  prometheus: { url: http://127.0.0.1:9090 }
+  tempo: { url: http://127.0.0.1:3200 }
+  grafana:
+    url: http://127.0.0.1:3000
+    http_config: { basic_auth: { username: admin, password: admin } } # otel-lgtm's default login
+
+# OTLP resource attributes become these labels in both Loki and Prometheus.
+entities:
+  levels:
+    scope: [k8s_cluster_name]
+    group: [k8s_namespace_name, service_namespace]
+    workload: [service_name]
+
+scopes:
+  - name: shop
+    logs: '{k8s_namespace_name="shop"}'
+    mask: [ip, email]
+
+# The injector's own metrics, as an example of a custom signal.
+custom_signals:
+  - name: shop_queue_depth
+    description: requests waiting in a service's queue
+    promql: max by ({{by}}) (shop_queue_depth)
+    detectors: [health]
+    min_delta: 100
+    require: workload
+
+notify:
+  shadow: true
+
+# Uncomment and point at any OpenAI-compatible endpoint to try classification and triage:
+# llm:
+#   base_url: https://inference.example.com/v1
+#   api_key_file: llm_api_key
+#   model: example-model
+#   features: { tools: native, response_format: json_schema }

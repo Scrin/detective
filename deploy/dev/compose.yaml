@@ -1,0 +1,38 @@
+# A development stack: grafana/otel-lgtm (Grafana, Loki, Prometheus, Tempo behind an OpenTelemetry Collector), the
+# injector pushing a synthetic shop's telemetry with a fault every half hour, and Detective watching it.
+#
+#   docker compose -f deploy/dev/compose.yaml up --build
+#
+# Grafana is at http://localhost:3000 (admin/admin), Detective's status at http://localhost:8080/status.
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
+    ports:
+      - "3000:3000" # Grafana
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+      - "8080:8080" # Detective, which shares this container's network
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:3100/ready"]
+      interval: 5s
+      retries: 30
+
+  inject:
+    build: ../..
+    network_mode: service:lgtm
+    command: ["inject", "-backfill", "2h", "-continuous", "-fault-every", "30m"]
+    depends_on:
+      lgtm: { condition: service_healthy }
+
+  detective:
+    build: ../..
+    network_mode: service:lgtm
+    command: ["run", "--config", "/etc/detective/detective.yaml"]
+    volumes:
+      - ./detective.yaml:/etc/detective/detective.yaml:ro
+      - detective-data:/data
+    depends_on:
+      inject: { condition: service_started }
+
+volumes:
+  detective-data:

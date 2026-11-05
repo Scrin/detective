@@ -19,6 +19,7 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
 | `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off, `response_format`, and native tool calling. Suggests `llm.features`. `-burst N` measures the real rate limit. |
 | `detective healthcheck` | Asks a running Detective whether it's healthy; the image's `HEALTHCHECK` uses it, as there's no curl. |
+| `detective inject` | Pushes a synthetic shop's logs, metrics and traces, with faults, to an OTLP endpoint: for demos and integration tests. |
 | `detective version` | Prints the version. |
 
 Every command takes `-config` (default `detective.yaml`); `-h` lists the rest.
@@ -54,7 +55,9 @@ The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must
 
 ## Development
 
-Go 1.27. No Docker needed for tests: the connection tests run in-process TLS servers that demand mTLS, Basic and Bearer auth.
+Go 1.27. No Docker needed for tests: the connection tests run in-process TLS servers that demand mTLS, Basic and Bearer auth, and the detection scenarios run against an in-process synthetic stack.
+
+For a stack to look at, [`deploy/dev/compose.yaml`](deploy/dev/compose.yaml) runs `grafana/otel-lgtm`, `detective inject` pushing a synthetic shop's logs, metrics and traces with a fault every half hour, and Detective watching it. CI runs the same pieces as integration tests: the injector's faults must be found through real Loki queries.
 
 ```sh
 go test -race -shuffle=on ./...

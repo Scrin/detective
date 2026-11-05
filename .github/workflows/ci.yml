@@ -56,10 +56,60 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o /dev/null ./cmd/detective
           done
 
+  # Against a real Grafana, Loki, Prometheus and Tempo: grafana/otel-lgtm, fed by the injector. Detection that needs
+  # days of baselines is covered by the in-process scenarios; this covers the real APIs end to end.
+  integration:
+    runs-on: ubuntu-24.04
+    services:
+      lgtm:
+        image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
+        ports: ["3000:3000", "3100:3100", "3200:3200", "4318:4318", "9090:9090"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build -o detective ./cmd/detective
+      - name: Wait for the stack
+        run: |
+          for url in http://127.0.0.1:3100/ready http://127.0.0.1:9090/-/ready http://127.0.0.1:3200/ready http://127.0.0.1:3000/api/health; do
+            for _ in $(seq 90); do curl -sf "$url" >/dev/null && break; sleep 2; done
+            curl -sf "$url" >/dev/null || { echo "$url isn't ready"; exit 1; }
+          done
+      - name: Push telemetry with faults
+        run: |
+          ./detective inject -backfill 2h -faults
+          # The collector batches; wait until Loki answers with the fault.
+          for _ in $(seq 60); do
+            n=$(curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
+              --data-urlencode 'query={k8s_namespace_name="shop"} |= "No space left"' \
+              --data-urlencode "start=$(date -u -d '-15 min' +%s)" | jq '[.data.result[].values[]] | length')
+            [ "${n:-0}" -gt 0 ] && break
+            sleep 2
+          done
+          [ "${n:-0}" -gt 0 ] || { echo "Loki never returned the fault"; exit 1; }
+      - name: Check every connection
+        run: ./detective check -config deploy/dev/detective.yaml
+      - name: Detect the faults
+        run: |
+          ./detective backtest -config deploy/dev/detective.yaml -seed 90m \
+            -from "$(date -u -d '-20 min' +%FT%TZ)" -to "$(date -u -d '+1 min' +%FT%TZ)" -output json > backtest.json
+          jq -e '[.signals_found[] | select(.detector == "signature" and .name == "disk_full")] | length > 0' backtest.json
+          jq -e '[.signals_found[] | select(.detector == "template" and (.summary | contains("connection refused")))] | length > 0' backtest.json
+      - name: Show what was found
+        if: always()
+        run: |
+          if [ -f backtest.json ]; then
+            jq -r '.signals_found[] | "\(.detector) \(.name): \(.summary)"' backtest.json | head -50
+          fi
+
   # Images are built only for master and tags, to save Actions minutes while the repo is private.
   image:
     if: github.event_name == 'push'
-    needs: [lint, test]
+    needs: [lint, test, integration]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
