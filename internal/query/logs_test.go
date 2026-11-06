@@ -110,3 +110,53 @@ func TestLinesStopsHalvingAtMinimum(t *testing.T) {
 		t.Errorf("limits = %v, want %v", api.limits, want)
 	}
 }
+
+// slow answers metric queries over at most limit, with one series valued at each step's Unix time, and times out
+// on longer ones, as Loki does reading old data.
+type slow struct {
+	limit time.Duration
+	spans []time.Duration
+}
+
+func (s *slow) MetricRange(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]loki.MatrixSeries, error) {
+	s.spans = append(s.spans, end.Sub(start))
+	if end.Sub(start) > s.limit {
+		return nil, context.DeadlineExceeded
+	}
+	ms := loki.MatrixSeries{Metric: map[string]string{"job": "a"}}
+	for t := start; !t.After(end); t = t.Add(step) {
+		ms.Values = append(ms.Values, [2]any{float64(t.Unix()), strconv.FormatInt(t.Unix(), 10)})
+	}
+	return []loki.MatrixSeries{ms}, nil
+}
+
+func (s *slow) Logs(context.Context, string, time.Time, time.Time, int) ([]loki.Stream, error) {
+	return nil, nil
+}
+
+func TestRangeHalvesSlowChunks(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	api := &slow{limit: 2 * time.Hour}
+	got, err := query.NewLogs(api).Range(context.Background(), `sum(rate({job="a"}[5m]))`, start, start.Add(12*time.Hour), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].Points) != 12*12+1 {
+		t.Fatalf("got %d series, %d points; want every step from start to end once", len(got), len(got[0].Points))
+	}
+	for i, p := range got[0].Points {
+		if want := start.Add(time.Duration(i) * 5 * time.Minute); !p.T.Equal(want) {
+			t.Fatalf("point %d at %s, want %s", i, p.T, want)
+		}
+	}
+	// Nothing short enough works: the error comes back.
+	api = &slow{limit: 10 * time.Minute}
+	if _, err := query.NewLogs(api).Range(context.Background(), `x`, start, start.Add(6*time.Hour), 5*time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the timeout once chunks can't shrink further", err)
+	}
+	for _, s := range api.spans {
+		if s < 30*time.Minute {
+			t.Errorf("tried a %s chunk; the shortest is 30m", s)
+		}
+	}
+}

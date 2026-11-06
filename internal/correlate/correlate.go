@@ -55,7 +55,8 @@ type Candidate struct {
 // Open reports whether the candidate hasn't ended.
 func (c *Candidate) Open() bool { return c.End.IsZero() }
 
-func (c *Candidate) active() bool {
+// Active reports whether a signal of the candidate is still active.
+func (c *Candidate) Active() bool {
 	for _, s := range c.Signals {
 		if s.Active() {
 			return true
@@ -284,7 +285,7 @@ func (c *Correlator) expire(now time.Time) []Candidate {
 	var closed []Candidate
 	kept := c.open[:0]
 	for _, cand := range c.open {
-		if cand.active() || now.Sub(cand.LastActive) < Linger {
+		if cand.Active() || now.Sub(cand.LastActive) < Linger {
 			kept = append(kept, cand)
 			continue
 		}

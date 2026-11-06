@@ -240,18 +240,8 @@ func (r *Runner) setup(ctx context.Context) error {
 		}
 	}
 
-	// Candidates an earlier run left open can't be continued: their signals' state is gone. End them where they
-	// were last active.
-	open, err := r.st.OpenCandidates(ctx)
-	if err != nil {
+	if err := r.endLeftOpen(ctx); err != nil {
 		return err
-	}
-	for _, c := range open {
-		c.End = c.LastActive
-		r.save(ctx, c.Candidate)
-		if c.AnnotationID != 0 {
-			r.annotate(ctx, c.Candidate, c.AnnotationID)
-		}
 	}
 	if cfg.LLM != nil {
 		if err := r.startWorker(ctx, eps); err != nil {
@@ -377,12 +367,52 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			s.Unclassified = r.intake.Waiting()
 		}
 	})
+	if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
+		r.log.Warn("store", "err", err)
+	}
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
 		r.saveState(ctx)
-		if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
-			r.log.Warn("store", "err", err)
+	}
+}
+
+// endLeftOpen ends the candidates an earlier run left open, which can't be continued: their signals' state is gone.
+// One whose signals had all ended ends where it was last active; one still active ends at the earlier run's last
+// evaluation. Its finding, when it has one, ends with it and stays on its annotation.
+func (r *Runner) endLeftOpen(ctx context.Context) error {
+	open, err := r.st.OpenCandidates(ctx)
+	if err != nil {
+		return err
+	}
+	evaluated, _, err := r.st.Cursor(ctx, "evaluated")
+	if err != nil {
+		return err
+	}
+	for _, c := range open {
+		c.End = c.LastActive
+		if c.Active() && evaluated.After(c.End) {
+			c.End = evaluated
+		}
+		r.save(ctx, c.Candidate)
+		f, _, err := r.st.Finding(ctx, c.ID)
+		switch {
+		case err == nil:
+			f.End = c.End
+			if err := r.st.SaveFinding(ctx, f, nil, r.clk.Now()); err != nil {
+				r.log.Warn("store", "finding", f.Short(), "err", err)
+			}
+			if c.AnnotationID != 0 {
+				r.annotateWith(ctx, c.Candidate, c.AnnotationID, &f)
+			}
+		case errors.Is(err, store.ErrNotFound):
+			if c.AnnotationID != 0 {
+				r.annotateWith(ctx, c.Candidate, c.AnnotationID, nil)
+			}
+		default:
+			// Rewriting the annotation without its finding would drop the verdict; leave it open-ended instead.
+			r.log.Warn("store", "candidate", c.ID, "err", err)
 		}
 	}
+	return nil
 }
 
 // unannotate removes the annotation of a candidate that was folded into another.

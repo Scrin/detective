@@ -67,7 +67,9 @@ func (l *Logs) acquire(ctx context.Context) error {
 
 func (l *Logs) release() { <-l.sem }
 
-// Range evaluates a LogQL metric query at every step from start to end inclusive, in chunks, like Metrics.Range.
+// Range evaluates a LogQL metric query at every step from start to end inclusive, in chunks, like Metrics.Range. A
+// chunk that times out or gets a server error is split in half and tried again, down to minRangeChunk: old data
+// can be slow to read, and one slow chunk shouldn't cost the whole range.
 func (l *Logs) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]Series, error) {
 	if step <= 0 {
 		return nil, fmt.Errorf("query: step must be positive, got %s", step)
@@ -79,36 +81,8 @@ func (l *Logs) Range(ctx context.Context, q string, start, end time.Time, step t
 		if chunkEnd.After(end) {
 			chunkEnd = end
 		}
-		if err := l.acquire(ctx); err != nil {
+		if err := l.rangeChunk(ctx, q, chunkStart, chunkEnd, step, merged); err != nil {
 			return nil, err
-		}
-		// Loki's end is inclusive for metric queries, like Prometheus's.
-		started := time.Now()
-		res, err := l.api.MetricRange(ctx, q, chunkStart, chunkEnd, step)
-		l.Observe.observe(BackendLoki, started, err)
-		l.release()
-		if err != nil {
-			return nil, err
-		}
-		for _, ms := range res {
-			key := seriesKey(ms.Metric)
-			s := merged[key]
-			if s == nil {
-				s = &Series{Labels: ms.Metric}
-				merged[key] = s
-			}
-			for _, v := range ms.Values {
-				t, ok1 := v[0].(float64)
-				str, ok2 := v[1].(string)
-				if !ok1 || !ok2 {
-					continue
-				}
-				x, err := strconv.ParseFloat(str, 64)
-				if err != nil {
-					continue
-				}
-				s.Points = append(s.Points, Point{T: time.Unix(0, int64(t*1e9)).Round(time.Millisecond), V: x})
-			}
 		}
 	}
 	keys := make([]string, 0, len(merged))
@@ -121,6 +95,54 @@ func (l *Logs) Range(ctx context.Context, q string, start, end time.Time, step t
 		out = append(out, *merged[k])
 	}
 	return out, nil
+}
+
+// minRangeChunk is the shortest span a failing metric query chunk is split down to.
+const minRangeChunk = 30 * time.Minute
+
+// rangeChunk runs one chunk from start to end inclusive and adds its points to merged, halving it on a timeout or
+// a server error.
+func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, step time.Duration, merged map[string]*Series) error {
+	if err := l.acquire(ctx); err != nil {
+		return err
+	}
+	// Loki's end is inclusive for metric queries, like Prometheus's.
+	started := time.Now()
+	res, err := l.api.MetricRange(ctx, q, start, end, step)
+	l.Observe.observe(BackendLoki, started, err)
+	l.release()
+	if err != nil {
+		half := end.Sub(start) / 2 / step * step
+		if !tooBig(ctx, err) || half < minRangeChunk {
+			return err
+		}
+		mid := start.Add(half)
+		if err := l.rangeChunk(ctx, q, start, mid, step, merged); err != nil {
+			return err
+		}
+		return l.rangeChunk(ctx, q, mid.Add(step), end, step, merged)
+	}
+	for _, ms := range res {
+		key := seriesKey(ms.Metric)
+		s := merged[key]
+		if s == nil {
+			s = &Series{Labels: ms.Metric}
+			merged[key] = s
+		}
+		for _, v := range ms.Values {
+			t, ok1 := v[0].(float64)
+			str, ok2 := v[1].(string)
+			if !ok1 || !ok2 {
+				continue
+			}
+			x, err := strconv.ParseFloat(str, 64)
+			if err != nil {
+				continue
+			}
+			s.Points = append(s.Points, Point{T: time.Unix(0, int64(t*1e9)).Round(time.Millisecond), V: x})
+		}
+	}
+	return nil
 }
 
 // Lines returns the lines matching selector from start up to end, oldest first, paging through Loki's limit. It
@@ -176,8 +198,8 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 	return lines, false, nil
 }
 
-// tooBig reports whether a failed page may succeed when smaller: a timeout or a server error, rather than a refused
-// query or the caller giving up.
+// tooBig reports whether a failed request may succeed when smaller: a timeout or a server error, rather than a
+// refused query or the caller giving up.
 func tooBig(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false

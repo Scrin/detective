@@ -1,0 +1,121 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	pconfig "github.com/prometheus/common/config"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/store"
+)
+
+// TestEndLeftOpen restarts with two candidates the earlier run left open: one still active and triaged, one whose
+// signal had ended. The active one ends at the earlier run's last evaluation and keeps its verdict on the annotation.
+func TestEndLeftOpen(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	patched := map[string]map[string]any{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		patched[r.Method+" "+r.URL.Path] = body
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	ep, err := conn.New("grafana annotations", srv.URL, pconfig.DefaultHTTPClientConfig, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	t0 := time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC)
+	web := inventory.Entity{Scope: inventory.Ref{Label: "service", Value: "web"}}
+	still := correlate.Candidate{
+		ID: "still", Start: t0, LastActive: t0, Title: "web latency rose",
+		Signals: []detect.Signal{{ID: "a", Detector: "shift", Entity: web, Start: t0, Summary: "p95 rose"}},
+	}
+	quiet := correlate.Candidate{
+		ID: "quiet", Start: t0, LastActive: t0.Add(10 * time.Minute), Title: "web log burst",
+		Signals: []detect.Signal{{ID: "b", Detector: "deviation", Entity: web, Start: t0, End: t0.Add(10 * time.Minute), Summary: "more lines"}},
+	}
+	for id, c := range map[int64]correlate.Candidate{5: still, 6: quiet} {
+		if err := st.SaveCandidate(ctx, c, id, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs := &agent.Case{Candidate: "still", Verdict: &agent.Verdict{
+		Verdict: "anomaly", Severity: "warning", Confidence: "medium", Title: "web p95 stuck at a second", Summary: "Slow.",
+	}}
+	if err := st.SaveFinding(ctx, finding.New(still, cs), cs, t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	evaluated := t0.Add(time.Hour)
+	if err := st.SetCursor(ctx, "evaluated", evaluated); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Runner{
+		log: slog.New(slog.DiscardHandler), clk: clock.NewManual(evaluated.Add(30 * time.Minute)), st: st,
+		m: newMetrics(prometheus.NewRegistry()), ann: finding.NewAnnotator(ep, []string{"detective"}, time.UTC),
+		annotated: map[string]annotated{}, annIDs: map[string]int64{},
+	}
+	if err := r.endLeftOpen(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	a := patched["PATCH /api/annotations/5"]
+	tags, _ := json.Marshal(a["tags"])
+	if a["timeEnd"] != float64(evaluated.UnixMilli()) {
+		t.Errorf("the active candidate's annotation ends at %v, want the last evaluation %d", a["timeEnd"], evaluated.UnixMilli())
+	}
+	if !strings.Contains(string(tags), `"severity:warning"`) || !strings.Contains(string(tags), `"verdict:anomaly"`) {
+		t.Errorf("the active candidate's annotation lost its verdict: tags %s", tags)
+	}
+	if text, _ := a["text"].(string); !strings.HasPrefix(text, "web p95 stuck at a second") {
+		t.Errorf("the active candidate's annotation lost its finding: %q", text)
+	}
+	b := patched["PATCH /api/annotations/6"]
+	if b["timeEnd"] != float64(quiet.LastActive.UnixMilli()) {
+		t.Errorf("the quiet candidate's annotation ends at %v, want where it was last active", b["timeEnd"])
+	}
+	if tags, _ := b["tags"].([]any); slices.ContainsFunc(tags, func(t any) bool { return strings.HasPrefix(t.(string), "severity:") }) {
+		t.Errorf("an untriaged candidate's annotation has a severity: %v", tags)
+	}
+
+	if open, err := st.OpenCandidates(ctx); err != nil || len(open) != 0 {
+		t.Errorf("open candidates after the restart: %v, %v", open, err)
+	}
+	f, kept, err := st.Finding(ctx, "still")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.End.Equal(evaluated) {
+		t.Errorf("the finding ends at %v, want %v", f.End, evaluated)
+	}
+	if kept.Verdict == nil {
+		t.Error("ending the finding dropped its case")
+	}
+}
