@@ -129,8 +129,9 @@ func TestLogWindowBurstNeedsLongerPersistence(t *testing.T) {
 		return v, true
 	}
 	src := synth{"requests[4m]": {{labels: hostA, f: burst}}, `lines[5m]`: {{labels: hostA, f: burst}}}
+	// Both placeholder spellings: <window>, and {{window}} for configs that aren't templates themselves.
 	metric := signal("requests", config.DetectorDeviation)
-	metric.PromQL = "requests[{{window}}]"
+	metric.PromQL = "requests[<window>]"
 	logs := signal("lines", config.DetectorDeviation)
 	logs.PromQL, logs.LogQL = "", "lines[{{window}}]"
 	res, _ := run(t, src, []config.Signal{metric, logs}, day, day.Add(24*time.Hour))

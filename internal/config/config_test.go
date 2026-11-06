@@ -1,10 +1,14 @@
 package config_test
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/Scrin/detective/internal/config"
 )
@@ -156,5 +160,79 @@ func TestExampleConfig(t *testing.T) {
 	}
 	if cfg.Sources.Loki.HTTPConfig.TLSConfig.CertFile != "/run/secrets/loki-client.crt" || len(cfg.Alertmanagers) != 2 {
 		t.Errorf("example config = %+v", cfg)
+	}
+}
+
+// The shipped alert rules for Detective itself are well-formed: a group of named rules, each with an expression
+// and a severity.
+func TestShippedRules(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/prometheus/detective-rules.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Groups []struct {
+			Name  string `yaml:"name"`
+			Rules []struct {
+				Alert  string            `yaml:"alert"`
+				Expr   string            `yaml:"expr"`
+				Labels map[string]string `yaml:"labels"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Groups) != 1 || len(f.Groups[0].Rules) < 3 {
+		t.Fatalf("groups = %+v", f.Groups)
+	}
+	for _, r := range f.Groups[0].Rules {
+		if r.Alert == "" || r.Expr == "" || r.Labels["severity"] == "" {
+			t.Errorf("rule %+v lacks a name, expression or severity", r)
+		}
+	}
+}
+
+// The shipped dashboard reads only Detective's metrics, through its datasource variable: no fixed datasource, and
+// no logs or traces.
+func TestShippedDashboard(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/grafana/detective.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		UID    string `json:"uid"`
+		Panels []struct {
+			Title      string `json:"title"`
+			Type       string `json:"type"`
+			Datasource *struct {
+				Type, UID string
+			} `json:"datasource"`
+			Targets []struct {
+				Datasource struct{ Type, UID string } `json:"datasource"`
+				Expr       string                     `json:"expr"`
+			} `json:"targets"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(b, &d); err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	for _, p := range d.Panels {
+		if p.Type == "row" {
+			continue
+		}
+		if p.Datasource == nil || p.Datasource.Type != "prometheus" || p.Datasource.UID != "${datasource}" {
+			t.Errorf("panel %q: datasource %+v, want the prometheus ${datasource} variable", p.Title, p.Datasource)
+		}
+		for _, q := range p.Targets {
+			queries++
+			if q.Datasource.UID != "${datasource}" || !strings.Contains(q.Expr, `job="$job"`) {
+				t.Errorf("panel %q: query %q must use ${datasource} and select $job", p.Title, q.Expr)
+			}
+		}
+	}
+	if d.UID != "detective" || queries < 30 {
+		t.Errorf("uid %q, %d queries", d.UID, queries)
 	}
 }

@@ -1,0 +1,42 @@
+# Alert rules for Detective itself, for Prometheus or Mimir's ruler. Both sides of each comparison are aggregated
+# by job and instance, so they match whatever other labels the metrics carry. A generic `up == 0` rule covers
+# Detective being down; add one if your rules don't have it.
+groups:
+  - name: detective
+    rules:
+      - alert: DetectiveStalled
+        expr: time() - max by (job, instance) (detective_last_evaluation_timestamp_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective has stopped evaluating
+          description: "{{ $labels.instance }} last evaluated {{ $value | humanizeDuration }} ago. Its log says why: usually a source it can't reach."
+
+      - alert: DetectiveLLMFailing
+        # unless … > 0 also fires when no request has ever succeeded.
+        expr: |
+          sum by (job, instance) (increase(detective_llm_requests_total{result="error"}[1h])) > 5
+          unless sum by (job, instance) (increase(detective_llm_requests_total{result="ok"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's LLM requests are all failing
+          description: "{{ $labels.instance }} had {{ $value | humanize }} failed LLM requests in the last hour and none succeeded. Candidates wait for triage and expire untriaged after 6 hours. Check the endpoint with `detective probe`."
+
+      - alert: DetectiveTriageBehind
+        expr: max by (job, instance) (detective_triage_pending) > 10
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's triage is falling behind
+          description: "{{ $labels.instance }} has {{ $value }} candidates waiting for triage. The LLM endpoint may be slow or rate-limited."
+
+      - alert: DetectiveQueriesFailing
+        expr: sum by (job, instance) (increase(detective_evaluations_total{result="error"}[30m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's queries are failing
+          description: "{{ $labels.instance }} had {{ $value | humanize }} evaluations with failed queries in 30 minutes. Run `detective check`."

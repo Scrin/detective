@@ -125,8 +125,8 @@ func (d *Detect) validate() error {
 type Signal struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
-	// PromQL may use {{by}}, replaced with the entity labels plus Keep, and {{window}}, replaced with a rate
-	// window of at least four scrape intervals.
+	// PromQL may use <by>, replaced with the entity labels plus Keep, and <window>, replaced with a rate window of
+	// at least four scrape intervals. {{by}} and {{window}} work too, where the config isn't itself a template.
 	PromQL string `yaml:"promql"`
 	// LogQL is a Loki metric query, instead of PromQL. It takes the same placeholders.
 	LogQL string `yaml:"logql"`

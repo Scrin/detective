@@ -120,6 +120,9 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	reg := prometheus.NewRegistry()
 	r.m = newMetrics(reg)
+	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
+	// 0 would make "time since the last evaluation" decades and fire stall alerts.
+	r.m.lastEvaluation.Set(float64(r.clk.Now().Unix()))
 	srv, err := server.New(cfg.Server, reg, r.health, r.snapshot, api{r})
 	if err != nil {
 		return err
@@ -229,8 +232,12 @@ func (r *Runner) setup(ctx context.Context) error {
 		if ep == nil {
 			ep = eps.Grafana
 		}
-		r.ann = finding.NewAnnotator(ep, cfg.Notify.GrafanaAnnotations.Tags, cfg.Location)
-		r.update(func(s *Status) { s.Annotations = "on" })
+		if cfg.Notify.GrafanaAnnotations.Disabled {
+			r.update(func(s *Status) { s.Annotations = "off: notify.grafana_annotations.disabled" })
+		} else {
+			r.ann = finding.NewAnnotator(ep, cfg.Notify.GrafanaAnnotations.Tags, cfg.Location)
+			r.update(func(s *Status) { s.Annotations = "on" })
+		}
 	}
 
 	// Candidates an earlier run left open can't be continued: their signals' state is gone. End them where they
@@ -249,6 +256,21 @@ func (r *Runner) setup(ctx context.Context) error {
 	if cfg.LLM != nil {
 		if err := r.startWorker(ctx, eps); err != nil {
 			return fmt.Errorf("llm: %w", err)
+		}
+		// Triage waiting when Detective stopped lives in memory; take it up again for candidates young enough.
+		waiting, err := r.st.UntriagedCandidates(ctx, now.Add(-untriagedAfter))
+		if err != nil {
+			return err
+		}
+		for _, c := range waiting {
+			r.pending[c.ID] = &pendingTriage{due: now, first: c.Start}
+			r.lastSeen[c.ID] = c.Candidate
+			if c.AnnotationID != 0 {
+				r.annIDs[c.ID] = c.AnnotationID
+			}
+		}
+		if len(waiting) > 0 {
+			r.log.Info("triaging candidates an earlier run left waiting", "candidates", len(waiting))
 		}
 	}
 	return nil

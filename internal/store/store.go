@@ -139,6 +139,13 @@ func (s *Store) Candidates(ctx context.Context, from, to time.Time, limit int) (
 		WHERE start_ms >= ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, from.UnixMilli(), to.UnixMilli(), limit))
 }
 
+// UntriagedCandidates returns candidates that started from `since` and have no finding, oldest first: those a
+// restart caught waiting for triage.
+func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) ([]Candidate, error) {
+	return s.candidates(s.db.QueryContext(ctx, `SELECT c.data, COALESCE(c.annotation_id, 0) FROM candidates c
+		LEFT JOIN findings f ON f.id = c.id WHERE f.id IS NULL AND c.start_ms >= ? ORDER BY c.start_ms`, since.UnixMilli()))
+}
+
 // OpenCandidates returns candidates without an end.
 func (s *Store) OpenCandidates(ctx context.Context) ([]Candidate, error) {
 	return s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates

@@ -214,3 +214,27 @@ func TestNewTemplateWaitsForItsClass(t *testing.T) {
 		t.Fatalf("opened %+v, want the unclassified failure decided by keywords", r.Opened)
 	}
 }
+
+// spans records the ranges an intake reads.
+type spans struct {
+	calls   int
+	longest time.Duration
+}
+
+func (s *spans) Lines(_ context.Context, _ string, start, end time.Time, _ int) ([]query.LogLine, bool, error) {
+	s.calls++
+	s.longest = max(s.longest, end.Sub(start))
+	return nil, false, nil
+}
+
+// History is read an hour at a time, so a week of it at startup never sits in memory at once.
+func TestSeedReadsAnHourAtATime(t *testing.T) {
+	src := &spans{}
+	in := detect.NewIntake(settings(), src, []config.Scope{{Name: "all", Logs: `{host="a"}`}}, inventory.NewMapping(config.Entities{Preset: "compose"}))
+	if err := in.Seed(context.Background(), day.Add(-7*24*time.Hour), day.Add(30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if src.calls != 7*24+1 || src.longest != time.Hour {
+		t.Errorf("%d reads, the longest %s; want 169, an hour", src.calls, src.longest)
+	}
+}

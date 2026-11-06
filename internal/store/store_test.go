@@ -158,6 +158,16 @@ func TestFindings(t *testing.T) {
 	if err != nil || len(past) != 1 || past[0].Feedback != "noise" || past[0].FeedbackNote != "a nightly job" {
 		t.Errorf("past = %+v, %v", past, err)
 	}
+	waiting := correlate.Candidate{ID: "w@2", Fingerprint: "fp2", Start: t0.Add(time.Hour), Title: "cpu", Signals: []detect.Signal{{ID: "y"}}}
+	old := correlate.Candidate{ID: "o@3", Fingerprint: "fp3", Start: t0.Add(-10 * time.Hour), Title: "old", Signals: []detect.Signal{{ID: "z"}}}
+	for _, c := range []correlate.Candidate{waiting, old} {
+		if err := s.SaveCandidate(ctx, c, 0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.UntriagedCandidates(ctx, t0.Add(-6*time.Hour)); err != nil || len(got) != 1 || got[0].ID != "w@2" {
+		t.Errorf("untriaged = %+v, %v: want the recent one without a finding", got, err)
+	}
 	if err := s.SetFeedback(ctx, "nope", "noise", "", t0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("feedback on a missing finding: %v", err)
 	}

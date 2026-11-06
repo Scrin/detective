@@ -75,20 +75,21 @@ scopes:
     # mask_patterns:       # your own, as a placeholder name and a regular expression; every scope's masks apply
     #   customer_id: 'cust-[0-9]{6,}'   # to all text sent to the LLM
 
-# Signals of your own, in the shipped catalogue's schema (internal/detect/catalogue.yaml). {{by}} becomes the entity
-# labels and {{window}} a rate window. A custom signal named like a catalogue signal replaces it.
+# Signals of your own, in the shipped catalogue's schema (internal/detect/catalogue.yaml). <by> becomes the entity
+# labels and <window> a rate window; {{by}} and {{window}} work too, but Ansible and Helm would take them for their
+# own templates. A custom signal named like a catalogue signal replaces it.
 custom_signals:
   - name: http_5xx
     description: share of requests answered with a 5xx
     logql: >-
-      sum by ({{by}}) (rate({job="access-logs", status=~"5.."}[{{window}}]))
-      / sum by ({{by}}) (rate({job="access-logs"}[{{window}}]))
+      sum by (<by>) (rate({job="access-logs", status=~"5.."}[<window>]))
+      / sum by (<by>) (rate({job="access-logs"}[<window>]))
     direction: up
     min_delta: 0.02
     unit: ratio
   # An exporter with its own container metric names:
   # - name: container_memory
-  #   promql: sum by ({{by}}) (docker_container_mem_usage_bytes)
+  #   promql: sum by (<by>) (docker_container_mem_usage_bytes)
   #   detectors: [deviation, shift]
   #   direction: up
   #   min_delta: 104857600
@@ -120,3 +121,4 @@ notify:
     extra_labels: { source: detective }
   grafana_annotations:
     tags: [detective]
+    # disabled: true   # read annotations, for changes and feedback, but write none: for a second instance sharing an org

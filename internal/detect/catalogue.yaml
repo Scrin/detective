@@ -1,5 +1,5 @@
 # The shipped signal catalogue: PromQL the detectors watch, grouped by exporter family.
-# {{by}} becomes the entity labels plus `keep`; {{window}} becomes a rate window of at least four scrape intervals.
+# <by> becomes the entity labels plus `keep`; <window> becomes a rate window of at least four scrape intervals.
 # A signal whose `requires` selector has no series is skipped, and `detective check` lists it.
 # custom_signals in the config use the same schema; one with a name from here replaces the shipped signal.
 
@@ -7,7 +7,7 @@
 - name: node_cpu
   description: share of the host's CPU time spent busy
   requires: node_cpu_seconds_total
-  promql: 1 - avg by ({{by}}) (rate(node_cpu_seconds_total{mode="idle"}[{{window}}]))
+  promql: 1 - avg by (<by>) (rate(node_cpu_seconds_total{mode="idle"}[<window>]))
   detectors: [deviation, shift]
   direction: up
   min_delta: 0.15
@@ -17,7 +17,7 @@
 - name: node_memory
   description: share of the host's memory in use
   requires: node_memory_MemAvailable_bytes
-  promql: 1 - sum by ({{by}}) (node_memory_MemAvailable_bytes) / sum by ({{by}}) (node_memory_MemTotal_bytes)
+  promql: 1 - sum by (<by>) (node_memory_MemAvailable_bytes) / sum by (<by>) (node_memory_MemTotal_bytes)
   detectors: [deviation, shift, saturation]
   direction: up
   min_delta: 0.1
@@ -29,8 +29,8 @@
   description: share of a filesystem's space in use
   requires: node_filesystem_avail_bytes
   promql: >-
-    1 - max by ({{by}}) (node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
-    / max by ({{by}}) (node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
+    1 - max by (<by>) (node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
+    / max by (<by>) (node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
   detectors: [saturation]
   limit: 1
   unit: ratio
@@ -41,8 +41,8 @@
   description: share of a filesystem's inodes in use
   requires: node_filesystem_files_free
   promql: >-
-    1 - max by ({{by}}) (node_filesystem_files_free{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
-    / (max by ({{by}}) (node_filesystem_files{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"}) > 0)
+    1 - max by (<by>) (node_filesystem_files_free{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"})
+    / (max by (<by>) (node_filesystem_files{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|nsfs|autofs|fuse\\..*"}) > 0)
   detectors: [saturation]
   limit: 1
   unit: ratio
@@ -52,7 +52,7 @@
 - name: node_disk_busy
   description: busiest disk's share of time doing I/O
   requires: node_disk_io_time_seconds_total
-  promql: max by ({{by}}) (rate(node_disk_io_time_seconds_total[{{window}}]))
+  promql: max by (<by>) (rate(node_disk_io_time_seconds_total[<window>]))
   detectors: [deviation, shift]
   direction: up
   min_delta: 0.2
@@ -63,8 +63,8 @@
   description: network receive and transmit errors
   requires: node_network_receive_errs_total
   promql: >-
-    sum by ({{by}}) (rate(node_network_receive_errs_total[{{window}}]))
-    + sum by ({{by}}) (rate(node_network_transmit_errs_total[{{window}}]))
+    sum by (<by>) (rate(node_network_receive_errs_total[<window>]))
+    + sum by (<by>) (rate(node_network_transmit_errs_total[<window>]))
   detectors: [deviation]
   direction: up
   min_delta: 0.1
@@ -74,7 +74,7 @@
 - name: node_oom_kills
   description: processes the kernel's OOM killer ended
   requires: node_vmstat_oom_kill
-  promql: sum by ({{by}}) (increase(node_vmstat_oom_kill[{{window}}])) > 0
+  promql: sum by (<by>) (increase(node_vmstat_oom_kill[<window>])) > 0
   detectors: [health]
   unit: count
   require: scope
@@ -82,7 +82,7 @@
 - name: node_boot
   description: host boot time
   requires: node_boot_time_seconds
-  promql: max by ({{by}}) (node_boot_time_seconds)
+  promql: max by (<by>) (node_boot_time_seconds)
   detectors: [restart]
   restart: start_time
   require: scope
@@ -91,7 +91,7 @@
 - name: container_cpu
   description: CPU cores a container uses
   requires: container_cpu_usage_seconds_total
-  promql: sum by ({{by}}) (rate(container_cpu_usage_seconds_total{container!="POD"}[{{window}}]))
+  promql: sum by (<by>) (rate(container_cpu_usage_seconds_total{container!="POD"}[<window>]))
   detectors: [deviation, shift, absence]
   min_delta: 0.2
   unit: cores
@@ -100,7 +100,7 @@
 - name: container_memory
   description: a container's working-set memory
   requires: container_memory_working_set_bytes
-  promql: sum by ({{by}}) (container_memory_working_set_bytes{container!="POD"})
+  promql: sum by (<by>) (container_memory_working_set_bytes{container!="POD"})
   detectors: [deviation, shift]
   direction: up
   min_delta: 104857600 # 100 MiB
@@ -110,7 +110,7 @@
 - name: container_start
   description: container start time
   requires: container_start_time_seconds
-  promql: max by ({{by}}) (container_start_time_seconds{container!="POD"})
+  promql: max by (<by>) (container_start_time_seconds{container!="POD"})
   detectors: [restart]
   restart: start_time
   require: workload
@@ -120,8 +120,8 @@
   description: share of a persistent volume's space in use
   requires: kubelet_volume_stats_capacity_bytes
   promql: >-
-    max by ({{by}}) (kubelet_volume_stats_used_bytes)
-    / max by ({{by}}) (kubelet_volume_stats_capacity_bytes > 0)
+    max by (<by>) (kubelet_volume_stats_used_bytes)
+    / max by (<by>) (kubelet_volume_stats_capacity_bytes > 0)
   detectors: [saturation]
   limit: 1
   unit: ratio
@@ -131,7 +131,7 @@
 - name: kube_restarts
   description: container restarts Kubernetes counts
   requires: kube_pod_container_status_restarts_total
-  promql: sum by ({{by}}) (kube_pod_container_status_restarts_total)
+  promql: sum by (<by>) (kube_pod_container_status_restarts_total)
   detectors: [restart]
   restart: counter
   require: workload
@@ -140,7 +140,7 @@
 - name: process_start
   description: process start time
   requires: process_start_time_seconds
-  promql: max by ({{by}}) (process_start_time_seconds)
+  promql: max by (<by>) (process_start_time_seconds)
   detectors: [restart]
   restart: start_time
   require: group
@@ -149,14 +149,14 @@
 - name: scrape_target
   description: whether a scrape target exists
   requires: up
-  promql: max by ({{by}}) (up)
+  promql: max by (<by>) (up)
   detectors: [absence]
   keep: [job, instance]
 
 - name: scrape_failing
   description: scrape targets that are down
   requires: up
-  promql: max by ({{by}}) (up) == 0
+  promql: max by (<by>) (up) == 0
   detectors: [health]
   keep: [job, instance]
 
@@ -166,10 +166,10 @@
   requires: traces_spanmetrics_calls_total
   promql: >-
     (
-      sum by ({{by}}) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER",status_code="STATUS_CODE_ERROR"}[{{window}}]))
-      or 0 * sum by ({{by}}) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[{{window}}]))
+      sum by (<by>) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER",status_code="STATUS_CODE_ERROR"}[<window>]))
+      or 0 * sum by (<by>) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[<window>]))
     )
-    / (sum by ({{by}}) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[{{window}}])) > 0.1)
+    / (sum by (<by>) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[<window>])) > 0.1)
   detectors: [deviation, shift]
   direction: up
   min_delta: 0.05
@@ -181,8 +181,8 @@
   description: 95th percentile duration of a service's requests
   requires: traces_spanmetrics_latency_bucket
   promql: >-
-    histogram_quantile(0.95, sum by ({{by}}, le) (rate(traces_spanmetrics_latency_bucket{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[{{window}}])))
-    and sum by ({{by}}) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[{{window}}])) > 0.1
+    histogram_quantile(0.95, sum by (<by>, le) (rate(traces_spanmetrics_latency_bucket{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[<window>])))
+    and sum by (<by>) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[<window>])) > 0.1
   detectors: [deviation, shift]
   direction: up
   min_delta: 0.25
@@ -195,7 +195,7 @@
 - name: span_requests
   description: requests a service handles
   requires: traces_spanmetrics_calls_total
-  promql: sum by ({{by}}) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[{{window}}]))
+  promql: sum by (<by>) (rate(traces_spanmetrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[<window>]))
   detectors: [deviation]
   direction: down
   min_delta: 0.1
@@ -208,7 +208,7 @@
 - name: loki_discarded
   description: log lines Loki discards
   requires: loki_discarded_samples_total
-  promql: sum by ({{by}}) (rate(loki_discarded_samples_total[{{window}}])) > 0
+  promql: sum by (<by>) (rate(loki_discarded_samples_total[<window>])) > 0
   detectors: [health]
   unit: per_second
   keep: [reason]
@@ -216,7 +216,7 @@
 - name: mimir_discarded
   description: samples Mimir discards
   requires: cortex_discarded_samples_total
-  promql: sum by ({{by}}) (rate(cortex_discarded_samples_total[{{window}}])) > 0
+  promql: sum by (<by>) (rate(cortex_discarded_samples_total[<window>])) > 0
   detectors: [health]
   unit: per_second
   keep: [reason]
@@ -224,7 +224,7 @@
 - name: remote_write_failed
   description: samples remote write failed to send
   requires: prometheus_remote_storage_samples_failed_total
-  promql: sum by ({{by}}) (rate(prometheus_remote_storage_samples_failed_total[{{window}}])) > 0
+  promql: sum by (<by>) (rate(prometheus_remote_storage_samples_failed_total[<window>])) > 0
   detectors: [health]
   unit: per_second
 
@@ -234,10 +234,10 @@
   description: how far remote write is behind
   requires: prometheus_remote_storage_queue_highest_sent_timestamp_seconds
   promql: >-
-    max by ({{by}}) (
-      max_over_time(prometheus_remote_storage_highest_timestamp_in_seconds[{{window}}])
+    max by (<by>) (
+      max_over_time(prometheus_remote_storage_highest_timestamp_in_seconds[<window>])
       - ignoring (remote_name, url) group_right
-      max_over_time(prometheus_remote_storage_queue_highest_sent_timestamp_seconds[{{window}}])
+      max_over_time(prometheus_remote_storage_queue_highest_sent_timestamp_seconds[<window>])
     ) > 120
   detectors: [health]
   unit: seconds
@@ -246,7 +246,7 @@
 - name: promtail_dropped
   description: log entries Promtail dropped
   requires: promtail_dropped_entries_total
-  promql: sum by ({{by}}) (rate(promtail_dropped_entries_total[{{window}}])) > 0
+  promql: sum by (<by>) (rate(promtail_dropped_entries_total[<window>])) > 0
   detectors: [health]
   unit: per_second
   keep: [reason]
@@ -254,7 +254,7 @@
 - name: loki_write_dropped
   description: log entries a Loki client (Alloy, the OpenTelemetry Collector) dropped
   requires: loki_write_dropped_entries_total
-  promql: sum by ({{by}}) (rate(loki_write_dropped_entries_total[{{window}}])) > 0
+  promql: sum by (<by>) (rate(loki_write_dropped_entries_total[<window>])) > 0
   detectors: [health]
   unit: per_second
   keep: [reason]
@@ -262,7 +262,7 @@
 - name: otelcol_send_failed
   description: spans, metric points and log records the OpenTelemetry Collector failed to export
   requires: '{__name__=~"otelcol_exporter_send_failed_.+"}'
-  promql: sum by ({{by}}) (rate({__name__=~"otelcol_exporter_send_failed_.+"}[{{window}}])) > 0
+  promql: sum by (<by>) (rate({__name__=~"otelcol_exporter_send_failed_.+"}[<window>])) > 0
   detectors: [health]
   unit: per_second
   keep: [exporter]
@@ -272,7 +272,7 @@
   description: a component's version
   requires: '{__name__=~".+_build_info"}'
   promql: >-
-    max by ({{by}}, version) (label_replace({__name__=~".+_build_info", version!=""}, "component", "$1", "__name__", "(.+)_build_info"))
+    max by (<by>, version) (label_replace({__name__=~".+_build_info", version!=""}, "component", "$1", "__name__", "(.+)_build_info"))
   detectors: [version]
   version_label: version
   keep: [component]
@@ -280,7 +280,7 @@
 - name: container_image
   description: a container's image
   requires: container_cpu_usage_seconds_total
-  promql: count by ({{by}}, image) (container_cpu_usage_seconds_total{image!="", container!="POD"})
+  promql: count by (<by>, image) (container_cpu_usage_seconds_total{image!="", container!="POD"})
   detectors: [version]
   version_label: image
   require: workload
@@ -288,7 +288,7 @@
 - name: kube_image
   description: a Kubernetes container's image
   requires: kube_pod_container_info
-  promql: count by ({{by}}, image) (kube_pod_container_info)
+  promql: count by (<by>, image) (kube_pod_container_info)
   detectors: [version]
   version_label: image
   require: workload
@@ -296,11 +296,11 @@
 - name: prometheus_reload
   description: Prometheus's configuration
   requires: prometheus_config_last_reload_success_timestamp_seconds
-  promql: max by ({{by}}) (prometheus_config_last_reload_success_timestamp_seconds)
+  promql: max by (<by>) (prometheus_config_last_reload_success_timestamp_seconds)
   detectors: [reload]
 
 - name: alertmanager_reload
   description: Alertmanager's configuration
   requires: alertmanager_config_last_reload_success_timestamp_seconds
-  promql: max by ({{by}}) (alertmanager_config_last_reload_success_timestamp_seconds)
+  promql: max by (<by>) (alertmanager_config_last_reload_success_timestamp_seconds)
   detectors: [reload]

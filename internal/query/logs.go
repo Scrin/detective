@@ -52,7 +52,8 @@ const (
 
 // NewLogs returns a query layer over api.
 func NewLogs(api LokiQuerier) *Logs {
-	return &Logs{api: api, sem: make(chan struct{}, 1), MaxSpan: 24 * time.Hour, PageSize: 5000, PageBytes: 1 << 20}
+	// Six-hour chunks: a day of a busy scope's log volume can outrun a 30-second timeout.
+	return &Logs{api: api, sem: make(chan struct{}, 1), MaxSpan: 6 * time.Hour, PageSize: 5000, PageBytes: 1 << 20}
 }
 
 func (l *Logs) acquire(ctx context.Context) error {

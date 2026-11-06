@@ -28,7 +28,7 @@ scopes:
 custom_signals:
   - name: shop_queue_depth
     description: requests waiting in a service's queue
-    promql: max by ({{by}}) (shop_queue_depth)
+    promql: max by (<by>) (shop_queue_depth)
     detectors: [health]
     min_delta: 100
     require: workload

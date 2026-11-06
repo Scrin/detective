@@ -127,6 +127,16 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 	for _, c := range append(slices.Clone(open), closed...) {
 		r.lastSeen[c.ID] = c
 	}
+	// Keep snapshots only of candidates still open or waiting for triage.
+	isOpen := map[string]bool{}
+	for _, c := range open {
+		isOpen[c.ID] = true
+	}
+	for id := range r.lastSeen {
+		if r.pending[id] == nil && !isOpen[id] {
+			delete(r.lastSeen, id)
+		}
+	}
 }
 
 // applyVerdict turns a triage into a finding: stored, shown on the candidate's annotation and, outside shadow mode,

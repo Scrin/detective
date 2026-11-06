@@ -43,10 +43,16 @@ func Signals(custom []config.Signal, disable []string) ([]config.Signal, error) 
 	return out, nil
 }
 
-// expand fills in a signal's {{by}} and {{window}} placeholders.
+// expand fills in a signal's <by> and <window> placeholders. {{by}} and {{window}} work too, but collide with
+// Jinja and Go templates when the config is itself a template, as with Ansible or Helm.
 func expand(promql string, by []string, window time.Duration) string {
-	q := strings.ReplaceAll(promql, "{{by}}", strings.Join(by, ", "))
-	return strings.ReplaceAll(q, "{{window}}", promDuration(window))
+	labels, w := strings.Join(by, ", "), promDuration(window)
+	return strings.NewReplacer("<by>", labels, "{{by}}", labels, "<window>", w, "{{window}}", w).Replace(promql)
+}
+
+// usesWindow reports whether a query has a <window> placeholder.
+func usesWindow(q string) bool {
+	return strings.Contains(q, "<window>") || strings.Contains(q, "{{window}}")
 }
 
 // promDuration writes d the way PromQL reads it, such as 4m or 90s.

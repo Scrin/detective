@@ -26,7 +26,7 @@ Every command takes `-config` (default `detective.yaml`); `-h` lists the rest.
 
 ## Configuration
 
-Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Every outbound connection takes Prometheus's [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block, so mTLS, Basic auth, Bearer tokens, OAuth2, custom headers and proxies work as they do in scrape and remote-write configs, in any combination. Secrets come from files, which are re-read, so rotation needs no restart.
+Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Custom signals write `<by>` and `<window>` for the entity labels and the rate window, which Ansible and Helm leave alone when they template the file; the older `{{by}}` and `{{window}}` still work where the config isn't a template. Every outbound connection takes Prometheus's [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block, so mTLS, Basic auth, Bearer tokens, OAuth2, custom headers and proxies work as they do in scrape and remote-write configs, in any combination. Secrets come from files, which are re-read, so rotation needs no restart.
 
 ## How detection works
 
@@ -50,6 +50,8 @@ docker run -d --name detective \
 ```
 
 The image runs `detective run` by default. Run `detective check` first to see that every connection works.
+
+Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/prometheus/detective-rules.yaml): it alerts when Detective stops evaluating, its LLM requests all fail, triage falls behind or its queries fail. [`deploy/grafana/detective.json`](deploy/grafana/detective.json) is a dashboard of the same metrics: what's detected and triaged, LLM use and cost, the logs read and Detective's own health. It needs only the metrics store.
 
 The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
 

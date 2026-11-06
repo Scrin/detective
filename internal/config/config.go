@@ -222,6 +222,9 @@ type NotifyAlertmanager struct {
 // NotifyAnnotations configures findings written as Grafana annotations.
 type NotifyAnnotations struct {
 	Tags []string `yaml:"tags"`
+	// Disabled stops Detective writing annotations; it still reads them, as changes and for feedback tags. For a
+	// second Detective, such as one under development, sharing a Grafana org with the one whose results count.
+	Disabled bool `yaml:"disabled"`
 }
 
 // SeverityLabel returns the severity label value sent to Alertmanager for s.

@@ -26,6 +26,8 @@ const (
 const (
 	// logQuiet ends a log signal after this long without a matching line.
 	logQuiet = 15 * time.Minute
+	// readChunk is how much of a scope's log is read at once.
+	readChunk = time.Hour
 	// maxLinesPerMinute caps the lines read per scope, so a flood can't make Detective read without end. Above it,
 	// the rest of the range is skipped and the read says so.
 	maxLinesPerMinute = 2000
@@ -307,22 +309,30 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	return res
 }
 
+// read reads the scopes' lines from `from` up to `to` an hour at a time, so a week of history at startup never
+// sits in memory at once.
 func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, signal bool) error {
-	limit := max(1, int(to.Sub(from).Minutes())) * maxLinesPerMinute
-	for _, sc := range in.scopes {
-		lines, truncated, err := in.src.Lines(ctx, sc.Logs, from, to, limit)
-		if err != nil {
-			return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
+	for start := from; start.Before(to); start = start.Add(readChunk) {
+		end := start.Add(readChunk)
+		if end.After(to) {
+			end = to
 		}
-		in.Lines += len(lines)
-		if truncated {
-			in.Truncated++
-		}
-		for _, l := range lines {
-			if signal {
-				in.expire(l.T, res)
+		limit := max(1, int(end.Sub(start).Minutes())) * maxLinesPerMinute
+		for _, sc := range in.scopes {
+			lines, truncated, err := in.src.Lines(ctx, sc.Logs, start, end, limit)
+			if err != nil {
+				return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
 			}
-			in.line(l, res, signal)
+			in.Lines += len(lines)
+			if truncated {
+				in.Truncated++
+			}
+			for _, l := range lines {
+				if signal {
+					in.expire(l.T, res)
+				}
+				in.line(l, res, signal)
+			}
 		}
 	}
 	return nil

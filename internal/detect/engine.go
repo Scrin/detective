@@ -34,9 +34,9 @@ type Settings struct {
 	Interval time.Duration
 	// HistoryStep is the resolution of the history baselines are built from.
 	HistoryStep time.Duration
-	// Window is the rate window that replaces {{window}} in PromQL.
+	// Window is the rate window that replaces <window> in PromQL.
 	Window time.Duration
-	// LogWindow replaces {{window}} in LogQL. Log lines are sparser than samples, so it's longer.
+	// LogWindow replaces <window> in LogQL. Log lines are sparser than samples, so it's longer.
 	LogWindow      time.Duration
 	BaselineDays   int
 	Threshold      float64
@@ -132,7 +132,7 @@ func ScopeSignals(scopes []config.Scope) []config.Signal {
 		out = append(out, config.Signal{
 			Name:        "log_volume_" + strings.ReplaceAll(s.Name, "-", "_"),
 			Description: "log lines a second",
-			LogQL:       fmt.Sprintf("sum by ({{by}}) (rate(%s[{{window}}]))", s.Logs),
+			LogQL:       fmt.Sprintf("sum by (<by>) (rate(%s[<window>]))", s.Logs),
 			Detectors:   []string{config.DetectorDeviation, config.DetectorShift, config.DetectorAbsence},
 			Direction:   config.DirectionBoth,
 			MinDelta:    0.1,
@@ -279,7 +279,7 @@ func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch
 	// A rate window shows a moment's burst for the window's whole length. Persist is tuned with the metric window, so
 	// a longer log window needs as many more evaluations, for log signals to need as long a real condition.
 	persist := set.Persist
-	if source == inventory.SourceLoki && strings.Contains(q, "{{window}}") && set.Interval > 0 {
+	if source == inventory.SourceLoki && usesWindow(q) && set.Interval > 0 {
 		persist += max(0, int((set.LogWindow-set.Window)/set.Interval))
 	}
 	return &watch{
