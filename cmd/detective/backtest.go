@@ -21,6 +21,7 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/source/grafana"
 	"github.com/Scrin/detective/internal/source/loki"
@@ -74,6 +75,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	load := &queryLoad{}
 	src := query.NewMetrics(pc, 4)
+	src.Log = component(logging.Query)
 	src.Observe = load.observe
 	signals, err := detect.Signals(cfg.CustomSignals, cfg.Detect.Disable)
 	if err != nil {
@@ -82,6 +84,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	var logs *query.Logs
 	if eps.Loki != nil {
 		logs = query.NewLogs(loki.New(eps.Loki))
+		logs.Log = component(logging.Query)
 		logs.Observe = load.observe
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
@@ -102,11 +105,12 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	if logs != nil {
 		sources.Logs = logs
 	}
-	engine := detect.New(set, sources, mapping, signals, nil)
+	engine := detect.New(set, sources, mapping, signals, component(logging.Detect))
 	skipped := engine.Prune(ctx, to)
 	var intake *detect.Intake
 	if logs != nil && len(cfg.Scopes) > 0 {
 		intake = detect.NewIntake(set, logs, cfg.Scopes, mapping)
+		intake.Log = component(logging.Intake)
 		if classes, err := storedClasses(ctx, cfg); err != nil {
 			return err
 		} else if len(classes) > 0 {

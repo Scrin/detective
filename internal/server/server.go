@@ -26,15 +26,41 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/logging"
 )
 
-// API is what /api serves: findings, what's behind them, feedback on them, and the settings the web UI needs.
+// API is what /api serves: findings, what's behind them, feedback on them, the settings the web UI needs, and the
+// logging levels.
 type API interface {
 	Findings(ctx context.Context, since time.Duration) ([]Item, error)
 	// Finding returns a finding by its ID or short ID, with what's behind it.
 	Finding(ctx context.Context, id string) (Detail, error)
-	Feedback(ctx context.Context, id, feedback, note string) error
+	// Feedback records feedback; via says where it came from, such as the web UI, for the log.
+	Feedback(ctx context.Context, id, feedback, note, via string) error
 	Settings() any
+	LogLevels() (LogState, error)
+	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
+	SetLogLevels(l LogLevels, via string) (LogState, error)
+	ResetLogLevels(via string) (LogState, error)
+}
+
+// LogLevels are logging levels by name: one for everything and some for single components.
+type LogLevels struct {
+	Level      string            `json:"level"`
+	Components map[string]string `json:"components"`
+	// For is how long a change lasts, such as 1h. Requests only.
+	For string `json:"for,omitempty"`
+}
+
+// LogState is what /api/log shows: the configured levels, the ones in effect, when a change reverts, and the names
+// it takes.
+type LogState struct {
+	Configured LogLevels `json:"configured"`
+	Effective  LogLevels `json:"effective"`
+	Until      time.Time `json:"until,omitzero"`
+	Levels     []string  `json:"levels"`
+	Components []string  `json:"components"`
+	MaxFor     string    `json:"max_for"`
 }
 
 // Item is a finding as lists show it.
@@ -54,24 +80,30 @@ type Detail struct {
 	Past      []Item `json:"past"`
 }
 
-// ErrNotFound is what API returns for a finding that doesn't exist.
-var ErrNotFound = errors.New("not found")
+// ErrNotFound is what API returns for a finding that doesn't exist; ErrInvalid wraps a request it can't take, and
+// ErrUnavailable what it can't do in this process.
+var (
+	ErrNotFound    = errors.New("not found")
+	ErrInvalid     = errors.New("invalid request")
+	ErrUnavailable = errors.New("not available")
+)
 
 // Server serves the endpoints.
 type Server struct {
 	srv *http.Server
 	ln  net.Listener
 	cfg config.Server
+	log *slog.Logger
 }
 
 // New returns a server for cfg. health returns nil while Detective is healthy; status returns what /api/status
-// shows; api serves the rest of /api, and may be nil; ui is the web UI, nil when this build has none. Neither
-// /api/status nor /metrics includes log content.
-func New(cfg config.Server, reg *prometheus.Registry, health func() error, status func() any, api API, ui http.Handler) (*Server, error) {
+// shows; api serves the rest of /api, and may be nil; ui is the web UI, nil when this build has none. log gets the
+// requests at DEBUG, and may be nil. Neither /api/status nor /metrics includes log content.
+func New(cfg config.Server, reg *prometheus.Registry, health func() error, status func() any, api API, ui http.Handler, log *slog.Logger) (*Server, error) {
 	if cfg.WebUI && ui == nil {
 		return nil, errors.New("server.web_ui: this build has no web UI; build with -tags embed, or use the image")
 	}
-	s := &Server{cfg: cfg}
+	s := &Server{cfg: cfg, log: logging.Or(log)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if err := health(); err != nil {
@@ -122,14 +154,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			writeJSON(w, api.Settings())
 		})))
 		mux.Handle("POST /api/findings/{id}/feedback", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A browser holding Basic credentials sends them from any site. A cross-site page can't send JSON
-			// without a CORS preflight, which this server never answers, and browsers say where a request is from.
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				http.Error(w, "feedback can't come from another site", http.StatusForbidden)
-				return
-			}
-			if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-				http.Error(w, "send the feedback as Content-Type: application/json", http.StatusUnsupportedMediaType)
+			if !sameSiteJSON(w, r, "feedback") {
 				return
 			}
 			var body struct {
@@ -140,21 +165,124 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, `want {"feedback": "`+strings.Join(finding.Feedbacks, `" | "`)+`", "note": "…"}`, http.StatusBadRequest)
 				return
 			}
-			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note)) {
+			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r))) {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})))
+		mux.Handle("GET /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			st, err := api.LogLevels()
+			answer(w, st, err)
+		})))
+		mux.Handle("PUT /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !sameSiteJSON(w, r, "a change of log levels") {
+				return
+			}
+			var body LogLevels
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+				http.Error(w, `want {"level": "debug", "components": {"llm": "trace"}, "for": "1h"}`, http.StatusBadRequest)
+				return
+			}
+			st, err := api.SetLogLevels(body, via(r))
+			answer(w, st, err)
+		})))
+		mux.Handle("DELETE /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "a change of log levels can't come from another site", http.StatusForbidden)
+				return
+			}
+			st, err := api.ResetLogLevels(via(r))
+			answer(w, st, err)
+		})))
 	}
-	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(mux), ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(s.logRequests(mux)), ReadHeaderTimeout: 10 * time.Second}
 	if cfg.TLS != nil {
-		tc, err := tlsConfig(cfg.TLS)
+		tc, err := tlsConfig(cfg.TLS, s.log)
 		if err != nil {
 			return nil, err
 		}
 		s.srv.TLSConfig = tc
 	}
 	return s, nil
+}
+
+// sameSiteJSON refuses a request a page on another site could send with a browser's credentials, and says so. A
+// cross-site page can't send JSON without a CORS preflight, which this server never answers, and browsers say
+// where a request comes from. what names the request in the refusal.
+func sameSiteJSON(w http.ResponseWriter, r *http.Request, what string) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		http.Error(w, what+" can't come from another site", http.StatusForbidden)
+		return false
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		http.Error(w, "send "+what+" as Content-Type: application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	return true
+}
+
+// via says where a request that changes something came from, for the log: the web UI marks its own.
+func via(r *http.Request) string {
+	if r.Header.Get("X-Detective-Client") == "web-ui" {
+		return "web UI"
+	}
+	return "API"
+}
+
+// answer writes v as JSON, or err as the status it means.
+func answer(w http.ResponseWriter, v any, err error) {
+	switch {
+	case errors.Is(err, ErrInvalid):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, ErrUnavailable):
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	default:
+		writeJSON(w, v)
+	}
+}
+
+// logRequests logs each request at DEBUG, or TRACE for health checks and scrapes, which come every few seconds.
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		level := logging.LevelDebug
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			level = logging.LevelTrace
+		}
+		if !s.log.Enabled(r.Context(), level) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started := time.Now()
+		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		attrs := []any{
+			"method", r.Method, "path", r.URL.Path, "status", rec.status, "duration", time.Since(started), "bytes", rec.bytes,
+			"remote", r.RemoteAddr, "user_agent", r.UserAgent(),
+		}
+		if f := r.Header.Get("X-Forwarded-For"); f != "" {
+			attrs = append(attrs, "forwarded_for", f)
+		}
+		s.log.Log(r.Context(), level, "request", attrs...)
+	})
+}
+
+// recorder notes a response's status and size for the log.
+type recorder struct {
+	http.ResponseWriter
+	status, bytes int
+}
+
+func (r *recorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += n
+	return n, err
 }
 
 // headers sets the headers every response gets: no MIME sniffing, and no Referer to other sites.
@@ -195,6 +323,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if certs && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+			s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", "no client certificate")
 			http.Error(w, "a client certificate is required", http.StatusUnauthorized)
 			return
 		}
@@ -215,11 +344,16 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			ok, err = given && equal(token, want), rerr
 		}
 		if err != nil {
-			slog.Error("server auth: can't read the credential", "err", err)
+			s.log.Error("server auth: can't read the credential", "err", err)
 			http.Error(w, "the server can't read its credential", http.StatusInternalServerError)
 			return
 		}
 		if !ok {
+			reason := "no credential"
+			if r.Header.Get("Authorization") != "" {
+				reason = "wrong credential"
+			}
+			s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", reason)
 			http.Error(w, "unauthorised", http.StatusUnauthorized)
 			return
 		}
@@ -243,9 +377,9 @@ func secret(path string) (string, error) {
 func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 // tlsConfig serves the certificate in t, read again when its files change, and requires client certificates when
-// t names a CA for them.
-func tlsConfig(t *config.ServerTLS) (*tls.Config, error) {
-	kp := &keyPair{cert: t.CertFile, key: t.KeyFile}
+// t names a CA for them. log gets each reload.
+func tlsConfig(t *config.ServerTLS, log *slog.Logger) (*tls.Config, error) {
+	kp := &keyPair{cert: t.CertFile, key: t.KeyFile, log: log}
 	if _, err := kp.get(nil); err != nil {
 		return nil, fmt.Errorf("server.tls: %w", err)
 	}
@@ -269,6 +403,7 @@ func tlsConfig(t *config.ServerTLS) (*tls.Config, error) {
 // keyPair loads a certificate and key, again when either file changes.
 type keyPair struct {
 	cert, key string
+	log       *slog.Logger
 	mu        sync.Mutex
 	loaded    *tls.Certificate
 	stamp     string
@@ -292,6 +427,9 @@ func (k *keyPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if k.loaded != nil && c.Leaf != nil {
+		k.log.Info("TLS certificate reloaded", "cert_file", k.cert, "expires", c.Leaf.NotAfter.UTC())
+	}
 	k.loaded, k.stamp = &c, stamp
 	return k.loaded, nil
 }
@@ -308,7 +446,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	go func() {
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("HTTP server stopped", "err", err)
+			s.log.Error("HTTP server stopped", "err", err)
 		}
 	}()
 	return nil

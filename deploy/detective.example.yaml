@@ -15,6 +15,12 @@ server:
   # metrics_auth: false   # leave /metrics open for Prometheus while /api and the web UI need the credential
   # web_ui: true   # the web UI on every other path, with the same auth as /api; browsers can't send Bearer tokens (see the README)
 
+log:
+  level: info # trace, debug, info, notice, warn, error or critical; -log-level overrides it
+  format: json # or text
+  # components: { llm: debug, query: trace }   # levels for single components; the README lists them
+  summary_every: 1h # an INFO line summing up the period; 0 turns it off
+
 sources:
   # Each source is reached directly at url, or through Grafana's datasource proxy with grafana_datasource_uid.
   loki:
@@ -122,4 +128,4 @@ notify:
     extra_labels: { source: detective }
   grafana_annotations:
     tags: [detective]
-    # disabled: true   # read annotations, for changes and feedback, but write none: for a second instance sharing an org
+    # disabled: true   # read annotations, as changes, but write none: for a second instance sharing an org

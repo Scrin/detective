@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
-import type { Feedback } from './types'
+import type { Feedback, LogLevels } from './types'
 
 /** How far back the findings list reaches. */
 export type Range = '24h' | '7d' | '30d'
@@ -15,6 +15,17 @@ export const useFinding = (id: string) => useQuery({ queryKey: ['finding', id], 
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })
 
 export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: api.status, refetchInterval: 15_000 })
+
+export const useLogLevels = () => useQuery({ queryKey: ['log'], queryFn: api.log, refetchInterval: 30_000 })
+
+export function useChangeLogLevels() {
+  const client = useQueryClient()
+  const onSuccess = () => client.invalidateQueries({ queryKey: ['log'] })
+  return {
+    set: useMutation({ mutationFn: (l: LogLevels) => api.setLog(l), onSuccess }),
+    reset: useMutation({ mutationFn: api.resetLog, onSuccess }),
+  }
+}
 
 export function useGiveFeedback(id: string) {
   const client = useQueryClient()

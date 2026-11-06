@@ -8,6 +8,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/webapi"
@@ -111,7 +113,16 @@ func TestAPI(t *testing.T) {
 	loc, _ := time.LoadLocation("Europe/Helsinki")
 	cfg := &config.Config{Location: loc, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
 	var given []string
-	api := &webapi.API{Store: st, Clock: clock.NewManual(t0.Add(3 * time.Hour)), Config: cfg, OnFeedback: func(fb string) { given = append(given, fb) }}
+	var logged bytes.Buffer
+	clk := clock.NewManual(t0.Add(3 * time.Hour))
+	log, levels, err := logging.New(logging.Options{Writer: &logged, Levels: logging.Levels{Level: logging.LevelInfo}, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &webapi.API{
+		Store: st, Clock: clk, Config: cfg, OnFeedback: func(fb string) { given = append(given, fb) },
+		Log: log, Levels: levels,
+	}
 
 	items, err := api.Findings(ctx, 7*24*time.Hour)
 	if err != nil {
@@ -141,14 +152,39 @@ func TestAPI(t *testing.T) {
 	golden(t, "finding.json", d)
 	golden(t, "settings.json", settings)
 
-	if err := api.Feedback(ctx, f.Short(), finding.Useful, "real regression"); err != nil {
+	if err := api.Feedback(ctx, f.Short(), finding.Useful, "real regression", "web UI"); err != nil {
 		t.Fatal(err)
 	}
 	if stored, _, _ := st.Finding(ctx, c.ID); stored.Feedback != finding.Useful || stored.FeedbackNote != "real regression" || len(given) != 1 {
 		t.Errorf("after feedback: %+v, metrics saw %v", stored, given)
 	}
-	if err := api.Feedback(ctx, "nope", finding.Noise, ""); !errors.Is(err, server.ErrNotFound) {
+	// The feedback is logged, without the note's text: a note can name people.
+	var line map[string]any
+	if err := json.Unmarshal(logged.Bytes(), &line); err != nil || line["level"] != "NOTICE" || line["msg"] != "feedback" ||
+		line["finding"] != f.Short() || line["via"] != "web UI" || line["note_length"] != float64(15) || strings.Contains(logged.String(), "regression") {
+		t.Errorf("feedback logged as %s (%v)", logged.String(), err)
+	}
+	if err := api.Feedback(ctx, "nope", finding.Noise, "", "API"); !errors.Is(err, server.ErrNotFound) {
 		t.Errorf("feedback on a missing finding: %v, want server.ErrNotFound", err)
+	}
+
+	// Log levels: changed for half an hour, refused when unknown, reset.
+	changed, err := api.SetLogLevels(server.LogLevels{Level: "debug", Components: map[string]string{"llm": "trace"}, For: "30m"}, "API")
+	if err != nil || changed.Effective.Level != "debug" || changed.Effective.Components["llm"] != "trace" || changed.Configured.Level != "info" ||
+		!changed.Until.Equal(clk.Now().Add(30*time.Minute)) || len(changed.Levels) != 7 {
+		t.Errorf("after a change: %+v, %v", changed, err)
+	}
+	golden(t, "log.json", changed)
+	for _, bad := range []server.LogLevels{{Level: "verbose"}, {Level: "debug", Components: map[string]string{"nope": "debug"}}, {Level: "debug", For: "2d"}, {Level: "debug", For: "48h"}} {
+		if _, err := api.SetLogLevels(bad, "API"); !errors.Is(err, server.ErrInvalid) {
+			t.Errorf("%+v: %v, want server.ErrInvalid", bad, err)
+		}
+	}
+	if st, err := api.ResetLogLevels("API"); err != nil || st.Effective.Level != "info" || !st.Until.IsZero() {
+		t.Errorf("after a reset: %+v, %v", st, err)
+	}
+	if _, err := (&webapi.API{}).LogLevels(); !errors.Is(err, server.ErrUnavailable) {
+		t.Errorf("without levels to change: %v, want server.ErrUnavailable", err)
 	}
 }
 

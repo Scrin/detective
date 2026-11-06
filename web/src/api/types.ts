@@ -157,6 +157,24 @@ export interface Settings {
   feedbacks: Feedback[]
 }
 
+/** Logging levels by name: one for everything and some for single components. */
+export interface LogLevels {
+  level: string
+  components: Record<string, string>
+  /** How long a change lasts, such as "1h". Requests only. */
+  for?: string
+}
+
+export interface LogState {
+  configured: LogLevels
+  effective: LogLevels
+  /** When a change made at runtime reverts; missing when there's none. */
+  until?: string
+  levels: string[]
+  components: string[]
+  max_for: string
+}
+
 export interface Status {
   version: string
   started: string

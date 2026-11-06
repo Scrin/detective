@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/runner"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/version"
@@ -39,6 +42,12 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 		cfg.Server.Listen = *listen
 	}
 	cfg.Server.WebUI = cfg.Server.WebUI || *webUI
+	// Logs go to stderr, so stdout keeps the lines for the person running it.
+	log, levels, err := serviceLog(cfg, os.Stderr)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(log)
 	st, err := openStore(ctx, cfg)
 	if err != nil {
 		return err
@@ -50,8 +59,9 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	if t, ok, err := st.Cursor(ctx, "evaluated"); err == nil && ok {
 		status.EvaluatedUpTo = t
 	}
-	api := &webapi.API{Store: st, Clock: clk, Config: cfg}
-	srv, err := server.New(cfg.Server, prometheus.NewRegistry(), func() error { return nil }, func() any { return status }, api, webui.Handler())
+	api := &webapi.API{Store: st, Clock: clk, Config: cfg, Log: log.With("component", logging.Server), Levels: levels}
+	srv, err := server.New(cfg.Server, prometheus.NewRegistry(), func() error { return nil }, func() any { return status }, api, webui.Handler(),
+		log.With("component", logging.Server))
 	if err != nil {
 		return err
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/grafana"
@@ -70,8 +71,18 @@ type Runner struct {
 	annotated map[string]annotated
 	savedAt   time.Time
 
-	mu     sync.Mutex
-	status Status
+	// logs are the components' loggers; levels, the logging levels the API changes; reg, the metrics the summary
+	// reads; evaluations, how many there have been, so the first after a start can be told apart.
+	logs        loggers
+	levels      *logging.Controller
+	reg         *prometheus.Registry
+	summary     summaryState
+	evaluations int
+	running     bool
+
+	mu        sync.Mutex
+	status    Status
+	unhealthy bool
 }
 
 type annotated struct {
@@ -98,36 +109,68 @@ type Status struct {
 	Annotations    string           `json:"annotations"`
 }
 
-// Run runs Detective until ctx ends.
-func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+// Run runs Detective until ctx ends. log is the root logger; levels controls its levels, for the API.
+func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logging.Controller) error {
 	r := &Runner{
-		cfg: cfg, log: log, clk: clock.Real{}, annotated: map[string]annotated{},
+		cfg: cfg, clk: clock.Real{}, annotated: map[string]annotated{}, logs: newLoggers(log), levels: levels,
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{}, annIDs: map[string]int64{},
 	}
+	r.log = r.logs.runner
 	r.status = Status{Version: version.String(), Started: r.clk.Now(), Phase: "starting", Annotations: "off: no sources.grafana"}
 	for _, s := range cfg.Scopes {
 		r.status.Scopes = append(r.status.Scopes, s.Name)
 	}
+	err := r.run(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled) || ctx.Err() != nil:
+		r.log.Log(context.Background(), logging.LevelNotice, "stopped", "while", "starting")
+		return nil //nolint:nilerr // asked to stop while starting: a normal stop, not a failure
+	case r.running:
+		r.log.Log(context.Background(), logging.LevelCritical, "stopping because of a failure", "err", err)
+	default:
+		r.log.Log(context.Background(), logging.LevelCritical, "can't start", "err", err)
+	}
+	return err
+}
+
+func (r *Runner) run(ctx context.Context) error {
+	cfg := r.cfg
+	attrs := []any{"version", version.String(), "data_dir", cfg.DataDir, "timezone", cfg.Location.String()}
+	if r.levels != nil {
+		level, components := r.levels.State().Effective.Names()
+		attrs = append(attrs, "log_level", level, "log_components", components)
+	}
+	r.log.Log(ctx, logging.LevelNotice, "starting", attrs...)
+	r.logConfiguration()
 
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "detective.db"))
+	path := filepath.Join(cfg.DataDir, "detective.db")
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	r.st = st
+	size := int64(0)
+	if fi, err := os.Stat(path); err == nil {
+		size = fi.Size()
+	}
+	schema, applied := st.Schema()
+	r.logs.store.Info("store opened", "path", path, "bytes", size, "schema", schema, "migrations_applied", applied)
 
-	reg := prometheus.NewRegistry()
-	r.m = newMetrics(reg)
+	r.reg = prometheus.NewRegistry()
+	r.m = newMetrics(r.reg)
 	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
 	// 0 would make "time since the last evaluation" decades and fire stall alerts.
 	r.m.lastEvaluation.Set(float64(r.clk.Now().Unix()))
-	srv, err := server.New(cfg.Server, reg, r.health, r.snapshot, &webapi.API{
-		Store: st, Clock: r.clk, Config: cfg,
+	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, &webapi.API{
+		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
-	}, webui.Handler())
+	}, webui.Handler(), r.logs.server)
 	if err != nil {
 		return err
 	}
@@ -139,12 +182,12 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
-	log.Info("serving /healthz, /metrics and /api", "addr", srv.Addr(), "web_ui", cfg.Server.WebUI)
+	r.logs.server.Info("serving /healthz, /metrics and /api", "addr", srv.Addr(), "web_ui", cfg.Server.WebUI, "tls", cfg.Server.TLS != nil)
 	if cfg.Server.WebUI {
 		if how, ok := cfg.Server.WebUIAccess(); ok {
-			log.Info("web UI on every other path", "protected_by", how)
+			r.logs.server.Info("web UI on every other path", "protected_by", how)
 		} else {
-			log.Warn("web UI on every other path", "protected_by", how)
+			r.logs.server.Warn("web UI on every other path", "protected_by", how)
 		}
 	}
 
@@ -153,8 +196,9 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	}
 	err = r.loop(ctx)
 	if errors.Is(err, context.Canceled) {
+		r.log.Log(context.Background(), logging.LevelNotice, "stopping", "reason", "asked to stop")
 		r.saveState(context.Background())
-		log.Info("stopped")
+		r.log.Log(context.Background(), logging.LevelNotice, "stopped")
 		return nil
 	}
 	return err
@@ -175,6 +219,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	}
 	metricsQ := query.NewMetrics(pc, 4)
 	metricsQ.Observe = r.m.observeQuery
+	metricsQ.Log = r.logs.query
 	signals, err := detect.Signals(cfg.CustomSignals, cfg.Detect.Disable)
 	if err != nil {
 		return err
@@ -184,19 +229,22 @@ func (r *Runner) setup(ctx context.Context) error {
 	if eps.Loki != nil {
 		logsQ = query.NewLogs(loki.New(eps.Loki))
 		logsQ.Observe = r.m.observeQuery
+		logsQ.Log = r.logs.query
 		sources.Logs = logsQ
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
 	r.sources, r.logsQ = sources, logsQ
 
 	now := r.clk.Now()
-	r.set = detect.NewSettings(cfg.Detect, cfg.Location, detect.ScrapeInterval(ctx, metricsQ, now))
+	scrape := detect.ScrapeInterval(ctx, metricsQ, now)
+	r.set = detect.NewSettings(cfg.Detect, cfg.Location, scrape)
+	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
-	r.engine = detect.New(r.set, sources, mapping, signals, r.log)
+	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
 	skipped := r.engine.Prune(ctx, now)
 	for _, s := range skipped {
 		r.m.skipped.WithLabelValues(s.Name).Set(1)
-		r.log.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
+		r.logs.detect.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
 	}
 	r.update(func(s *Status) {
 		s.Interval, s.Signals, s.Skipped = r.set.Interval.String(), r.engine.Names(), skipped
@@ -204,6 +252,7 @@ func (r *Runner) setup(ctx context.Context) error {
 
 	if logsQ != nil && len(cfg.Scopes) > 0 {
 		r.intake = detect.NewIntake(r.set, logsQ, cfg.Scopes, mapping)
+		r.intake.Log = r.logs.intake
 		templates, known, err := r.st.Templates(ctx)
 		if err != nil {
 			return err
@@ -222,11 +271,12 @@ func (r *Runner) setup(ctx context.Context) error {
 		if len(templates) > 0 {
 			seed = laterSeed
 		}
-		r.log.Info("reading log history to learn templates and their rates", "hours", seed.Hours())
+		r.logs.intake.Info("reading log history to learn templates and their rates", "hours", seed.Hours(), "scopes", len(cfg.Scopes))
+		started := time.Now()
 		if err := r.intake.Seed(ctx, now.Add(-seed), now.Add(-time.Duration(cfg.Detect.Lag))); err != nil {
 			return err
 		}
-		r.log.Info("log history read", "lines", r.intake.Lines, "templates", r.intake.Templates())
+		r.logs.intake.Info("log history read", "lines", r.intake.Lines, "templates", r.intake.Templates(), "duration", time.Since(started).Round(time.Second))
 		r.saveState(ctx)
 	}
 
@@ -271,7 +321,7 @@ func (r *Runner) setup(ctx context.Context) error {
 			}
 		}
 		if len(waiting) > 0 {
-			r.log.Info("triaging candidates an earlier run left waiting", "candidates", len(waiting))
+			r.logs.triage.Info("triaging candidates an earlier run left waiting", "candidates", len(waiting))
 		}
 	}
 	return nil
@@ -281,7 +331,9 @@ func (r *Runner) loop(ctx context.Context) error {
 	lag := time.Duration(r.cfg.Detect.Lag)
 	last := r.clk.Now().Add(-lag)
 	r.update(func(s *Status) { s.Phase = "running" })
-	r.log.Info("running", "interval", r.set.Interval, "signals", len(r.engine.Names()))
+	r.running = true
+	r.startSummary(r.clk.Now())
+	r.log.Info("running", "interval", r.set.Interval, "lag", lag, "signals", len(r.engine.Names()))
 	for {
 		due := last.Truncate(r.set.Interval).Add(r.set.Interval).Add(lag)
 		if err := r.clk.Sleep(ctx, due.Sub(r.clk.Now())); err != nil {
@@ -317,6 +369,20 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		active = append(active, r.intake.Active()...)
 	}
 	r.corr.Refresh(active)
+	if len(res.Changes) > 0 && r.logs.correlate.Enabled(ctx, slog.LevelDebug) {
+		kinds := map[string]int{}
+		for _, ch := range res.Changes {
+			kinds[ch.Kind]++
+		}
+		r.logs.correlate.Debug("changes read", "changes", len(res.Changes), "kinds", kinds)
+	}
+	for _, j := range r.corr.Joins() {
+		r.logs.correlate.Debug("signal joined candidate", "signal", j.Signal, "candidate", j.Candidate, "why", j.Why)
+	}
+	for _, a := range r.corr.Attached() {
+		r.logs.correlate.Debug("change attached", "candidate", a.Candidate, "change", a.Change.Kind, "at", a.Change.At.UTC(),
+			"entity", a.Change.Entity.String(), "detail", a.Change.Detail)
+	}
 
 	for _, m := range merged {
 		if a, ok := r.annotated[m.ID]; ok {
@@ -324,20 +390,22 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			delete(r.annotated, m.ID)
 		}
 		if err := r.st.DeleteCandidate(ctx, m.ID); err != nil {
-			r.log.Warn("store", "candidate", m.ID, "err", err)
+			r.logs.store.Warn("store", "candidate", m.ID, "err", err)
 		}
 		delete(r.pending, m.ID)
 		r.endFinding(ctx, m.ID, to, to)
 		r.m.merged.Inc()
-		r.log.Info("candidate merged", "id", m.ID, "into", m.Into)
+		r.logs.correlate.Info("candidate merged", "id", m.ID, "into", m.Into)
 	}
 	for _, c := range opened {
 		r.save(ctx, c)
 		r.annotate(ctx, c, 0)
 		r.m.candidates.Inc()
-		r.log.Info("candidate opened", "id", c.ID, "critical", c.Critical, "signals", len(c.Signals))
+		r.logs.correlate.Info("candidate opened", "id", c.ID, "title", c.Title, "critical", c.Critical, "signals", len(c.Signals),
+			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
 		if r.work != nil {
 			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to}
+			r.logs.triage.Debug("triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
 		}
 	}
 	for _, c := range r.corr.Open() {
@@ -353,7 +421,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			delete(r.annotated, c.ID)
 		}
 		r.endFinding(ctx, c.ID, c.End, to)
-		r.log.Info("candidate closed", "id", c.ID, "minutes", c.End.Sub(c.Start).Minutes())
+		r.summary.closed++
+		r.logs.correlate.Info("candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),
+			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
 	r.m.pendingTriage.Set(float64(len(r.pending)))
@@ -366,6 +436,16 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.log.Warn("evaluation", "err", err)
 		errs = append(errs, err.Error())
 	}
+	took := time.Since(started)
+	r.evaluations++
+	r.summary.slowest = max(r.summary.slowest, took)
+	nActive := len(active)
+	if r.evaluations == 1 {
+		// The first evaluation after a start reads every signal's baseline history, for minutes on a big stack.
+		r.log.Info("first evaluation done", "duration", took.Round(time.Second), "signals_active", nActive, "errors", len(errs))
+	}
+	r.log.Debug("evaluated", "from", from.UTC(), "to", to.UTC(), "duration", took, "signals_active", nActive,
+		"signals_opened", len(res.Opened), "signals_closed", len(res.Closed), "candidates_open", len(r.corr.Open()), "errors", len(errs))
 	r.m.observe(res, started, to, r.engine.Active(), r.corr.Open(), r.intake)
 	r.update(func(s *Status) {
 		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors = r.clk.Now(), to, errs
@@ -378,11 +458,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 	})
 	if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
-		r.log.Warn("store", "err", err)
+		r.logs.store.Warn("store", "err", err)
 	}
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
 		r.saveState(ctx)
 	}
+	r.maybeSummarise(r.clk.Now())
 }
 
 // endLeftOpen ends the candidates an earlier run left open, which can't be continued: their signals' state is gone.
@@ -397,6 +478,7 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	withFindings := 0
 	for _, c := range open {
 		c.End = c.LastActive
 		if c.Active() && evaluated.After(c.End) {
@@ -406,9 +488,10 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 		f, _, err := r.st.Finding(ctx, c.ID)
 		switch {
 		case err == nil:
+			withFindings++
 			f.End = c.End
 			if err := r.st.SaveFinding(ctx, f, nil, r.clk.Now()); err != nil {
-				r.log.Warn("store", "finding", f.Short(), "err", err)
+				r.logs.store.Warn("store", "finding", f.Short(), "err", err)
 			}
 			if c.AnnotationID != 0 {
 				r.annotateWith(ctx, c.Candidate, c.AnnotationID, &f)
@@ -419,8 +502,14 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 			}
 		default:
 			// Rewriting the annotation without its finding would drop the verdict; leave it open-ended instead.
-			r.log.Warn("store", "candidate", c.ID, "err", err)
+			r.logs.store.Warn("store", "candidate", c.ID, "err", err)
 		}
+		r.logs.correlate.Debug("candidate left open ended", "candidate", c.ID, "end", c.End.UTC(), "signals_active", c.Active(),
+			"finding_kept", err == nil, "annotation", c.AnnotationID)
+	}
+	if len(open) > 0 {
+		r.logs.correlate.Info("candidates left open ended", "candidates", len(open), "with_findings", withFindings,
+			"evaluated_up_to", evaluated.UTC())
 	}
 	return nil
 }
@@ -429,6 +518,7 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 func (r *Runner) unannotate(ctx context.Context, candidate string, id int64) {
 	if r.ann != nil && r.annotationOK(candidate, r.ann.Delete(ctx, id)) {
 		r.m.annotations.Inc()
+		r.logs.annotate.Debug("annotation written", "candidate", candidate, "annotation", id, "action", "deleted")
 	}
 }
 
@@ -438,13 +528,13 @@ func (r *Runner) annotationOK(candidate string, err error) bool {
 	if code := conn.StatusCode(err); code == 401 || code == 403 {
 		r.ann = nil
 		msg := "off: the Grafana credential may not write annotations; set sources.grafana.annotations_http_config to a token with the Editor role"
-		r.log.Warn("annotations turned off", "reason", msg, "err", err)
+		r.logs.annotate.Error("annotations turned off", "reason", msg, "err", err)
 		r.update(func(s *Status) { s.Annotations = msg })
 		return false
 	}
 	if err != nil {
 		r.m.annotationErrors.Inc()
-		r.log.Warn("annotation", "candidate", candidate, "err", err)
+		r.logs.annotate.Warn("annotation", "candidate", candidate, "err", err)
 		return false
 	}
 	return true
@@ -452,7 +542,7 @@ func (r *Runner) annotationOK(candidate string, err error) bool {
 
 func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
 	if err := r.st.SaveCandidate(ctx, c, r.annotated[c.ID].id, r.clk.Now()); err != nil {
-		r.log.Warn("store", "candidate", c.ID, "err", err)
+		r.logs.store.Warn("store", "candidate", c.ID, "err", err)
 	}
 }
 
@@ -467,7 +557,9 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 		return
 	}
 	var err error
+	action := "updated"
 	if id == 0 {
+		action = "created"
 		id, err = r.ann.Create(ctx, c, f)
 	} else {
 		err = r.ann.Update(ctx, id, c, f)
@@ -476,12 +568,14 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 		return
 	}
 	r.m.annotations.Inc()
+	r.logs.annotate.Debug("annotation written", "candidate", c.ID, "annotation", id, "action", action, "with_finding", f != nil,
+		"ended", !c.Open())
 	r.annIDs[c.ID] = id
 	if c.Open() {
 		r.annotated[c.ID] = annotated{id: id, signals: len(c.Signals)}
 	}
 	if err := r.st.SaveCandidate(ctx, c, id, r.clk.Now()); err != nil {
-		r.log.Warn("store", "candidate", c.ID, "err", err)
+		r.logs.store.Warn("store", "candidate", c.ID, "err", err)
 	}
 }
 
@@ -490,10 +584,13 @@ func (r *Runner) saveState(ctx context.Context) {
 	if r.intake == nil {
 		return
 	}
+	started := time.Now()
 	templates, known := r.intake.State()
 	if err := r.st.SaveTemplates(ctx, templates, known); err != nil {
-		r.log.Warn("store", "err", err)
+		r.logs.store.Warn("store", "err", err)
+		return
 	}
+	r.logs.store.Debug("state saved", "templates", len(templates), "known", len(known), "duration", time.Since(started))
 }
 
 func (r *Runner) update(fn func(*Status)) {
@@ -510,6 +607,12 @@ func (r *Runner) snapshot() any {
 
 // health fails once evaluation stalls: no evaluation for five intervals, or ten minutes, whichever is longer.
 func (r *Runner) health() error {
+	err := r.checkHealth()
+	r.logHealth(err)
+	return err
+}
+
+func (r *Runner) checkHealth() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.status.Phase != "running" || r.status.LastEvaluation.IsZero() {

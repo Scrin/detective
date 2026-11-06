@@ -3,14 +3,17 @@ package detect
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/stats"
@@ -113,6 +116,9 @@ type Intake struct {
 	// Lines and Truncated count what was read, for reports.
 	Lines     int
 	Truncated int
+	// Log, when set, gets each scope's read, new templates and keyword decisions at DEBUG, signals at INFO, and
+	// signature matches with their lines at TRACE.
+	Log *slog.Logger
 }
 
 type logSignal struct {
@@ -123,6 +129,7 @@ type logSignal struct {
 // NewIntake returns an intake for scopes. Templates count as new once the intake has seen warmUp of history.
 func NewIntake(set Settings, src LineSource, scopes []config.Scope, mapping inventory.Mapping) *Intake {
 	return &Intake{
+		Log: logging.Discard(),
 		set: set, src: src, scopes: scopes, mapping: mapping, miner: logmine.New(),
 		known: map[string]bool{}, counts: map[string]map[int64]int{}, recent: map[string][]time.Time{}, active: map[string]*logSignal{},
 		classes: map[string]string{}, pending: map[string]*Unclassified{}, events: map[EventKey]int{}, deferred: map[string]*deferredNew{},
@@ -154,11 +161,22 @@ func (in *Intake) resolve(now time.Time, res *Result) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	fellBack := 0
+	defer func() {
+		if fellBack > 0 {
+			in.Log.Info("classification fell back to keywords", "templates", fellBack, "waited", in.Wait)
+		}
+	}()
 	for _, k := range keys {
 		d := in.deferred[k]
 		class, classified := in.classes[d.template]
 		if !classified && now.Sub(d.lines[0].T) < in.Wait {
 			continue
+		}
+		if !classified {
+			fellBack++
+			in.Log.Debug("template classified", "template", trimText(d.template, 200), "entity", d.ent.String(), "by", "keyword fallback",
+				"error", d.keywords)
 		}
 		if class == ClassError || !classified && d.keywords {
 			for _, l := range d.lines {
@@ -247,6 +265,17 @@ func (in *Intake) classOf(template, level string, l query.LogLine, ent inventory
 	return "", false
 }
 
+// trimText cuts s to n bytes for the log, on a rune boundary.
+func trimText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
 func example(line string) string {
 	ex := strings.TrimSpace(line)
 	if len(ex) > maxExample {
@@ -306,6 +335,12 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	}
 	in.resolve(to, &res)
 	in.expire(to, &res)
+	for _, sig := range res.Opened {
+		in.Log.Info("signal opened", signalAttrs(sig)...)
+	}
+	for _, sig := range res.Closed {
+		in.Log.Info("signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
+	}
 	return res
 }
 
@@ -319,6 +354,7 @@ func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, sig
 		}
 		limit := max(1, int(end.Sub(start).Minutes())) * maxLinesPerMinute
 		for _, sc := range in.scopes {
+			started := time.Now()
 			lines, truncated, err := in.src.Lines(ctx, sc.Logs, start, end, limit)
 			if err != nil {
 				return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
@@ -327,6 +363,12 @@ func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, sig
 			if truncated {
 				in.Truncated++
 			}
+			phase := "live"
+			if !signal {
+				phase = "history"
+			}
+			in.Log.Debug("logs read", "scope", sc.Name, "phase", phase, "from", start.UTC(), "to", end.UTC(), "lines", len(lines),
+				"truncated", truncated, "duration", time.Since(started))
 			for _, l := range lines {
 				if signal {
 					in.expire(l.T, res)
@@ -357,6 +399,8 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 	// in plugin errors that are expected.
 	if signal && level != logmine.LevelInfo && level != logmine.LevelDebug {
 		for _, s := range logmine.MatchSignatures(l.Line) {
+			in.Log.Log(context.Background(), logging.LevelTrace, "signature matched", "signature", s.Name, "entity", ent.String(),
+				"line", trimText(l.Line, 500))
 			in.hit(res, DetectorSignature, s.Name, ent, l, logFlags{critical: s.Critical, hostWide: s.HostWide}, func(n int, example string) string {
 				return fmt.Sprintf("%s (%s): %d %s like %q", s.Description, ent, n, plural(n, "line"), example)
 			})
@@ -374,6 +418,10 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 
 	isNew := !in.known[key]
 	in.known[key] = true
+	if isNew && signal && !l.T.Before(in.warm) {
+		in.Log.Debug("new template", "template_id", c.ID, "template", trimText(template, 200), "entity", ent.String(), "level", level,
+			"class", class, "classified", classified)
+	}
 	if d := in.deferred[key]; d != nil {
 		d.n++
 		if len(d.lines) < maxExamples {

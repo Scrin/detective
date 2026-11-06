@@ -1,11 +1,13 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,14 +17,17 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	pconfig "github.com/prometheus/common/config"
+	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/store"
 )
 
@@ -78,7 +83,7 @@ func TestEndLeftOpen(t *testing.T) {
 	}
 
 	r := &Runner{
-		log: slog.New(slog.DiscardHandler), clk: clock.NewManual(evaluated.Add(30 * time.Minute)), st: st,
+		log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(evaluated.Add(30 * time.Minute)), st: st,
 		m: newMetrics(prometheus.NewRegistry()), ann: finding.NewAnnotator(ep, []string{"detective"}, time.UTC),
 		annotated: map[string]annotated{}, annIDs: map[string]int64{},
 	}
@@ -117,5 +122,77 @@ func TestEndLeftOpen(t *testing.T) {
 	}
 	if kept.Verdict == nil {
 		t.Error("ending the finding dropped its case")
+	}
+}
+
+// TestSummary counts a period's work from Detective's own metrics, so the summary agrees with /metrics.
+func TestSummary(t *testing.T) {
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := prometheus.NewRegistry()
+	t0 := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	r := &Runner{
+		cfg: &config.Config{Log: config.Log{SummaryEvery: model.Duration(time.Hour)}}, logs: newLoggers(log), reg: reg, m: newMetrics(reg),
+		corr: correlate.New(time.UTC), pending: map[string]*pendingTriage{},
+	}
+	r.log = r.logs.runner
+	r.m.evaluations.WithLabelValues("ok").Add(3) // before the period: not counted
+	r.startSummary(t0)
+	r.m.evaluations.WithLabelValues("ok").Add(60)
+	r.m.evaluations.WithLabelValues("error").Inc()
+	r.m.findings.WithLabelValues("expected", "info").Add(2)
+	r.m.findings.WithLabelValues("anomaly", "warning").Inc()
+	r.m.feedback.WithLabelValues("useful").Inc()
+	r.summary.wouldNotify = 1
+	r.maybeSummarise(t0.Add(59 * time.Minute))
+	if buf.Len() != 0 {
+		t.Fatalf("a summary before its period was up: %s", buf.String())
+	}
+	r.maybeSummarise(t0.Add(time.Hour))
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("%s: %v", buf.String(), err)
+	}
+	findings, _ := line["findings"].(map[string]any)
+	if line["msg"] != "summary" || line["level"] != "INFO" || line["period"] != "1h0m0s" || line["evaluations"] != float64(60) ||
+		line["evaluations_failed"] != float64(1) || findings["expected"] != float64(2) || findings["anomaly"] != float64(1) ||
+		line["would_notify"] != float64(1) || line["feedback"] != float64(1) {
+		t.Errorf("summary = %v", line)
+	}
+	if r.summary.wouldNotify != 0 || !r.summary.at.Equal(t0.Add(time.Hour)) {
+		t.Errorf("the next period didn't start: %+v", r.summary)
+	}
+}
+
+// TestCantStart checks that a start that fails is logged at CRITICAL, as JSON a log collector reads, with why.
+func TestCantStart(t *testing.T) {
+	var buf bytes.Buffer
+	log, levels, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Location, cfg.DataDir = time.UTC, filepath.Join(file, "data") // a directory under a file can't be made
+	if err := Run(t.Context(), &cfg, log, levels); err == nil {
+		t.Fatal("Run started without a data directory")
+	}
+	var last map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if err := json.Unmarshal([]byte(l), &last); err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+	}
+	if last["level"] != "CRITICAL" || last["msg"] != "can't start" || !strings.Contains(last["err"].(string), "data_dir") {
+		t.Errorf("last line = %v, want CRITICAL can't start, with the data_dir error", last)
+	}
+	if !strings.Contains(buf.String(), `"msg":"starting"`) || !strings.Contains(buf.String(), `"msg":"configuration"`) {
+		t.Errorf("no starting and configuration lines before it: %s", buf.String())
 	}
 }

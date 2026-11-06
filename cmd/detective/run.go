@@ -11,27 +11,34 @@ import (
 	"os"
 	"time"
 
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/runner"
 )
 
+// runRun runs Detective. It logs JSON to stdout, including why it couldn't start, so log collectors get a level
+// and an error rather than a bare line on stderr.
 func runRun(ctx context.Context, args []string, _ io.Writer) error {
 	fs := newFlagSet("run")
 	configPath := configFlag(fs)
-	level := fs.String("log-level", "info", "debug, info, warn or error")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	var lv slog.Level
-	if err := lv.UnmarshalText([]byte(*level)); err != nil {
-		return fmt.Errorf("-log-level: %w", err)
-	}
 	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		// Without a config there's no log format to follow: JSON, as run writes by default.
+		log, _, _ := logging.New(logging.Options{Writer: os.Stdout, Levels: logging.Levels{Level: logging.LevelInfo}})
+		log.With("component", logging.Runner).Log(ctx, logging.LevelCritical, "can't start", "err", err)
+		return errFailed
+	}
+	log, levels, err := serviceLog(cfg, os.Stdout)
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lv}))
 	slog.SetDefault(log)
-	return runner.Run(ctx, cfg, log)
+	if err := runner.Run(ctx, cfg, log, levels); err != nil {
+		return errFailed // the runner logged it, at CRITICAL
+	}
+	return nil
 }
 
 // runHealthcheck asks a running Detective whether it's healthy, for container health checks: the image has no curl.

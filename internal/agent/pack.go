@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/stats"
@@ -78,6 +80,8 @@ type Builder struct {
 	Past          PastFindings
 	Redact        *redact.Redactor
 	Location      *time.Location
+	// Log, when set, gets evidence that couldn't be gathered at DEBUG.
+	Log *slog.Logger
 }
 
 const (
@@ -164,6 +168,7 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	step := max(time.Minute, (to.Sub(from) / seriesRows).Truncate(time.Minute))
 	ss, err := src.Range(ctx, s.Query, from, to, step)
 	if err != nil {
+		logging.Or(b.Log).Debug("evidence missing", "signal", s.ID, "item", "series", "err", err)
 		return "couldn't read the series: " + err.Error()
 	}
 	// The series are the signal's when they carry all its labels. Log series split by a volatile label are added.
@@ -234,12 +239,14 @@ func (b *Builder) addChanges(p *Pack, c correlate.Candidate) {
 // answers.
 func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate) {
 	values := entityValues(c)
+	log := logging.Or(b.Log)
 	for _, am := range b.Alertmanagers {
 		alerts, err := am.Alerts(ctx)
 		if err != nil {
+			log.Debug("evidence missing", "candidate", c.ID, "item", "alerts", "alertmanager", am.Name(), "err", err)
 			continue
 		}
-		silences, _ := am.Silences(ctx)
+		silences, serr := am.Silences(ctx)
 		var lines []string
 		for _, a := range alerts {
 			if mentions(a.Labels, values) {
@@ -265,6 +272,14 @@ func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate)
 		text := "none"
 		if len(lines) > 0 {
 			text = strings.Join(lines[:min(len(lines), 20)], "\n")
+		}
+		// Unread silences aren't "none": say so, or the model takes a silenced problem for an unwatched one.
+		if serr != nil {
+			log.Debug("evidence missing", "candidate", c.ID, "item", "silences", "alertmanager", am.Name(), "err", serr)
+			if len(lines) == 0 {
+				text = "no alerts"
+			}
+			text += "\nsilences couldn't be read: " + serr.Error()
 		}
 		p.Add(b.Redact, "alerts", "alerts and silences on these entities now", text, false)
 		return
@@ -332,6 +347,9 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 		return
 	}
 	past, err := b.Past(ctx, c.Fingerprint, 5)
+	if err != nil {
+		logging.Or(b.Log).Debug("evidence missing", "candidate", c.ID, "item", "past findings", "err", err)
+	}
 	if err != nil || len(past) == 0 {
 		return
 	}

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { useStatus } from '../api/queries'
+import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatAgo, formatCount, formatFull } from '../lib/format'
 import { useNow, useTimezone } from '../lib/hooks'
@@ -69,6 +70,8 @@ export default function StatusPage() {
           </ul>
         </section>
       )}
+
+      <LoggingPanel />
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Panel title="Skipped signals">

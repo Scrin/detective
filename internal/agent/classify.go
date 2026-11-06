@@ -5,12 +5,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 )
 
@@ -51,6 +53,8 @@ type Classifier struct {
 	features config.LLMFeatures
 	extra    map[string]any
 	redact   *redact.Redactor
+	// Log, when set, gets each batch and each class it returns at DEBUG.
+	Log *slog.Logger
 }
 
 // NewClassifier returns a classifier using cfg's classification model, or its main model when there's none.
@@ -95,7 +99,7 @@ func (c *Classifier) Classify(ctx context.Context, ts []detect.Unclassified) (ma
 			{Role: "system", Content: classifyPrompt},
 			{Role: "user", Content: "Classify these templates:\n" + string(body)},
 		},
-		Extra: c.extra,
+		Extra: c.extra, Purpose: "classify",
 	}
 	var out struct {
 		Templates []struct {
@@ -108,10 +112,15 @@ func (c *Classifier) Classify(ctx context.Context, ts []detect.Unclassified) (ma
 		return nil, u, err
 	}
 	classes := map[string]string{}
+	counts := map[string]int{}
+	log := logging.Or(c.Log)
 	for _, a := range out.Templates {
 		if t, ok := ids[a.ID]; ok && slices.Contains(detect.Classes, a.Class) {
 			classes[t] = a.Class
+			counts[a.Class]++
+			log.Debug("template classified", "template", trim(t, 200), "class", a.Class, "by", c.model)
 		}
 	}
+	log.Debug("classification batch", "templates", len(ts), "classified", len(classes), "classes", counts, "model", c.model)
 	return classes, u, nil
 }

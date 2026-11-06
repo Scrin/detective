@@ -17,6 +17,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
@@ -85,10 +86,13 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-	sources := detect.Sources{Metrics: query.NewMetrics(pc, 4)}
+	metrics := query.NewMetrics(pc, 4)
+	metrics.Log = component(logging.Query)
+	sources := detect.Sources{Metrics: metrics}
 	tools := &agent.Tools{Sources: sources, Scopes: cfg.Scopes, Now: func() time.Time { return to }, Location: cfg.Location}
 	if eps.Loki != nil {
 		logs := query.NewLogs(loki.New(eps.Loki))
+		logs.Log = component(logging.Query)
 		sources.Logs, tools.Lines = logs, logs
 		tools.Sources = sources
 	}
@@ -116,6 +120,7 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
+	client.Log = component(logging.LLM)
 
 	pack := &agent.Pack{}
 	desc := "everything"
@@ -128,7 +133,9 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) error 
 		fmt.Fprintf(os.Stderr, "not using what Detective stored: %v\n", err)
 	}
 	fmt.Fprintf(os.Stderr, "investigating with %s, up to %d rounds of tools\n", cfg.LLM.Model, *rounds)
-	cs, err := agent.NewTriager(client, cfg.LLM, tools, red, card).Investigate(ctx, question, pack, *rounds)
+	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
+	triager.Log = component(logging.Triage)
+	cs, err := triager.Investigate(ctx, question, pack, *rounds)
 	if err != nil {
 		return err
 	}

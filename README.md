@@ -23,7 +23,7 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 | `detective inject` | Pushes a synthetic shop's logs, metrics and traces, with faults, to an OTLP endpoint: for demos and integration tests. |
 | `detective version` | Prints the version. |
 
-Every command takes `-config` (default `detective.yaml`); `-h` lists the rest.
+Every command takes `-config` (default `detective.yaml`) and `-log-level`; `-h` lists the rest.
 
 ## Configuration
 
@@ -55,6 +55,45 @@ The image runs `detective run` by default. Run `detective check` first to see th
 Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/prometheus/detective-rules.yaml): it alerts when Detective stops evaluating, its LLM requests all fail, triage falls behind or its queries fail. [`deploy/grafana/detective.json`](deploy/grafana/detective.json) is a dashboard of the same metrics: what's detected and triaged, LLM use and cost, the logs read and Detective's own health. It needs only the metrics store.
 
 The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
+
+## Logging
+
+`run` and `serve` log JSON lines to stdout (or text, with `log.format: text`); the other commands log text to stderr, at WARN unless `-log-level` says otherwise. Each line has a `level`, a short, stable `msg` naming the event, and the `component` that logged it, with the details in attributes.
+
+| Level | What gets logged | Lines on a small stack¹ |
+|---|---|---|
+| TRACE | Every step: each query, each series' evaluation, the LLM's requests and answers (redacted, as sent), the raw lines behind signature matches | about 140,000 an hour from detection alone |
+| DEBUG | Each unit of work: every evaluation, each scope's log read, near misses a detector held back, LLM requests and tool calls, annotation writes, API requests | about 350 an hour, plus one per API request while the web UI is open |
+| INFO | What a person wants to know: signals and candidates opening and closing, findings, the configuration at start, an hourly summary | 150–250 a day, NOTICE included |
+| NOTICE | The significant normal events: starts and stops, findings that notify or would, notifications sent or held back, feedback and log level changes (with `via`: the web UI or the API) | a few a day |
+| WARN | A failure Detective carries on from or retries: a query, one signal's evaluation, a triage attempt, a notification | |
+| ERROR | A function stopped working: triage given up for a candidate, annotations turned off by a refused credential | |
+| CRITICAL | Detective can't start, or stops because of a failure | |
+
+¹ 31 signals, four log scopes and about 600,000 log lines an hour, measured with `backtest` and `run`.
+
+```yaml
+log:
+  level: info              # trace, debug, info, notice, warn, error or critical
+  components: { llm: debug } # a level for single components
+  summary_every: 1h        # 0 turns the summary off
+```
+
+The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`, `annotate`, `server` and `store`. `-log-level` overrides `log.level`.
+
+Levels can change while Detective runs, without a restart: on the web UI's Status page, or with `PUT /api/log`, which needs the same auth as the rest of `/api`. A change reverts to the configured levels by itself, after an hour unless the request says otherwise and after a day at most, so a forgotten TRACE can't fill the disk:
+
+```sh
+curl -X PUT -H 'Content-Type: application/json' -d '{"level": "info", "components": {"llm": "debug"}, "for": "30m"}' http://localhost:8080/api/log
+curl -X DELETE http://localhost:8080/api/log    # back to the configured levels now
+```
+
+Secrets are never logged. Neither are feedback notes, which can name people: a feedback line says whether there was one. Raw log lines and the LLM's text appear only at TRACE. Durations are Go duration strings (`"1.5s"`), which LogQL's `unwrap duration(…)` reads. Grafana colours NOTICE like INFO.
+
+```logql
+{container="detective"} | json | level=~"NOTICE|WARN|ERROR|CRITICAL"   # what needs a look
+{container="detective"} | json | msg="summary"                         # the hourly summaries
+```
 
 ## Web UI
 

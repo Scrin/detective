@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ type Logs struct {
 	PageBytes int
 	// Observe, when set, is told about each request.
 	Observe Observer
+	// Log, when set, gets each request at TRACE, slow or failed ones and halved chunks and pages at DEBUG.
+	Log *slog.Logger
 }
 
 const (
@@ -111,10 +114,17 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 	res, err := l.api.MetricRange(ctx, q, start, end, step)
 	l.Observe.observe(BackendLoki, started, err)
 	l.release()
+	logRequest(ctx, l.Log, request{
+		backend: BackendLoki, kind: "range", query: q, start: start, end: end, step: step,
+		took: time.Since(started), results: len(res), err: err,
+	})
 	if err != nil {
 		half := end.Sub(start) / 2 / step * step
 		if !tooBig(ctx, err) || half < minRangeChunk {
 			return err
+		}
+		if l.Log != nil {
+			l.Log.Debug("query chunk halved", "backend", BackendLoki, "query", q, "from", start.UTC(), "to", end.UTC(), "span", half, "err", err)
 		}
 		mid := start.Add(half)
 		if err := l.rangeChunk(ctx, q, start, mid, step, merged); err != nil {
@@ -162,12 +172,20 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 		streams, err := l.api.Logs(ctx, selector, cur, end, page)
 		l.Observe.observe(BackendLoki, started, err)
 		l.release()
+		n := 0
+		for _, st := range streams {
+			n += len(st.Values)
+		}
+		logRequest(ctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: cur, end: end, took: time.Since(started), results: n, err: err})
 		if err != nil {
 			if !tooBig(ctx, err) || page <= minPage {
 				return nil, false, err
 			}
 			ceiling = max(minPage, page/2)
 			size = ceiling
+			if l.Log != nil {
+				l.Log.Debug("log page halved", "query", selector, "lines_per_page", size, "err", err)
+			}
 			continue
 		}
 		var got []LogLine

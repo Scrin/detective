@@ -5,11 +5,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 )
 
@@ -107,6 +110,8 @@ type Triager struct {
 	card     string
 	tools    *Tools
 	redact   *redact.Redactor
+	// Log, when set, gets each triage's start, tool calls and verifier problems at DEBUG.
+	Log *slog.Logger
 }
 
 // NewTriager returns a triager with cfg's main model. card is the system card, if there is one.
@@ -133,6 +138,14 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		{Role: "system", Content: system},
 		{Role: "user", Content: "The candidate: " + t.redact.String(c.Title) + "\n\nThe evidence:\n\n" + p.String()},
 	}
+	if log := t.log(); log.Enabled(ctx, slog.LevelDebug) {
+		kinds := map[string]int{}
+		for _, it := range p.Items {
+			kinds[it.Kind]++
+		}
+		log.Debug("triage started", "candidate", c.ID, "evidence", len(p.Items), "evidence_kinds", kinds,
+			"evidence_bytes", len(p.String()), "native_tools", native)
+	}
 	v, err := t.converse(ctx, cs, native)
 	if err != nil {
 		cs.Error = err.Error()
@@ -149,7 +162,20 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 	cs.Answer = v
 	kept, notes := Verify(*v, p, c, maxLLM)
 	cs.Verdict, cs.Problems = &kept, append(cs.Problems, notes...)
+	for _, problem := range cs.Problems {
+		t.log().Debug("verifier", "candidate", c.ID, "problem", problem)
+	}
 	return cs, nil
+}
+
+func (t *Triager) log() *slog.Logger { return logging.Or(t.Log) }
+
+// purpose says what a case's requests are for, for the LLM client's log.
+func purpose(cs *Case) string {
+	if cs.Candidate == "" {
+		return "investigate"
+	}
+	return "triage"
 }
 
 // Investigate answers a person's question about part of the infrastructure, starting from what's in p and using
@@ -197,7 +223,7 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 // converse runs the tool rounds and returns the model's verdict.
 func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict, error) {
 	for round := 0; round < t.rounds && t.tools != nil; round++ {
-		req := llm.Request{Model: t.model, Messages: cs.Transcript, Extra: t.extra}
+		req := llm.Request{Model: t.model, Messages: cs.Transcript, Extra: t.extra, Purpose: purpose(cs)}
 		if native {
 			req.Tools = t.tools.Definitions()
 			req.ToolChoice = "auto"
@@ -238,7 +264,7 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 	}
 	// The last word, in the verdict's schema and without tools.
 	req := llm.Request{
-		Model: t.model, Extra: t.extra,
+		Model: t.model, Extra: t.extra, Purpose: purpose(cs),
 		Messages: append(cs.Transcript, llm.Message{Role: "user", Content: "Give your judgement now."}),
 	}
 	var v Verdict
@@ -254,7 +280,10 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 // run calls one tool and records its answer as evidence.
 func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) string {
 	cs.ToolCalls++
+	started := time.Now()
 	out, err := t.tools.Call(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
+	t.log().Debug("tool call", "candidate", cs.Candidate, "tool", call.Function.Name, "arguments", trim(call.Function.Arguments, 300),
+		"result_bytes", len(out), "duration", time.Since(started), "err", err)
 	if err != nil {
 		out = "error: " + err.Error()
 	}
@@ -271,7 +300,7 @@ func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) string {
 func (t *Triager) repair(ctx context.Context, cs *Case, problems []string) (*Verdict, error) {
 	// The transcript ends with the answer being repaired.
 	req := llm.Request{
-		Model: t.model, Extra: t.extra,
+		Model: t.model, Extra: t.extra, Purpose: purpose(cs),
 		Messages: append(cs.Transcript,
 			llm.Message{Role: "user", Content: "Your answer has problems:\n- " + strings.Join(problems, "\n- ") + "\nGive the corrected answer."}),
 	}

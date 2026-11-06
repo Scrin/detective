@@ -17,6 +17,9 @@ type Client struct {
 // New returns a client for the Alertmanager at ep.
 func New(ep *conn.Endpoint) *Client { return &Client{ep: ep} }
 
+// Name names the Alertmanager as the config does, such as alertmanager[1], for logs.
+func (c *Client) Name() string { return c.ep.Name }
+
 // Status is Alertmanager's status: version, cluster state and the loaded configuration.
 type Status struct {
 	Cluster struct {

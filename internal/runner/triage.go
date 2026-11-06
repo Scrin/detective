@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"slices"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
@@ -29,6 +31,8 @@ const (
 type pendingTriage struct {
 	due, first time.Time
 	inflight   bool
+	// attempts counts triages started, for the log.
+	attempts int
 }
 
 // startWorker sets up the LLM's work: template classification when there are log scopes, and triage.
@@ -38,6 +42,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	if err != nil {
 		return err
 	}
+	client.Log = r.logs.llm
 	red, err := redact.ForScopes(cfg.Scopes)
 	if err != nil {
 		return err
@@ -57,6 +62,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w := newWorker()
 	if r.intake != nil {
 		w.classifier = agent.NewClassifier(client, cfg.LLM, red)
+		w.classifier.Log = r.logs.classify
 	}
 	tools := &agent.Tools{Sources: r.sources, Scopes: cfg.Scopes, Alertmanagers: ams, Now: r.clk.Now, Location: cfg.Location}
 	if r.logsQ != nil {
@@ -66,12 +72,13 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 		tools.Tempo = tempo.New(eps.Tempo)
 	}
 	w.triager = agent.NewTriager(client, cfg.LLM, tools, red, card)
-	w.builder = &agent.Builder{Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past}
+	w.triager.Log = r.logs.triage
+	w.builder = &agent.Builder{Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage}
 	w.maxLLM = cfg.Notify.Alertmanager.LLMMaxSeverity
 	r.work = w
 	r.notifier = finding.NewNotifier(ams, cfg.Notify.Alertmanager)
 	go w.run(ctx)
-	r.log.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
+	r.logs.triage.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
 	return nil
 }
 
@@ -114,6 +121,8 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 			continue
 		}
 		p.inflight = true
+		p.attempts++
+		r.logs.triage.Debug("triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals))
 		r.work.triage <- triageJob{candidate: c, others: open, at: now}
 	}
 	for _, c := range append(slices.Clone(open), closed...) {
@@ -148,9 +157,11 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if t.err != nil {
 		if now.Sub(p.first) < untriagedAfter {
 			p.due = now.Add(retryTriage)
-			r.log.Warn("triage", "candidate", id, "err", t.err, "retry", p.due)
+			r.logs.triage.Warn("triage", "candidate", id, "attempt", p.attempts, "err", t.err, "retry", p.due.UTC())
 			return
 		}
+		r.logs.triage.Error("triage given up", "candidate", id, "attempts", p.attempts, "waited", now.Sub(p.first).Round(time.Minute),
+			"err", t.err)
 		t.cs = &agent.Case{Candidate: id, Verdict: &agent.Verdict{
 			Verdict: "untriaged", Severity: "info", Confidence: "low", Title: t.candidate.Title, Summary: "The LLM couldn't be reached: " + t.err.Error(),
 		}}
@@ -163,22 +174,39 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		c = last
 	}
 	f := finding.New(c, t.cs)
-	if f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity) && !r.cfg.Notify.Shadow && r.withinDailyLimit(now) {
+	notifiable := f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)
+	if notifiable {
+		r.summary.wouldNotify++
+	}
+	switch {
+	case !notifiable || r.cfg.Notify.Shadow:
+	case !r.withinDailyLimit(now):
+		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
+			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
+	default:
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(f, now)}); err != nil {
 			r.m.notifications.WithLabelValues("error").Inc()
-			r.log.Warn("alertmanager", "finding", f.Short(), "err", err)
+			r.logs.notify.Warn("alertmanager", "finding", f.Short(), "err", err)
 		} else {
 			f.Notified = true
 			r.notifiedOn = append(r.notifiedOn, now)
 			r.m.notifications.WithLabelValues("ok").Inc()
+			r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title)
 		}
 	}
 	if err := r.st.SaveFinding(ctx, f, t.cs, now); err != nil {
-		r.log.Warn("store", "finding", f.Short(), "err", err)
+		r.logs.store.Warn("store", "finding", f.Short(), "err", err)
 	}
 	r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
-	r.log.Info("finding", "id", f.Short(), "candidate", id, "verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity,
-		"confidence", f.Verdict.Confidence, "notified", f.Notified, "title", f.Verdict.Title, "tool_calls", t.cs.ToolCalls)
+	// A finding that notifies, or would outside shadow mode, is the significant kind.
+	level := slog.LevelInfo
+	if notifiable {
+		level = logging.LevelNotice
+	}
+	r.logs.triage.Log(ctx, level, "finding", "id", f.Short(), "candidate", id, "verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity,
+		"confidence", f.Verdict.Confidence, "notified", f.Notified, "would_notify", notifiable, "title", f.Verdict.Title,
+		"tool_calls", t.cs.ToolCalls, "problems", len(f.Problems), "llm_requests", t.cs.Usage.Requests,
+		"tokens", t.cs.Usage.PromptTokens+t.cs.Usage.CompletionTokens, "triage_duration", t.took.Round(time.Second), "attempts", p.attempts)
 	if c.Open() {
 		r.findings[id] = &f
 	}
@@ -203,7 +231,11 @@ func (r *Runner) resend(ctx context.Context, now time.Time) {
 		}
 	}
 	if err := r.notifier.Send(ctx, alerts); err != nil {
-		r.log.Warn("alertmanager", "err", err)
+		r.logs.notify.Warn("alertmanager", "err", err)
+		return
+	}
+	if len(alerts) > 0 {
+		r.logs.notify.Debug("notifications resent", "findings", len(alerts))
 	}
 }
 
@@ -217,10 +249,12 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 	f.End = end
 	if f.Notified {
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(*f, now)}); err != nil {
-			r.log.Warn("alertmanager", "finding", f.Short(), "err", err)
+			r.logs.notify.Warn("alertmanager", "finding", f.Short(), "err", err)
+		} else {
+			r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "end", end.UTC())
 		}
 	}
 	if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
-		r.log.Warn("store", "finding", f.Short(), "err", err)
+		r.logs.store.Warn("store", "finding", f.Short(), "err", err)
 	}
 }

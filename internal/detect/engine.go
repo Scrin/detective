@@ -13,6 +13,7 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -114,6 +115,7 @@ func New(set Settings, src Sources, mapping inventory.Mapping, signals []config.
 	e := &Engine{set: set, src: src, log: log}
 	for _, sig := range signals {
 		w := newWatch(sig, mapping, set)
+		w.log = log.With("name", sig.Name)
 		w.src = src.Metrics
 		if sig.LogQL != "" {
 			w.src = src.Logs
@@ -222,7 +224,22 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 	sort.SliceStable(res.Opened, func(i, j int) bool { return res.Opened[i].Start.Before(res.Opened[j].Start) })
 	sort.SliceStable(res.Closed, func(i, j int) bool { return res.Closed[i].End.Before(res.Closed[j].End) })
 	sort.SliceStable(res.Changes, func(i, j int) bool { return res.Changes[i].At.Before(res.Changes[j].At) })
+	for _, sig := range res.Opened {
+		e.log.Info("signal opened", signalAttrs(sig)...)
+	}
+	for _, sig := range res.Closed {
+		e.log.Info("signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
+	}
 	return res
+}
+
+// signalAttrs are what the log says about a signal.
+func signalAttrs(sig Signal) []any {
+	return []any{
+		"signal", sig.ID, "detector", sig.Detector, "name", sig.Name, "entity", sig.Entity.String(), "labels", sig.Labels,
+		"start", sig.Start.UTC(), "value", finite(sig.Value), "baseline", finite(sig.Baseline), "score", finite(sig.Score), "critical", sig.Critical,
+		"summary", sig.Summary,
+	}
 }
 
 // Active returns snapshots of the signals that haven't ended.
@@ -253,6 +270,7 @@ type watch struct {
 	mapping inventory.Mapping
 	series  map[string]*series
 	histEnd time.Time
+	log     *slog.Logger
 	// versions holds the current value of the version label per series, keyed without that label.
 	versions map[string]versionState
 }
@@ -283,6 +301,7 @@ func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch
 		persist += max(0, int((set.LogWindow-set.Window)/set.Interval))
 	}
 	return &watch{
+		log:      logging.Discard(),
 		sig:      sig,
 		set:      set,
 		source:   source,
@@ -396,12 +415,16 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	}
 	histTo := last.Truncate(set.HistoryStep)
 	if !histFrom.After(histTo) {
+		started := time.Now()
 		ss, err := src.Range(ctx, w.query, histFrom, histTo, set.HistoryStep)
 		if err != nil {
 			return fmt.Errorf("history: %w", err)
 		}
 		ss = w.perEntity(ss)
 		initial := w.histEnd.IsZero()
+		if initial {
+			w.log.Debug("baselines read", "series", len(ss), "from", histFrom.UTC(), "to", histTo.UTC(), "duration", time.Since(started))
+		}
 		for _, q := range ss {
 			s := w.get(q.Labels)
 			if s == nil {
@@ -433,9 +456,13 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	steps := int(last.Sub(first)/set.Interval) + 1
 	values := map[*series][]float64{}
 	for _, q := range ss {
+		_, known := w.series[seriesKey(q.Labels)]
 		s := w.get(q.Labels)
 		if s == nil {
 			continue
+		}
+		if !known {
+			w.log.Debug("series appeared", "series", s.key, "entity", s.entity.String())
 		}
 		v := make([]float64, steps)
 		for i := range v {
@@ -472,6 +499,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	for key, s := range w.series {
 		s.hist.trim(last.Add(-retain))
 		if s.hist.empty() && last.Sub(s.lastSeen) > retain && !s.active() {
+			w.log.Debug("series gone", "series", s.key, "entity", s.entity.String(), "last_seen", s.lastSeen.UTC())
 			delete(w.series, key)
 		}
 	}

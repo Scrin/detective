@@ -9,16 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/logging"
 )
 
 // Message is one chat message. Reasoning and ReasoningContent are only read from responses: servers put a
@@ -82,6 +85,8 @@ type Request struct {
 	Temperature    *float64        `json:"temperature,omitempty"`
 	// Extra is merged into the body over the endpoint's extra_body, for per-request provider options.
 	Extra map[string]any `json:"-"`
+	// Purpose says what the request is for, such as triage or classify, for the log. It isn't sent.
+	Purpose string `json:"-"`
 }
 
 // Response is a chat completion response.
@@ -130,7 +135,12 @@ type Client struct {
 	maxRetries int
 	clock      clock.Clock
 	pacer      *pacer
+	// Log, when set, gets each request at DEBUG, retries at INFO or WARN, and the exchanges themselves at TRACE.
+	Log *slog.Logger
 }
+
+// exchangeBytes caps each message in a TRACE exchange, so one request can't flood the log.
+const exchangeBytes = 8 << 10
 
 // New returns a client for the endpoint in cfg.
 func New(cfg *config.LLM, clk clock.Clock) (*Client, error) {
@@ -161,14 +171,19 @@ func (c *Client) ChatOnce(ctx context.Context, req Request) (*Response, error) {
 }
 
 func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries int) (*Response, error) {
+	log := logging.Or(c.Log)
 	body, err := c.body(req)
 	if err != nil {
 		return nil, err
 	}
 	for attempt := 1; ; attempt++ {
 		if pace {
-			if err := c.pacer.wait(ctx); err != nil {
+			waited, err := c.pacer.wait(ctx)
+			if err != nil {
 				return nil, err
+			}
+			if waited > time.Second {
+				log.Debug("llm paced", "purpose", req.Purpose, "wait", waited)
 			}
 		}
 		start := c.clock.Now()
@@ -176,9 +191,11 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 		if err == nil {
 			resp.Latency = c.clock.Now().Sub(start)
 			resp.Attempts = attempt
+			c.logResponse(ctx, log, req, resp)
 			return resp, nil
 		}
 		if !retryable(err) || attempt > maxRetries {
+			log.Debug("llm request failed", "purpose", req.Purpose, "model", req.Model, "attempts", attempt, "err", err)
 			return nil, err
 		}
 		delay := backoff(attempt)
@@ -186,10 +203,56 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 			delay = retryAfter
 			c.pacer.holdUntil(c.clock.Now().Add(retryAfter))
 		}
+		// A rate limit is expected on a small quota; anything else is the endpoint failing.
+		level := logging.LevelWarn
+		if conn.StatusCode(err) == http.StatusTooManyRequests {
+			level = logging.LevelInfo
+		}
+		log.Log(ctx, level, "llm retry", "purpose", req.Purpose, "model", req.Model, "attempt", attempt, "status", conn.StatusCode(err),
+			"backoff", delay, "err", err)
 		if err := c.clock.Sleep(ctx, delay); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// logResponse logs a successful request at DEBUG, and the exchange itself at TRACE.
+func (c *Client) logResponse(ctx context.Context, log *slog.Logger, req Request, resp *Response) {
+	if !log.Enabled(ctx, logging.LevelDebug) {
+		return
+	}
+	finish := ""
+	if len(resp.Choices) > 0 {
+		finish = resp.Choices[0].FinishReason
+	}
+	log.Debug("llm request", "purpose", req.Purpose, "model", req.Model, "duration", resp.Latency, "attempts", resp.Attempts,
+		"prompt_tokens", resp.Usage.PromptTokens, "completion_tokens", resp.Usage.CompletionTokens, "finish_reason", finish,
+		"tools", len(req.Tools), "tool_calls", len(resp.Message().ToolCalls), "json_schema", req.ResponseFormat != nil)
+	if !log.Enabled(ctx, logging.LevelTrace) {
+		return
+	}
+	messages := make([]map[string]string, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		messages = append(messages, map[string]string{"role": m.Role, "content": truncate(m.Content, exchangeBytes)})
+	}
+	answer := resp.Message()
+	calls := make([]string, 0, len(answer.ToolCalls))
+	for _, t := range answer.ToolCalls {
+		calls = append(calls, t.Function.Name+" "+truncate(t.Function.Arguments, exchangeBytes))
+	}
+	log.Log(ctx, logging.LevelTrace, "llm exchange", "purpose", req.Purpose, "messages", messages,
+		"answer", truncate(answer.Content, exchangeBytes), "answer_tool_calls", calls)
+}
+
+// truncate cuts s to at most n bytes, on a rune boundary, marking the cut.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // body encodes req and merges the endpoint's extra_body and the request's Extra into it.
@@ -310,8 +373,8 @@ func newPacer(clk clock.Clock, perMinute float64) *pacer {
 	return p
 }
 
-// wait blocks until the next request may start, and reserves that slot.
-func (p *pacer) wait(ctx context.Context) error {
+// wait blocks until the next request may start, reserves that slot, and returns how long it waited.
+func (p *pacer) wait(ctx context.Context) (time.Duration, error) {
 	p.mu.Lock()
 	now := p.clock.Now()
 	start := now
@@ -320,7 +383,7 @@ func (p *pacer) wait(ctx context.Context) error {
 	}
 	p.next = start.Add(p.interval)
 	p.mu.Unlock()
-	return p.clock.Sleep(ctx, start.Sub(now))
+	return start.Sub(now), p.clock.Sleep(ctx, start.Sub(now))
 }
 
 // holdUntil delays every later request until t, after the provider asked us to back off.

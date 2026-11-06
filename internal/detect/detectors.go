@@ -1,7 +1,9 @@
 package detect
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"sort"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/stats"
 )
 
@@ -35,6 +38,9 @@ type series struct {
 	episode, lastDeviant time.Time
 	settled              bool
 	normal               int
+
+	// held is the detectors whose threshold the series crossed without holding, so a near miss is logged once.
+	held map[string]bool
 
 	// Computed once per history step, because they only change when history does.
 	slot     time.Time
@@ -150,6 +156,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 					s.normal = 0
 				} else if s.normal++; time.Duration(s.normal)*set.Interval >= rearmAfter {
 					s.settled = false
+					w.log.Debug("deviation re-armed", "series", s.key, "entity", s.entity.String(), "at", t.UTC())
 				}
 			}
 			if c.active != nil {
@@ -157,6 +164,9 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 					s.episode = c.active.Start
 				}
 				s.lastDeviant = t
+				if t.Sub(s.episode) >= lastingDeviation && !s.settled {
+					w.log.Debug("deviation settled", "series", s.key, "entity", s.entity.String(), "since", s.episode.UTC(), "at", t.UTC())
+				}
 				if t.Sub(s.episode) >= lastingDeviation {
 					s.settled, s.normal = true, 0
 				}
@@ -183,6 +193,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 			holds, stays, update = w.restart(s, t, x, present, res)
 			start = func(time.Time) time.Time { return s.restarts[max(0, len(s.restarts)-crashLoopRestarts)] }
 		}
+		w.logStep(s, det, t, x, holds, c.active != nil, stays)
 		opened, closed := c.step(t, w.persist, holds, stays, func(since time.Time) *Signal {
 			return &Signal{
 				ID:       det + "/" + w.sig.Name + "/" + s.key,
@@ -204,6 +215,82 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 			res.Closed = append(res.Closed, *closed)
 		}
 	}
+}
+
+// logStep logs a series' evaluation at TRACE, and at DEBUG a near miss: a threshold crossed without the condition
+// holding, once until the series falls back below the threshold.
+func (w *watch) logStep(s *series, det string, t time.Time, x float64, holds, active, stays bool) {
+	ctx := context.Background()
+	if !w.log.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	if w.log.Enabled(ctx, logging.LevelTrace) {
+		w.log.Log(ctx, logging.LevelTrace, "series evaluated", "series", s.key, "detector", det, "at", t.UTC(), "value", finite(x),
+			"holds", holds, "stays", stays, "active", active)
+	}
+	why := ""
+	if !holds && !active {
+		why = w.heldBack(s, det, x)
+	}
+	if why == "" {
+		delete(s.held, det)
+		return
+	}
+	if s.held[det] {
+		return
+	}
+	if s.held == nil {
+		s.held = map[string]bool{}
+	}
+	s.held[det] = true
+	w.log.Debug("signal held back", "series", s.key, "entity", s.entity.String(), "detector", det, "at", t.UTC(), "value", finite(x), "why", why)
+}
+
+// heldBack says why a series that crossed a detector's threshold doesn't hold, or "" when it didn't cross it. It
+// mirrors deviation's and shift's conditions, for the log only.
+func (w *watch) heldBack(s *series, det string, x float64) string {
+	t := w.set.Threshold
+	switch det {
+	case config.DetectorDeviation:
+		if !s.base.ok || math.IsNaN(x) {
+			return ""
+		}
+		z, edge := w.z(s.base, x)
+		if !w.directionOK(z) || math.Abs(z) < t {
+			return ""
+		}
+		if s.settled {
+			return "it settled at a new level, and re-arms after an hour back in its usual range"
+		}
+		if !w.bigEnough(x, edge, 1) {
+			return fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, edge), w.sig.MinDelta, w.sig.MinRelative)
+		}
+	case config.DetectorShift:
+		st := s.shift
+		if !st.ok || !w.directionOK(st.z) || math.Abs(st.z) < t {
+			return ""
+		}
+		if s.base.ok {
+			if z, _ := w.z(s.base, st.recent); math.Abs(z) < t/2 || (z > 0) != (st.z > 0) {
+				return "the new level is within the usual daily pattern"
+			}
+		}
+		if !st.consistent {
+			return "the last half hour wasn't consistently past the old level"
+		}
+		if !w.bigEnough(st.recent, st.ref, 1) {
+			return fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, st.ref), w.sig.MinDelta, w.sig.MinRelative)
+		}
+	}
+	return ""
+}
+
+// finite returns x for the log, or nil when it's NaN or infinite, which JSON can't carry.
+func finite(x float64) any {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return nil
+	}
+	return x
 }
 
 // refresh recomputes what depends only on history, once per history step.

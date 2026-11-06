@@ -19,6 +19,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/tempo"
 )
@@ -55,6 +56,7 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	if err != nil {
 		return nil, err
 	}
+	client.Log = component(logging.LLM)
 	red, err := redact.ForScopes(cfg.Scopes)
 	if err != nil {
 		return nil, err
@@ -73,7 +75,8 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 		tools.Tempo = tempo.New(eps.Tempo)
 	}
 	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
-	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location}
+	triager.Log = component(logging.Triage)
+	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage)}
 	picked := pick(cands, n)
 	var out []replayed
 	for i, c := range picked {

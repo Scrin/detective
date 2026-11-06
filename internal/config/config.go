@@ -21,6 +21,8 @@ import (
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/Scrin/detective/internal/logging"
 )
 
 // Defaults for settings that are omitted.
@@ -52,6 +54,7 @@ type Config struct {
 	Server     Server `yaml:"server"`
 	LLM        *LLM   `yaml:"llm"`
 	Notify     Notify `yaml:"notify"`
+	Log        Log    `yaml:"log"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -238,6 +241,31 @@ func (n *NotifyAlertmanager) SeverityLabel(s Severity) string {
 // goTypeRE matches the Go type names YAML errors mention, which mean nothing to someone editing the file.
 var goTypeRE = regexp.MustCompile(` (in|into) type [\w.*\[\]]+`)
 
+// Log configures Detective's own logging.
+type Log struct {
+	// Level is trace, debug, info, notice, warn, error or critical.
+	Level string `yaml:"level"`
+	// Format is json or text, for run and serve; the other commands write text to stderr.
+	Format string `yaml:"format"`
+	// Components sets the level of single components, overriding Level.
+	Components map[string]string `yaml:"components"`
+	// SummaryEvery is how often an INFO line sums up the period; 0 turns it off.
+	SummaryEvery model.Duration `yaml:"summary_every"`
+}
+
+// Levels returns the configured levels.
+func (l Log) Levels() (logging.Levels, error) { return logging.ParseLevels(l.Level, l.Components) }
+
+func (l Log) validate() error {
+	if _, err := l.Levels(); err != nil {
+		return err
+	}
+	if l.Format != "json" && l.Format != "text" {
+		return fmt.Errorf("format: %q isn't json or text", l.Format)
+	}
+	return nil
+}
+
 // Server is Detective's own HTTP server: /healthz, /metrics, /api and, when WebUI is set, the web UI.
 type Server struct {
 	Listen string `yaml:"listen"`
@@ -341,6 +369,7 @@ func Default() Config {
 			},
 			GrafanaAnnotations: NotifyAnnotations{Tags: []string{"detective"}},
 		},
+		Log: Log{Level: "info", Format: "json", SummaryEvery: model.Duration(time.Hour)},
 	}
 }
 
@@ -449,6 +478,7 @@ func (c *Config) Validate() error {
 	} else {
 		add("server", c.Server.validate())
 	}
+	add("log", c.Log.validate())
 	return errors.Join(errs...)
 }
 

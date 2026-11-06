@@ -53,6 +53,8 @@ type triaged struct {
 	candidate correlate.Candidate
 	cs        *agent.Case
 	err       error
+	// took is how long the evidence and the LLM took, for the log.
+	took time.Duration
 }
 
 func newWorker() *worker {
@@ -90,10 +92,11 @@ func (w *worker) run(ctx context.Context) {
 }
 
 func (w *worker) doTriage(ctx context.Context, t triageJob) {
+	started := time.Now()
 	pack := w.builder.Build(ctx, t.candidate, t.others, t.at)
 	cs, err := w.triager.Triage(ctx, t.candidate, pack, w.maxLLM)
 	select {
-	case w.triaged <- triaged{candidate: t.candidate, cs: cs, err: err}:
+	case w.triaged <- triaged{candidate: t.candidate, cs: cs, err: err, took: time.Since(started)}:
 	case <-ctx.Done():
 	}
 }
@@ -146,7 +149,7 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 	}
 	r.m.llmUsage("classify", c.usage, c.err)
 	if c.err != nil {
-		r.log.Warn("template classification", "templates", len(c.asked), "err", c.err)
+		r.logs.classify.Warn("template classification", "templates", len(c.asked), "err", c.err)
 		return
 	}
 	r.intake.SetClasses(c.classes)
@@ -156,6 +159,6 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 		rows = append(rows, store.Classification{Template: t, Class: class, Model: r.work.classifier.Model(), Prompt: agent.ClassifyPrompt, At: now})
 	}
 	if err := r.st.SaveClassifications(ctx, rows); err != nil {
-		r.log.Warn("store", "err", err)
+		r.logs.store.Warn("store", "err", err)
 	}
 }

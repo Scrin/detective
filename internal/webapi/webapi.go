@@ -1,15 +1,18 @@
-// Package webapi serves /api from the store: findings with the case and candidate behind them, feedback, and the
-// settings the web UI needs. `detective run` and `detective serve` both use it.
+// Package webapi serves /api from the store: findings with the case and candidate behind them, feedback, the
+// settings the web UI needs, and the logging levels. `detective run` and `detective serve` both use it.
 package webapi
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/version"
@@ -25,6 +28,10 @@ type API struct {
 	Config *config.Config
 	// OnFeedback, when set, is called with each feedback recorded, for metrics.
 	OnFeedback func(feedback string)
+	// Log, when set, gets each feedback at NOTICE.
+	Log *slog.Logger
+	// Levels, when set, is what /api/log shows and changes.
+	Levels *logging.Controller
 }
 
 // Settings is what the web UI needs to know about the configuration.
@@ -97,8 +104,9 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 	return d, nil
 }
 
-// Feedback records feedback on a finding, given by its ID or short ID.
-func (a *API) Feedback(ctx context.Context, id, feedback, note string) error {
+// Feedback records feedback on a finding, given by its ID or short ID. via says where it came from, for the log;
+// the note itself isn't logged, as it can name people.
+func (a *API) Feedback(ctx context.Context, id, feedback, note, via string) error {
 	f, _, err := a.Store.Finding(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return server.ErrNotFound
@@ -112,7 +120,58 @@ func (a *API) Feedback(ctx context.Context, id, feedback, note string) error {
 	if a.OnFeedback != nil {
 		a.OnFeedback(feedback)
 	}
+	logging.Or(a.Log).Log(ctx, logging.LevelNotice, "feedback", "finding", f.Short(), "feedback", feedback, "note_given", note != "",
+		"note_length", len(note), "via", via, "title", f.Verdict.Title)
 	return nil
+}
+
+// defaultLogChange is how long a change of the logging levels lasts when the request doesn't say.
+const defaultLogChange = time.Hour
+
+// LogLevels returns the logging levels: configured, in effect, and when a change reverts.
+func (a *API) LogLevels() (server.LogState, error) {
+	if a.Levels == nil {
+		return server.LogState{}, fmt.Errorf("%w: this process doesn't let its log levels change", server.ErrUnavailable)
+	}
+	st := a.Levels.State()
+	return server.LogState{
+		Configured: levels(st.Configured), Effective: levels(st.Effective), Until: st.Until,
+		Levels: logging.Names, Components: logging.Components, MaxFor: logging.MaxOverride.String(),
+	}, nil
+}
+
+// SetLogLevels changes the logging levels for l.For, an hour by default.
+func (a *API) SetLogLevels(l server.LogLevels, via string) (server.LogState, error) {
+	if a.Levels == nil {
+		return a.LogLevels()
+	}
+	parsed, err := logging.ParseLevels(l.Level, l.Components)
+	if err != nil {
+		return server.LogState{}, fmt.Errorf("%w: %w", server.ErrInvalid, err)
+	}
+	d := defaultLogChange
+	if l.For != "" {
+		if d, err = time.ParseDuration(l.For); err != nil {
+			return server.LogState{}, fmt.Errorf("%w: for: %w", server.ErrInvalid, err)
+		}
+	}
+	if err := a.Levels.Set(parsed, d, via); err != nil {
+		return server.LogState{}, fmt.Errorf("%w: for: %w", server.ErrInvalid, err)
+	}
+	return a.LogLevels()
+}
+
+// ResetLogLevels reverts the logging levels to the configured ones now.
+func (a *API) ResetLogLevels(via string) (server.LogState, error) {
+	if a.Levels != nil {
+		a.Levels.Reset(via)
+	}
+	return a.LogLevels()
+}
+
+func levels(l logging.Levels) server.LogLevels {
+	level, components := l.Names()
+	return server.LogLevels{Level: level, Components: components}
 }
 
 // Settings returns what the web UI needs to know about the configuration.

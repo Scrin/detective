@@ -28,6 +28,9 @@ var migrations embed.FS
 // Store is the SQLite database.
 type Store struct {
 	db *sql.DB
+	// version is the schema's version after Open; applied, the migrations Open applied to reach it.
+	version int
+	applied []string
 }
 
 // Open opens or creates the database at path and brings its schema up to date.
@@ -50,6 +53,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
+// Schema returns the schema's version and the migrations Open applied, for the log.
+func (s *Store) Schema() (version int, applied []string) { return s.version, s.applied }
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
 		return err
@@ -58,6 +64,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
 		return err
 	}
+	s.version = current
 	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
 		return err
@@ -90,6 +97,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		s.version = version
+		s.applied = append(s.applied, strings.TrimPrefix(name, "migrations/"))
 	}
 	return nil
 }

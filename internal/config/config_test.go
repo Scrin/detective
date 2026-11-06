@@ -257,3 +257,23 @@ func TestWebUIAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestLog(t *testing.T) {
+	cfg, err := config.Parse([]byte("log: { level: notice, components: { llm: debug } }\n"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	levels, _ := cfg.Log.Levels()
+	if name, comps := levels.Names(); name != "notice" || comps["llm"] != "debug" || cfg.Log.Format != "json" || time.Duration(cfg.Log.SummaryEvery) != time.Hour {
+		t.Errorf("log = %+v", cfg.Log)
+	}
+	for _, bad := range []string{
+		"log: { level: verbose }",
+		"log: { components: { nope: debug } }",
+		"log: { format: xml }",
+	} {
+		if _, err := config.Parse([]byte(bad+"\n"), t.TempDir()); err == nil || !strings.Contains(err.Error(), "log:") {
+			t.Errorf("%s: %v, want a log: error", bad, err)
+		}
+	}
+}

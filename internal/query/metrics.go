@@ -5,11 +5,14 @@ package query
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
+
+	"github.com/Scrin/detective/internal/logging"
 )
 
 // Point is one sample.
@@ -39,6 +42,44 @@ func (o Observer) observe(backend string, started time.Time, err error) {
 	}
 }
 
+// slowQuery is how long a query takes before it's logged at DEBUG rather than TRACE.
+const slowQuery = 10 * time.Second
+
+// request is one request the query layer sent, for the log.
+type request struct {
+	backend, kind, query string
+	start, end           time.Time
+	step                 time.Duration
+	took                 time.Duration
+	// results counts series for a metric query and lines for a log query.
+	results int
+	err     error
+}
+
+// logRequest logs a request: at TRACE, at DEBUG when it was slow or failed.
+func logRequest(ctx context.Context, log *slog.Logger, r request) {
+	level, msg := logging.LevelTrace, "query"
+	switch {
+	case r.err != nil && ctx.Err() == nil:
+		level, msg = logging.LevelDebug, "query failed"
+	case r.took >= slowQuery:
+		level, msg = logging.LevelDebug, "query slow"
+	}
+	if log == nil || !log.Enabled(ctx, level) {
+		return
+	}
+	attrs := []any{"backend", r.backend, "kind", r.kind, "query", r.query, "from", r.start.UTC(), "to", r.end.UTC(), "duration", r.took}
+	if r.step > 0 {
+		attrs = append(attrs, "step", r.step)
+	}
+	if r.err != nil {
+		attrs = append(attrs, "err", r.err)
+	} else {
+		attrs = append(attrs, "results", r.results)
+	}
+	log.Log(ctx, level, msg, attrs...)
+}
+
 // RangeQuerier is the part of Prometheus's API client the query layer uses.
 type RangeQuerier interface {
 	QueryRange(ctx context.Context, query string, r v1.Range, opts ...v1.Option) (model.Value, v1.Warnings, v1.Infos, error)
@@ -54,6 +95,8 @@ type Metrics struct {
 	MaxSpan time.Duration
 	// Observe, when set, is told about each request.
 	Observe Observer
+	// Log, when set, gets each request at TRACE, and slow or failed ones at DEBUG.
+	Log *slog.Logger
 }
 
 // NewMetrics returns a query layer over api that runs at most concurrency queries at once.
@@ -116,6 +159,14 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 	started := time.Now()
 	v, _, _, err := m.api.QueryRange(ctx, q, r)
 	m.Observe.observe(BackendPrometheus, started, err)
+	results := 0
+	if mat, ok := v.(model.Matrix); ok {
+		results = len(mat)
+	}
+	logRequest(ctx, m.Log, request{
+		backend: BackendPrometheus, kind: "range", query: q, start: r.Start, end: r.End, step: r.Step,
+		took: time.Since(started), results: results, err: err,
+	})
 	return v, err
 }
 

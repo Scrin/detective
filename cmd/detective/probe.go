@@ -12,6 +12,7 @@ import (
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/report"
 )
 
@@ -34,6 +35,7 @@ func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	client.Log = component(logging.LLM)
 	models := cfg.LLM.Models()
 	if *model != "" {
 		models = []string{*model}

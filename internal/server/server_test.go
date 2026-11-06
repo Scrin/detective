@@ -1,8 +1,11 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,11 +16,15 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/testutil"
 )
 
-type fakeAPI struct{ feedback []string }
+type fakeAPI struct {
+	feedback, via []string
+	levels        server.LogLevels
+}
 
 func (*fakeAPI) Findings(context.Context, time.Duration) ([]server.Item, error) {
 	return []server.Item{{Finding: finding.Finding{ID: "c@1"}}}, nil
@@ -32,18 +39,35 @@ func (*fakeAPI) Finding(_ context.Context, id string) (server.Detail, error) {
 
 func (*fakeAPI) Settings() any { return map[string]string{"timezone": "UTC"} }
 
-func (f *fakeAPI) Feedback(_ context.Context, id, fb, _ string) error {
+func (f *fakeAPI) Feedback(_ context.Context, id, fb, _, via string) error {
 	if id != "c@1" {
 		return server.ErrNotFound
 	}
-	f.feedback = append(f.feedback, fb)
+	f.feedback, f.via = append(f.feedback, fb), append(f.via, via)
 	return nil
+}
+
+func (f *fakeAPI) LogLevels() (server.LogState, error) {
+	return server.LogState{Effective: f.levels}, nil
+}
+
+func (f *fakeAPI) SetLogLevels(l server.LogLevels, via string) (server.LogState, error) {
+	if l.Level == "verbose" {
+		return server.LogState{}, fmt.Errorf("%w: unknown log level", server.ErrInvalid)
+	}
+	f.levels, f.via = l, append(f.via, via)
+	return f.LogLevels()
+}
+
+func (f *fakeAPI) ResetLogLevels(via string) (server.LogState, error) {
+	f.levels, f.via = server.LogLevels{Level: "info"}, append(f.via, via)
+	return f.LogLevels()
 }
 
 func start(t *testing.T, cfg config.Server, api server.API, ui http.Handler) string {
 	t.Helper()
 	cfg.Listen = "127.0.0.1:0"
-	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return map[string]string{"phase": "running"} }, api, ui)
+	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return map[string]string{"phase": "running"} }, api, ui, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,15 +194,88 @@ func TestFeedbackFromBrowsers(t *testing.T) {
 	}{
 		{"a form post", map[string]string{"Content-Type": "text/plain"}, 415},
 		{"a cross-site fetch", map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
-		{"the web UI", map[string]string{"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json; charset=utf-8"}, 204},
+		{"the web UI", map[string]string{"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json; charset=utf-8", "X-Detective-Client": "web-ui"}, 204},
 		{"a script", nil, 204},
 	} {
 		if got := send(t, http.DefaultClient, "POST", url, "", body, tc.header).StatusCode; got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
-	if len(api.feedback) != 2 {
-		t.Errorf("feedback = %v, want two recorded", api.feedback)
+	if len(api.feedback) != 2 || api.via[0] != "web UI" || api.via[1] != "API" {
+		t.Errorf("feedback = %v via %v, want two recorded, from the web UI and the API", api.feedback, api.via)
+	}
+}
+
+// TestLogLevels checks /api/log: reading, changing and resetting the levels, with a request it can't take refused,
+// and a change refused from another site.
+func TestLogLevels(t *testing.T) {
+	api := &fakeAPI{levels: server.LogLevels{Level: "info"}}
+	base := start(t, config.Server{}, api, nil)
+	c := http.DefaultClient
+	if r := send(t, c, "GET", base+"/api/log", "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, `"level": "info"`) {
+		t.Errorf("GET /api/log: %d %s", r.StatusCode, r.Body)
+	}
+	if r := send(t, c, "PUT", base+"/api/log", "", `{"level": "debug", "components": {"llm": "trace"}, "for": "30m"}`, nil); r.StatusCode != http.StatusOK ||
+		api.levels.Level != "debug" || api.levels.Components["llm"] != "trace" || api.levels.For != "30m" {
+		t.Errorf("PUT /api/log: %d %s, levels %+v", r.StatusCode, r.Body, api.levels)
+	}
+	for _, tc := range []struct {
+		method, body string
+		header       map[string]string
+		want         int
+	}{
+		{"PUT", `{"level": "verbose"}`, nil, http.StatusBadRequest},
+		{"PUT", `not json`, nil, http.StatusBadRequest},
+		{"PUT", `{"level": "debug"}`, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType},
+		{"PUT", `{"level": "debug"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"DELETE", "", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"DELETE", "", map[string]string{"X-Detective-Client": "web-ui"}, http.StatusOK},
+	} {
+		if got := send(t, c, tc.method, base+"/api/log", "", tc.body, tc.header).StatusCode; got != tc.want {
+			t.Errorf("%s /api/log %q %v: %d, want %d", tc.method, tc.body, tc.header, got, tc.want)
+		}
+	}
+	if api.levels.Level != "info" || api.via[len(api.via)-1] != "web UI" {
+		t.Errorf("after the reset: %+v via %v", api.levels, api.via)
+	}
+}
+
+// TestRequestLog checks that requests are logged at DEBUG, health checks and scrapes only at TRACE, and refused
+// credentials with their reason.
+func TestRequestLog(t *testing.T) {
+	var buf bytes.Buffer
+	levels, _ := logging.ParseLevels("debug", nil)
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: levels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	token := testutil.WriteFile(t, dir, "token", []byte("s3cret\n"))
+	cfg := config.Server{Listen: "127.0.0.1:0", Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: new(false)}
+	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return nil }, &fakeAPI{}, nil, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	base := "http://" + s.Addr()
+	status(t, http.DefaultClient, "GET", base+"/healthz", "", "")
+	status(t, http.DefaultClient, "GET", base+"/metrics", "", "")
+	status(t, http.DefaultClient, "GET", base+"/api/findings", "s3cret", "")
+	status(t, http.DefaultClient, "GET", base+"/api/findings", "wrong", "")
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+		got = append(got, fmt.Sprintf("%s %v %v %v", m["msg"], m["path"], m["status"], m["reason"]))
+	}
+	want := []string{"request /api/findings 200 <nil>", "auth refused /api/findings <nil> wrong credential", "request /api/findings 401 <nil>"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %v, want %v", got, want)
 	}
 }
 
@@ -224,7 +321,7 @@ func TestWebUI(t *testing.T) {
 	if r := get("/api/status", true); r.Header.Get("X-Content-Type-Options") != "nosniff" || r.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Errorf("headers = %v, want nosniff and no-referrer on every response", r.Header)
 	}
-	if _, err := server.New(config.Server{WebUI: true}, prometheus.NewRegistry(), nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "-tags embed") {
+	if _, err := server.New(config.Server{WebUI: true}, prometheus.NewRegistry(), nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "-tags embed") {
 		t.Errorf("web_ui in a build without the UI: %v, want an error that says how to build it", err)
 	}
 }

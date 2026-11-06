@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/version"
 )
 
@@ -52,7 +53,8 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	logLevel = levelFlag{w: stderr}
+	setCLILog(stderr, logging.LevelWarn)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		usage(stderr)
 		if len(args) == 0 {
@@ -93,8 +95,53 @@ func usage(w io.Writer) {
 
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("detective "+name, flag.ContinueOnError)
+	fs.Var(&logLevel, "log-level", "trace, debug, info, notice, warn, error or critical (default: log.level for run and serve, warn for the rest)")
 	return fs
 }
+
+// logLevel is -log-level, which every command takes. Setting it sets the other commands' logger at once; run and
+// serve read it to override log.level.
+var logLevel levelFlag
+
+type levelFlag struct {
+	name string
+	w    io.Writer
+}
+
+func (f *levelFlag) String() string { return f.name }
+
+func (f *levelFlag) Set(s string) error {
+	l, err := logging.ParseLevel(s)
+	if err != nil {
+		return err
+	}
+	f.name = s
+	setCLILog(f.w, l)
+	return nil
+}
+
+// setCLILog logs text at level to w, for the commands other than run and serve.
+func setCLILog(w io.Writer, level slog.Level) {
+	log, _, _ := logging.New(logging.Options{Writer: w, Format: "text", Levels: logging.Levels{Level: level}})
+	slog.SetDefault(log)
+}
+
+// serviceLog returns run's and serve's logger: the config's levels and format, with -log-level over log.level.
+func serviceLog(cfg *config.Config, w io.Writer) (*slog.Logger, *logging.Controller, error) {
+	levels, err := cfg.Log.Levels()
+	if err != nil {
+		return nil, nil, fmt.Errorf("log: %w", err)
+	}
+	if logLevel.name != "" {
+		if levels.Level, err = logging.ParseLevel(logLevel.name); err != nil {
+			return nil, nil, err
+		}
+	}
+	return logging.New(logging.Options{Writer: w, Format: cfg.Log.Format, Levels: levels})
+}
+
+// component returns the default logger for a component, for the commands that build Detective's parts themselves.
+func component(name string) *slog.Logger { return slog.Default().With("component", name) }
 
 func configFlag(fs *flag.FlagSet) *string {
 	return fs.String("config", defaultConfigPath, "configuration file")

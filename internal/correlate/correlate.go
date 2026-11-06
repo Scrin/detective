@@ -102,13 +102,27 @@ type Merge struct {
 	Into string
 }
 
+// Join says that a signal joined an open candidate, and why, for the log.
+type Join struct {
+	Signal, Candidate, Why string
+}
+
+// Attach says that a change was attached to a candidate, for the log.
+type Attach struct {
+	Candidate string
+	Change    detect.Change
+}
+
 // Correlator turns the engine's signals into candidates.
 type Correlator struct {
 	loc     *time.Location
 	open    []*Candidate
 	changes []detect.Change
-	// absorbed collects the candidates folded into others during one Update.
+	// absorbed collects the candidates folded into others during one Update; joins and attached, the signals that
+	// joined candidates and the changes attached to them.
 	absorbed []absorbed
+	joins    []Join
+	attached []Attach
 	// seen holds the start times of earlier candidates by fingerprint, for recurrence.
 	seen map[string][]time.Time
 	seq  int
@@ -132,7 +146,7 @@ type absorbed struct{ from, into *Candidate }
 // opened and those that closed, and the earlier candidates that were folded into others, whose signals now show in
 // those. A candidate that opened and was folded within one Update is in neither list.
 func (c *Correlator) Update(res detect.Result, now time.Time) (opened, closed []Candidate, merged []Merge) {
-	c.absorbed = nil
+	c.absorbed, c.joins, c.attached = nil, nil, nil
 	type event struct {
 		at     time.Time
 		order  int
@@ -188,6 +202,12 @@ func (c *Correlator) Update(res detect.Result, now time.Time) (opened, closed []
 	return opened, closed, merged
 }
 
+// Joins returns the signals that joined open candidates during the last Update, and why.
+func (c *Correlator) Joins() []Join { return c.joins }
+
+// Attached returns the changes attached to candidates during the last Update.
+func (c *Correlator) Attached() []Attach { return c.attached }
+
 // Refresh replaces the snapshots of signals that are still active with newer ones, so open candidates carry their
 // signals' peaks, and a forecast that has come close enough to justify critical makes its candidate critical.
 func (c *Correlator) Refresh(active []detect.Signal) {
@@ -230,9 +250,14 @@ func (c *Correlator) snapshot(cand *Candidate) Candidate {
 // add places a newly opened signal. It returns the candidate when the signal started a new one.
 func (c *Correlator) add(s detect.Signal) *Candidate {
 	var near []*Candidate
+	why := map[*Candidate]string{}
 	for _, cand := range c.open {
-		if slices.ContainsFunc(cand.Signals, func(o detect.Signal) bool { return live(o, s.Start) && linked(o, s) }) {
-			near = append(near, cand)
+		for _, o := range cand.Signals {
+			if r := link(o, s); live(o, s.Start) && r != "" {
+				near = append(near, cand)
+				why[cand] = r + " as " + o.ID
+				break
+			}
 		}
 	}
 	if len(near) == 0 {
@@ -262,6 +287,7 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	into.Signals = append(into.Signals, s)
 	into.Critical = into.Critical || s.Critical
 	into.LastActive = laterOf(into.LastActive, s.Start)
+	c.joins = append(c.joins, Join{Signal: s.ID, Candidate: into.ID, Why: why[into]})
 	c.attachChanges(into, s.Entity, into.Start.Add(-ChangeWindow))
 	return nil
 }
@@ -306,6 +332,7 @@ func (c *Correlator) addChange(ch detect.Change) {
 		if slices.ContainsFunc(cand.Signals, func(s detect.Signal) bool { return applies(ch, s.Entity) }) &&
 			!slices.ContainsFunc(cand.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
 			cand.Changes = append(cand.Changes, ch)
+			c.attached = append(c.attached, Attach{Candidate: cand.ID, Change: ch})
 		}
 	}
 }
@@ -314,6 +341,7 @@ func (c *Correlator) attachChanges(cand *Candidate, e inventory.Entity, since ti
 	for _, ch := range c.changes {
 		if !ch.At.Before(since) && applies(ch, e) && !slices.ContainsFunc(cand.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
 			cand.Changes = append(cand.Changes, ch)
+			c.attached = append(c.attached, Attach{Candidate: cand.ID, Change: ch})
 		}
 	}
 	sort.Slice(cand.Changes, func(i, j int) bool { return cand.Changes[i].At.Before(cand.Changes[j].At) })
@@ -362,18 +390,24 @@ func live(o detect.Signal, t time.Time) bool {
 	return o.Active() || t.Sub(o.End) < Linger
 }
 
-// linked reports whether signal s belongs with o.
-func linked(o, s detect.Signal) bool {
+// link says why signal s belongs with o, or "" when it doesn't.
+func link(o, s detect.Signal) string {
 	if sameWorkload(o.Entity, s.Entity) {
-		return true
+		return "the same workload"
 	}
 	if d := s.Start.Sub(o.Start); d > JoinWindow || d < -JoinWindow {
-		return false
+		return ""
 	}
 	if (o.HostWide || s.HostWide) && o.Entity.Scope.Value != "" && o.Entity.Scope.Value == s.Entity.Scope.Value {
-		return true
+		return "a host-wide signal on the same scope"
 	}
-	return related(o.Entity, s.Entity) || wave(o, s)
+	if related(o.Entity, s.Entity) {
+		return "a related entity within the join window"
+	}
+	if wave(o, s) {
+		return "the same signal starting together on the same scope or group"
+	}
+	return ""
 }
 
 // sameWorkload reports whether two entities name the same workload: the same container, or a container and the
