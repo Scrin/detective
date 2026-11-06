@@ -47,6 +47,8 @@ type Finding struct {
 	Feedback     string    `json:"feedback,omitempty"`
 	FeedbackNote string    `json:"feedback_note,omitempty"`
 	FeedbackAt   time.Time `json:"feedback_at,omitzero"`
+	// TraceID is the triage's trace, when Detective's tracing is on.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // New makes the finding for candidate c from a verified verdict.
@@ -114,6 +116,9 @@ func (n *Notifier) Alert(f Finding, now time.Time) alertmanager.Alert {
 	}
 	if !f.End.IsZero() {
 		a.EndsAt = f.End
+	}
+	if f.TraceID != "" {
+		a.Annotations["trace_id"] = f.TraceID
 	}
 	return a
 }

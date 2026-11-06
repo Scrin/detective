@@ -31,7 +31,8 @@
     "notify",
     "annotate",
     "server",
-    "store"
+    "store",
+    "tracing"
   ],
   "max_for": "24h0m0s"
 }

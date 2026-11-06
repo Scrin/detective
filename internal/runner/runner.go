@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
@@ -28,6 +30,8 @@ import (
 	"github.com/Scrin/detective/internal/source/loki"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/tracing"
+	"github.com/Scrin/detective/internal/tracing/otlp"
 	"github.com/Scrin/detective/internal/version"
 	"github.com/Scrin/detective/internal/webapi"
 	"github.com/Scrin/detective/internal/webui"
@@ -48,6 +52,7 @@ type Runner struct {
 	m   *metrics
 
 	st       *store.Store
+	srv      *server.Server
 	set      detect.Settings
 	engine   *detect.Engine
 	intake   *detect.Intake
@@ -145,24 +150,90 @@ func (r *Runner) run(ctx context.Context) error {
 	r.log.Log(ctx, logging.LevelNotice, "starting", attrs...)
 	r.logConfiguration()
 
+	r.reg = prometheus.NewRegistry()
+	tp, err := r.startTracing(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tp.Shutdown(ctx); err != nil {
+			r.logs.tracing.Warn("spans not sent at stop", "err", err)
+		}
+	}()
+	sctx, span := tracing.Start(ctx, "start")
+	err = r.start(sctx)
+	tracing.End(span, &err)
+	if err != nil {
+		return err
+	}
+	defer r.st.Close()
+	defer r.stopServer()
+
+	err = r.loop(ctx)
+	if errors.Is(err, context.Canceled) {
+		r.log.Log(context.Background(), logging.LevelNotice, "stopping", "reason", "asked to stop")
+		r.saveState(context.Background())
+		r.log.Log(context.Background(), logging.LevelNotice, "stopped")
+		return nil
+	}
+	return err
+}
+
+// startTracing sets up the tracing the config or the OTEL_* variables ask for, and logs what it is.
+func (r *Runner) startTracing(ctx context.Context) (*otlp.Provider, error) {
+	settings, err := otlp.Resolve(r.cfg, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	tp, err := otlp.Setup(ctx, settings, otlp.Options{Registerer: r.reg, Log: r.logs.tracing, Command: "run"})
+	if err != nil {
+		return nil, fmt.Errorf("tracing: %w", err)
+	}
+	if settings == nil {
+		r.logs.tracing.Info("tracing off", "reason", "no tracing section and no OTEL_EXPORTER_OTLP_ENDPOINT")
+		return tp, nil
+	}
+	from := "config"
+	if settings.FromEnv {
+		from = "OTEL_* variables"
+	}
+	r.logs.tracing.Info("tracing", "endpoint", settings.URL, "from", from, "sampling", settings.Sampling,
+		"evaluation_sampling", settings.EvaluationSampling, "propagate", settings.Propagate, "capture_llm_content", settings.CaptureLLMContent,
+		"resource_attributes", settings.Resource)
+	return tp, nil
+}
+
+// start opens the store, starts the server and sets up everything the loop needs, in the start span.
+func (r *Runner) start(ctx context.Context) (err error) {
+	cfg := r.cfg
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
 	path := filepath.Join(cfg.DataDir, "detective.db")
-	st, err := store.Open(ctx, path)
+	octx, span := tracing.Start(ctx, "open store")
+	st, err := store.Open(octx, path)
+	tracing.End(span, &err)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
 	r.st = st
+	defer func() {
+		if err != nil {
+			if r.srv != nil {
+				r.stopServer()
+			}
+			_ = st.Close()
+		}
+	}()
 	size := int64(0)
 	if fi, err := os.Stat(path); err == nil {
 		size = fi.Size()
 	}
 	schema, applied := st.Schema()
-	r.logs.store.Info("store opened", "path", path, "bytes", size, "schema", schema, "migrations_applied", applied)
+	r.logs.store.InfoContext(ctx, "store opened", "path", path, "bytes", size, "schema", schema, "migrations_applied", applied)
 
-	r.reg = prometheus.NewRegistry()
 	r.m = newMetrics(r.reg)
 	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
 	// 0 would make "time since the last evaluation" decades and fire stall alerts.
@@ -177,11 +248,7 @@ func (r *Runner) run(ctx context.Context) error {
 	if err := srv.Start(ctx); err != nil {
 		return fmt.Errorf("server.listen: %w", err)
 	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}()
+	r.srv = srv
 	r.logs.server.Info("serving /healthz, /metrics and /api", "addr", srv.Addr(), "web_ui", cfg.Server.WebUI, "tls", cfg.Server.TLS != nil)
 	if cfg.Server.WebUI {
 		if how, ok := cfg.Server.WebUIAccess(); ok {
@@ -191,17 +258,14 @@ func (r *Runner) run(ctx context.Context) error {
 		}
 	}
 
-	if err := r.setup(ctx); err != nil {
-		return err
-	}
-	err = r.loop(ctx)
-	if errors.Is(err, context.Canceled) {
-		r.log.Log(context.Background(), logging.LevelNotice, "stopping", "reason", "asked to stop")
-		r.saveState(context.Background())
-		r.log.Log(context.Background(), logging.LevelNotice, "stopped")
-		return nil
-	}
-	return err
+	return r.setup(ctx)
+}
+
+// stopServer stops the HTTP server, waiting a few seconds for requests in flight.
+func (r *Runner) stopServer() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = r.srv.Shutdown(ctx)
 }
 
 func (r *Runner) setup(ctx context.Context) error {
@@ -241,7 +305,10 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
-	skipped := r.engine.Prune(ctx, now)
+	pctx, span := tracing.Start(ctx, "prune signals")
+	skipped := r.engine.Prune(pctx, now)
+	span.SetAttributes(attribute.Int("detective.signals", len(r.engine.Names())), attribute.Int("detective.skipped", len(skipped)))
+	span.End()
 	for _, s := range skipped {
 		r.m.skipped.WithLabelValues(s.Name).Set(1)
 		r.logs.detect.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
@@ -271,12 +338,16 @@ func (r *Runner) setup(ctx context.Context) error {
 		if len(templates) > 0 {
 			seed = laterSeed
 		}
-		r.logs.intake.Info("reading log history to learn templates and their rates", "hours", seed.Hours(), "scopes", len(cfg.Scopes))
+		r.logs.intake.InfoContext(ctx, "reading log history to learn templates and their rates", "hours", seed.Hours(), "scopes", len(cfg.Scopes))
 		started := time.Now()
-		if err := r.intake.Seed(ctx, now.Add(-seed), now.Add(-time.Duration(cfg.Detect.Lag))); err != nil {
+		hctx, span := tracing.Start(ctx, "read log history", trace.WithAttributes(attribute.Float64("detective.hours", seed.Hours())))
+		err = r.intake.Seed(hctx, now.Add(-seed), now.Add(-time.Duration(cfg.Detect.Lag)))
+		span.SetAttributes(tracing.Lines.Int(r.intake.Lines), tracing.Templates.Int(r.intake.Templates()))
+		tracing.End(span, &err)
+		if err != nil {
 			return err
 		}
-		r.logs.intake.Info("log history read", "lines", r.intake.Lines, "templates", r.intake.Templates(), "duration", time.Since(started).Round(time.Second))
+		r.logs.intake.InfoContext(ctx, "log history read", "lines", r.intake.Lines, "templates", r.intake.Templates(), "duration", time.Since(started).Round(time.Second))
 		r.saveState(ctx)
 	}
 
@@ -301,7 +372,10 @@ func (r *Runner) setup(ctx context.Context) error {
 		}
 	}
 
-	if err := r.endLeftOpen(ctx); err != nil {
+	ectx, span := tracing.Start(ctx, "end left-open candidates")
+	err = r.endLeftOpen(ectx)
+	tracing.End(span, &err)
+	if err != nil {
 		return err
 	}
 	if cfg.LLM != nil {
@@ -345,9 +419,13 @@ func (r *Runner) loop(ctx context.Context) error {
 	}
 }
 
-// tick evaluates everything after from, up to and including to.
+// tick evaluates everything after from, up to and including to. Each evaluation is a trace of its own.
 func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	started := time.Now()
+	ctx, span := tracing.Start(ctx, tracing.EvaluationSpan, trace.WithNewRoot(), trace.WithAttributes(
+		tracing.From.String(from.UTC().Format(time.RFC3339)), tracing.To.String(to.UTC().Format(time.RFC3339)),
+		attribute.Bool("detective.first", r.evaluations == 0)))
+	defer span.End()
 	r.classify(ctx)
 	res := r.engine.Evaluate(ctx, from, to)
 	if r.intake != nil {
@@ -363,24 +441,29 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 		res.Changes = append(res.Changes, detect.AnnotationChanges(as, r.cfg.Notify.GrafanaAnnotations.Tags)...)
 	}
+	cctx, cspan := tracing.Start(ctx, "correlate")
 	opened, closed, merged := r.corr.Update(res, to)
 	active := r.engine.Active()
 	if r.intake != nil {
 		active = append(active, r.intake.Active()...)
 	}
 	r.corr.Refresh(active)
+	cspan.SetAttributes(attribute.Int("detective.signals.opened", len(res.Opened)), attribute.Int("detective.signals.closed", len(res.Closed)),
+		attribute.Int("detective.changes", len(res.Changes)), attribute.Int("detective.candidates.opened", len(opened)),
+		attribute.Int("detective.candidates.closed", len(closed)), attribute.Int("detective.candidates.merged", len(merged)))
+	cspan.End()
 	if len(res.Changes) > 0 && r.logs.correlate.Enabled(ctx, slog.LevelDebug) {
 		kinds := map[string]int{}
 		for _, ch := range res.Changes {
 			kinds[ch.Kind]++
 		}
-		r.logs.correlate.Debug("changes read", "changes", len(res.Changes), "kinds", kinds)
+		r.logs.correlate.DebugContext(ctx, "changes read", "changes", len(res.Changes), "kinds", kinds)
 	}
 	for _, j := range r.corr.Joins() {
-		r.logs.correlate.Debug("signal joined candidate", "signal", j.Signal, "candidate", j.Candidate, "why", j.Why)
+		r.logs.correlate.DebugContext(cctx, "signal joined candidate", "signal", j.Signal, "candidate", j.Candidate, "why", j.Why)
 	}
 	for _, a := range r.corr.Attached() {
-		r.logs.correlate.Debug("change attached", "candidate", a.Candidate, "change", a.Change.Kind, "at", a.Change.At.UTC(),
+		r.logs.correlate.DebugContext(cctx, "change attached", "candidate", a.Candidate, "change", a.Change.Kind, "at", a.Change.At.UTC(),
 			"entity", a.Change.Entity.String(), "detail", a.Change.Detail)
 	}
 
@@ -390,22 +473,26 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			delete(r.annotated, m.ID)
 		}
 		if err := r.st.DeleteCandidate(ctx, m.ID); err != nil {
-			r.logs.store.Warn("store", "candidate", m.ID, "err", err)
+			r.logs.store.WarnContext(ctx, "store", "candidate", m.ID, "err", err)
 		}
 		delete(r.pending, m.ID)
 		r.endFinding(ctx, m.ID, to, to)
 		r.m.merged.Inc()
-		r.logs.correlate.Info("candidate merged", "id", m.ID, "into", m.Into)
+		span.AddEvent("candidate merged", trace.WithAttributes(tracing.Candidate.String(m.ID), attribute.String("detective.into", m.Into)))
+		r.logs.correlate.InfoContext(ctx, "candidate merged", "id", m.ID, "into", m.Into)
 	}
 	for _, c := range opened {
 		r.save(ctx, c)
 		r.annotate(ctx, c, 0)
 		r.m.candidates.Inc()
-		r.logs.correlate.Info("candidate opened", "id", c.ID, "title", c.Title, "critical", c.Critical, "signals", len(c.Signals),
+		span.AddEvent("candidate opened", trace.WithAttributes(tracing.Candidate.String(c.ID), tracing.CandidateName.String(c.Title),
+			attribute.Int("detective.signals", len(c.Signals))))
+		r.logs.correlate.InfoContext(ctx, "candidate opened", "id", c.ID, "title", c.Title, "critical", c.Critical, "signals", len(c.Signals),
 			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
 		if r.work != nil {
-			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to}
-			r.logs.triage.Debug("triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
+			link, _ := tracing.LinkTo(ctx)
+			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, found: link}
+			r.logs.triage.DebugContext(ctx, "triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
 		}
 	}
 	for _, c := range r.corr.Open() {
@@ -422,7 +509,8 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 		r.endFinding(ctx, c.ID, c.End, to)
 		r.summary.closed++
-		r.logs.correlate.Info("candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),
+		span.AddEvent("candidate closed", trace.WithAttributes(tracing.Candidate.String(c.ID)))
+		r.logs.correlate.InfoContext(ctx, "candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
@@ -433,18 +521,24 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 
 	var errs []string
 	for _, err := range res.Errors {
-		r.log.Warn("evaluation", "err", err)
+		r.log.WarnContext(ctx, "evaluation", "err", err)
 		errs = append(errs, err.Error())
 	}
 	took := time.Since(started)
 	r.evaluations++
 	r.summary.slowest = max(r.summary.slowest, took)
 	nActive := len(active)
+	span.SetAttributes(attribute.Int("detective.signals.active", nActive), attribute.Int("detective.signals.opened", len(res.Opened)),
+		attribute.Int("detective.signals.closed", len(res.Closed)), attribute.Int("detective.candidates.open", len(r.corr.Open())),
+		attribute.Int("detective.errors", len(errs)))
+	if len(errs) > 0 {
+		tracing.Fail(span, fmt.Errorf("%d errors, the first: %s", len(errs), errs[0]))
+	}
 	if r.evaluations == 1 {
 		// The first evaluation after a start reads every signal's baseline history, for minutes on a big stack.
-		r.log.Info("first evaluation done", "duration", took.Round(time.Second), "signals_active", nActive, "errors", len(errs))
+		r.log.InfoContext(ctx, "first evaluation done", "duration", took.Round(time.Second), "signals_active", nActive, "errors", len(errs))
 	}
-	r.log.Debug("evaluated", "from", from.UTC(), "to", to.UTC(), "duration", took, "signals_active", nActive,
+	r.log.DebugContext(ctx, "evaluated", "from", from.UTC(), "to", to.UTC(), "duration", took, "signals_active", nActive,
 		"signals_opened", len(res.Opened), "signals_closed", len(res.Closed), "candidates_open", len(r.corr.Open()), "errors", len(errs))
 	r.m.observe(res, started, to, r.engine.Active(), r.corr.Open(), r.intake)
 	r.update(func(s *Status) {
@@ -458,10 +552,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 	})
 	if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
-		r.logs.store.Warn("store", "err", err)
+		r.logs.store.WarnContext(ctx, "store", "err", err)
 	}
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
-		r.saveState(ctx)
+		sctx, sspan := tracing.Start(ctx, "save state")
+		r.saveState(sctx)
+		sspan.End()
 	}
 	r.maybeSummarise(r.clk.Now())
 }
@@ -491,7 +587,7 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 			withFindings++
 			f.End = c.End
 			if err := r.st.SaveFinding(ctx, f, nil, r.clk.Now()); err != nil {
-				r.logs.store.Warn("store", "finding", f.Short(), "err", err)
+				r.logs.store.WarnContext(ctx, "store", "finding", f.Short(), "err", err)
 			}
 			if c.AnnotationID != 0 {
 				r.annotateWith(ctx, c.Candidate, c.AnnotationID, &f)
@@ -502,9 +598,9 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 			}
 		default:
 			// Rewriting the annotation without its finding would drop the verdict; leave it open-ended instead.
-			r.logs.store.Warn("store", "candidate", c.ID, "err", err)
+			r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
 		}
-		r.logs.correlate.Debug("candidate left open ended", "candidate", c.ID, "end", c.End.UTC(), "signals_active", c.Active(),
+		r.logs.correlate.DebugContext(ctx, "candidate left open ended", "candidate", c.ID, "end", c.End.UTC(), "signals_active", c.Active(),
 			"finding_kept", err == nil, "annotation", c.AnnotationID)
 	}
 	if len(open) > 0 {
@@ -516,25 +612,25 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 
 // unannotate removes the annotation of a candidate that was folded into another.
 func (r *Runner) unannotate(ctx context.Context, candidate string, id int64) {
-	if r.ann != nil && r.annotationOK(candidate, r.ann.Delete(ctx, id)) {
+	if r.ann != nil && r.annotationOK(ctx, candidate, r.ann.Delete(ctx, id)) {
 		r.m.annotations.Inc()
-		r.logs.annotate.Debug("annotation written", "candidate", candidate, "annotation", id, "action", "deleted")
+		r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", candidate, "annotation", id, "action", "deleted")
 	}
 }
 
 // annotationOK reports whether an annotation write succeeded. A credential that may not write annotations turns
 // them off, once, with a hint.
-func (r *Runner) annotationOK(candidate string, err error) bool {
+func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) bool {
 	if code := conn.StatusCode(err); code == 401 || code == 403 {
 		r.ann = nil
 		msg := "off: the Grafana credential may not write annotations; set sources.grafana.annotations_http_config to a token with the Editor role"
-		r.logs.annotate.Error("annotations turned off", "reason", msg, "err", err)
+		r.logs.annotate.ErrorContext(ctx, "annotations turned off", "reason", msg, "err", err)
 		r.update(func(s *Status) { s.Annotations = msg })
 		return false
 	}
 	if err != nil {
 		r.m.annotationErrors.Inc()
-		r.logs.annotate.Warn("annotation", "candidate", candidate, "err", err)
+		r.logs.annotate.WarnContext(ctx, "annotation", "candidate", candidate, "err", err)
 		return false
 	}
 	return true
@@ -542,7 +638,7 @@ func (r *Runner) annotationOK(candidate string, err error) bool {
 
 func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
 	if err := r.st.SaveCandidate(ctx, c, r.annotated[c.ID].id, r.clk.Now()); err != nil {
-		r.logs.store.Warn("store", "candidate", c.ID, "err", err)
+		r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
 	}
 }
 
@@ -564,18 +660,18 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 	} else {
 		err = r.ann.Update(ctx, id, c, f)
 	}
-	if !r.annotationOK(c.ID, err) {
+	if !r.annotationOK(ctx, c.ID, err) {
 		return
 	}
 	r.m.annotations.Inc()
-	r.logs.annotate.Debug("annotation written", "candidate", c.ID, "annotation", id, "action", action, "with_finding", f != nil,
+	r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", c.ID, "annotation", id, "action", action, "with_finding", f != nil,
 		"ended", !c.Open())
 	r.annIDs[c.ID] = id
 	if c.Open() {
 		r.annotated[c.ID] = annotated{id: id, signals: len(c.Signals)}
 	}
 	if err := r.st.SaveCandidate(ctx, c, id, r.clk.Now()); err != nil {
-		r.logs.store.Warn("store", "candidate", c.ID, "err", err)
+		r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
 	}
 }
 
@@ -587,10 +683,10 @@ func (r *Runner) saveState(ctx context.Context) {
 	started := time.Now()
 	templates, known := r.intake.State()
 	if err := r.st.SaveTemplates(ctx, templates, known); err != nil {
-		r.logs.store.Warn("store", "err", err)
+		r.logs.store.WarnContext(ctx, "store", "err", err)
 		return
 	}
-	r.logs.store.Debug("state saved", "templates", len(templates), "known", len(known), "duration", time.Since(started))
+	r.logs.store.DebugContext(ctx, "state saved", "templates", len(templates), "known", len(known), "duration", time.Since(started))
 }
 
 func (r *Runner) update(fn func(*Status)) {

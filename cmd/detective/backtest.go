@@ -27,9 +27,10 @@ import (
 	"github.com/Scrin/detective/internal/source/loki"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
-func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
+func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err error) {
 	fs := newFlagSet("backtest")
 	configPath := configFlag(fs)
 	fromFlag := fs.String("from", "", "start, as 2006-01-02 or RFC 3339 (default: 7 days before -to)")
@@ -46,6 +47,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx, end := traceCommand(ctx, cfg, "backtest")
+	defer func() { end(err) }()
+	ctx = tracing.Bulk(ctx) // days of history: the backends' spans would make the trace too big to keep
 	if cfg.Sources.Prometheus == nil {
 		return errors.New("the config has no sources.prometheus, which the detectors read")
 	}
@@ -261,7 +265,7 @@ type backendLoad struct {
 	Time     time.Duration `json:"time"` // summed over requests, some of which ran at once
 }
 
-func (q *queryLoad) observe(backend string, took time.Duration, err error) {
+func (q *queryLoad) observe(_ context.Context, backend string, took time.Duration, err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.Backends == nil {

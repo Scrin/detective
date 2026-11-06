@@ -22,6 +22,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/tempo"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // replaySettle is when a replayed candidate is triaged: as long after it opened as the live loop waits.
@@ -92,13 +93,16 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 			}
 		}
 		started := time.Now()
-		pack := builder.Build(ctx, c, others, at)
-		cs, err := triager.Triage(ctx, c, pack, cfg.Notify.Alertmanager.LLMMaxSeverity)
+		tctx, span := triager.StartTriage(ctx, c)
+		pack := builder.Build(tctx, c, others, at)
+		cs, err := triager.Triage(tctx, c, pack, cfg.Notify.Alertmanager.LLMMaxSeverity)
+		agent.EndTriage(span, cs, err)
 		r := replayed{Candidate: c.ID, At: at, Case: cs, Took: time.Since(started)}
 		if err != nil {
 			r.Error = err.Error()
 		} else {
 			f := finding.New(c, cs)
+			f.TraceID = tracing.TraceID(tctx)
 			r.Finding = &replayFinding{Finding: f, Notify: f.Notifiable(cfg.Notify.Alertmanager.MinSeverity)}
 		}
 		out = append(out, r)

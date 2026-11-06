@@ -8,6 +8,7 @@ package check
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/Scrin/detective/internal/clock"
@@ -20,6 +21,15 @@ import (
 type Checker struct {
 	cfg   *config.Config
 	clock clock.Clock
+	// Getenv reads the OTEL_* variables, which configure tracing without a tracing section; nil is os.Getenv.
+	Getenv func(string) string
+}
+
+func (c *Checker) getenv() func(string) string {
+	if c.Getenv != nil {
+		return c.Getenv
+	}
+	return os.Getenv
 }
 
 // New returns a Checker for cfg.
@@ -62,6 +72,9 @@ func (c *Checker) Run(ctx context.Context) *report.Report {
 
 	if c.cfg.LLM != nil {
 		rep.Sections = append(rep.Sections, c.checkLLM(ctx, c.cfg.LLM))
+	}
+	if res := c.checkTracing(ctx); res != nil {
+		rep.Sections = append(rep.Sections, res)
 	}
 	if c.cfg.Server.WebUI {
 		rep.Sections = append(rep.Sections, webUI(c.cfg.Server))

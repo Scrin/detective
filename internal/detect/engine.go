@@ -11,10 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // Source answers range queries. query.Metrics and query.Logs are the real ones; tests and the injector have their
@@ -154,6 +158,7 @@ type Skipped struct {
 
 // Prune drops signals whose required metric has no series at t, and returns them.
 func (e *Engine) Prune(ctx context.Context, t time.Time) []Skipped {
+	ctx = tracing.Bulk(ctx) // counting every series of a metric
 	var skipped []Skipped
 	kept := e.watches[:0]
 	for _, w := range e.watches {
@@ -209,9 +214,12 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			var r Result
-			if err := w.evaluate(ctx, w.src, first, last, &r); err != nil {
+			ctx, span := tracing.Start(ctx, "detect "+w.sig.Name, trace.WithAttributes(tracing.Signal.String(w.sig.Name)))
+			err := w.evaluate(ctx, w.src, first, last, &r)
+			if err != nil {
 				r.Errors = append(r.Errors, fmt.Errorf("%s: %w", w.sig.Name, err))
 			}
+			endDetect(span, len(w.series), r, err)
 			mu.Lock()
 			res.Opened = append(res.Opened, r.Opened...)
 			res.Closed = append(res.Closed, r.Closed...)
@@ -225,12 +233,42 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 	sort.SliceStable(res.Closed, func(i, j int) bool { return res.Closed[i].End.Before(res.Closed[j].End) })
 	sort.SliceStable(res.Changes, func(i, j int) bool { return res.Changes[i].At.Before(res.Changes[j].At) })
 	for _, sig := range res.Opened {
-		e.log.Info("signal opened", signalAttrs(sig)...)
+		e.log.InfoContext(ctx, "signal opened", signalAttrs(sig)...)
 	}
 	for _, sig := range res.Closed {
-		e.log.Info("signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
+		e.log.InfoContext(ctx, "signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
 	}
 	return res
+}
+
+// endDetect ends a signal's span: its series, the signals that opened and closed, as events, and whether it failed.
+func endDetect(span trace.Span, series int, r Result, err error) {
+	if span.IsRecording() {
+		span.SetAttributes(tracing.Series.Int(series))
+		for _, sig := range r.Opened {
+			span.AddEvent("signal opened", trace.WithAttributes(signalEventAttrs(sig)...))
+		}
+		for _, sig := range r.Closed {
+			span.AddEvent("signal closed", trace.WithAttributes(append(signalEventAttrs(sig), attribute.String("detective.end", sig.End.UTC().Format(time.RFC3339)))...))
+		}
+		tracing.Fail(span, err)
+	}
+	span.End()
+}
+
+// signalEventAttrs are what a span event says about a signal.
+func signalEventAttrs(sig Signal) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String("detective.signal.id", sig.ID), attribute.String("detective.detector", sig.Detector),
+		attribute.String("detective.entity", sig.Entity.String()), attribute.String("detective.start", sig.Start.UTC().Format(time.RFC3339)),
+		attribute.Bool("detective.critical", sig.Critical), attribute.String("detective.summary", sig.Summary),
+	}
+	for k, v := range map[string]float64{"detective.value": sig.Value, "detective.baseline": sig.Baseline, "detective.score": sig.Score} {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			attrs = append(attrs, attribute.Float64(k, v))
+		}
+	}
+	return attrs
 }
 
 // signalAttrs are what the log says about a signal.
@@ -416,14 +454,18 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	histTo := last.Truncate(set.HistoryStep)
 	if !histFrom.After(histTo) {
 		started := time.Now()
-		ss, err := src.Range(ctx, w.query, histFrom, histTo, set.HistoryStep)
+		hctx := ctx
+		if w.histEnd.IsZero() {
+			hctx = tracing.Bulk(ctx) // the baselines' whole history
+		}
+		ss, err := src.Range(hctx, w.query, histFrom, histTo, set.HistoryStep)
 		if err != nil {
 			return fmt.Errorf("history: %w", err)
 		}
 		ss = w.perEntity(ss)
 		initial := w.histEnd.IsZero()
 		if initial {
-			w.log.Debug("baselines read", "series", len(ss), "from", histFrom.UTC(), "to", histTo.UTC(), "duration", time.Since(started))
+			w.log.DebugContext(ctx, "baselines read", "series", len(ss), "from", histFrom.UTC(), "to", histTo.UTC(), "duration", time.Since(started))
 		}
 		for _, q := range ss {
 			s := w.get(q.Labels)
@@ -462,7 +504,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 			continue
 		}
 		if !known {
-			w.log.Debug("series appeared", "series", s.key, "entity", s.entity.String())
+			w.log.DebugContext(ctx, "series appeared", "series", s.key, "entity", s.entity.String())
 		}
 		v := make([]float64, steps)
 		for i := range v {
@@ -488,7 +530,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 			if v, ok := values[s]; ok {
 				x = v[i]
 			}
-			w.step(s, t, x, res)
+			w.step(ctx, s, t, x, res)
 		}
 		if w.sig.VersionLabel != "" {
 			w.trackVersions(t, i, ordered, values, res)
@@ -499,7 +541,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	for key, s := range w.series {
 		s.hist.trim(last.Add(-retain))
 		if s.hist.empty() && last.Sub(s.lastSeen) > retain && !s.active() {
-			w.log.Debug("series gone", "series", s.key, "entity", s.entity.String(), "last_seen", s.lastSeen.UTC())
+			w.log.DebugContext(ctx, "series gone", "series", s.key, "entity", s.entity.String(), "last_seen", s.lastSeen.UTC())
 			delete(w.series, key)
 		}
 	}

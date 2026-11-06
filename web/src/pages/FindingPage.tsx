@@ -203,6 +203,12 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
               <dd className="font-mono break-all text-zinc-300">{f.model || '—'}</dd>
               <dt className="text-zinc-500">Prompt</dt>
               <dd className="font-mono text-zinc-300">{f.prompt || '—'}</dd>
+              {f.trace_id && (
+                <>
+                  <dt className="text-zinc-500">Trace</dt>
+                  <dd className="font-mono break-all text-zinc-300">{f.trace_id}</dd>
+                </>
+              )}
               {cs && (
                 <>
                   <dt className="text-zinc-500">LLM</dt>

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/source/loki"
 )
@@ -110,11 +112,13 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 		return err
 	}
 	// Loki's end is inclusive for metric queries, like Prometheus's.
+	sctx, span := startSpan(ctx, BackendLoki, "range", q, start, end, step)
 	started := time.Now()
-	res, err := l.api.MetricRange(ctx, q, start, end, step)
-	l.Observe.observe(BackendLoki, started, err)
+	res, err := l.api.MetricRange(sctx, q, start, end, step)
+	l.Observe.observe(sctx, BackendLoki, started, err)
 	l.release()
-	logRequest(ctx, l.Log, request{
+	endSpan(span, len(res), err)
+	logRequest(sctx, l.Log, request{
 		backend: BackendLoki, kind: "range", query: q, start: start, end: end, step: step,
 		took: time.Since(started), results: len(res), err: err,
 	})
@@ -168,15 +172,18 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 			return nil, false, err
 		}
 		page := min(size, limit-len(lines))
+		sctx, span := startSpan(ctx, BackendLoki, "logs", selector, cur, end, 0)
+		span.SetAttributes(attribute.Int("detective.query.limit", page))
 		started := time.Now()
-		streams, err := l.api.Logs(ctx, selector, cur, end, page)
-		l.Observe.observe(BackendLoki, started, err)
+		streams, err := l.api.Logs(sctx, selector, cur, end, page)
+		l.Observe.observe(sctx, BackendLoki, started, err)
 		l.release()
 		n := 0
 		for _, st := range streams {
 			n += len(st.Values)
 		}
-		logRequest(ctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: cur, end: end, took: time.Since(started), results: n, err: err})
+		endSpan(span, n, err)
+		logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: cur, end: end, took: time.Since(started), results: n, err: err})
 		if err != nil {
 			if !tooBig(ctx, err) || page <= minPage {
 				return nil, false, err

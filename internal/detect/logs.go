@@ -11,12 +11,16 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/stats"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // Detectors that work on log lines rather than series.
@@ -319,6 +323,7 @@ func (in *Intake) Templates() int { return in.miner.Len() }
 
 // Seed reads history from `from` to `to` to learn the usual templates and rates, without raising signals.
 func (in *Intake) Seed(ctx context.Context, from, to time.Time) error {
+	ctx = tracing.Bulk(ctx)
 	in.warm = to
 	var res Result
 	return in.read(ctx, from, to, &res, false)
@@ -336,10 +341,10 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	in.resolve(to, &res)
 	in.expire(to, &res)
 	for _, sig := range res.Opened {
-		in.Log.Info("signal opened", signalAttrs(sig)...)
+		in.Log.InfoContext(ctx, "signal opened", signalAttrs(sig)...)
 	}
 	for _, sig := range res.Closed {
-		in.Log.Info("signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
+		in.Log.InfoContext(ctx, "signal closed", append(signalAttrs(sig), "end", sig.End.UTC(), "duration", sig.End.Sub(sig.Start))...)
 	}
 	return res
 }
@@ -354,27 +359,37 @@ func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, sig
 		}
 		limit := max(1, int(end.Sub(start).Minutes())) * maxLinesPerMinute
 		for _, sc := range in.scopes {
-			started := time.Now()
-			lines, truncated, err := in.src.Lines(ctx, sc.Logs, start, end, limit)
-			if err != nil {
-				return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
-			}
-			in.Lines += len(lines)
-			if truncated {
-				in.Truncated++
-			}
 			phase := "live"
 			if !signal {
 				phase = "history"
 			}
-			in.Log.Debug("logs read", "scope", sc.Name, "phase", phase, "from", start.UTC(), "to", end.UTC(), "lines", len(lines),
+			sctx, span := tracing.Start(ctx, "read logs "+sc.Name, trace.WithAttributes(tracing.LogScope.String(sc.Name), tracing.Phase.String(phase),
+				tracing.From.String(start.UTC().Format(time.RFC3339)), tracing.To.String(end.UTC().Format(time.RFC3339))))
+			started := time.Now()
+			lines, truncated, err := in.src.Lines(sctx, sc.Logs, start, end, limit)
+			if err != nil {
+				tracing.Fail(span, err)
+				span.End()
+				return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
+			}
+			span.SetAttributes(tracing.Lines.Int(len(lines)), attribute.Bool("detective.truncated", truncated))
+			in.Lines += len(lines)
+			if truncated {
+				in.Truncated++
+			}
+			in.Log.DebugContext(sctx, "logs read", "scope", sc.Name, "phase", phase, "from", start.UTC(), "to", end.UTC(), "lines", len(lines),
 				"truncated", truncated, "duration", time.Since(started))
+			opened := len(res.Opened)
 			for _, l := range lines {
 				if signal {
 					in.expire(l.T, res)
 				}
 				in.line(l, res, signal)
 			}
+			for _, sig := range res.Opened[opened:] {
+				span.AddEvent("signal opened", trace.WithAttributes(signalEventAttrs(sig)...))
+			}
+			span.End()
 		}
 	}
 	return nil

@@ -12,6 +12,8 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/tracing"
+	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
 
 // synth is a metrics source whose series are functions of time, keyed by query.
@@ -430,5 +432,37 @@ func TestVersionChangesAndReloads(t *testing.T) {
 	}
 	if r.Kind != detect.ChangeReload || !r.At.Equal(reload) {
 		t.Errorf("reload = %+v", r)
+	}
+}
+
+// TestEvaluationSpans traces each signal of an evaluation in a span of its own, under the evaluation's, with the
+// signals that opened and closed as events.
+func TestEvaluationSpans(t *testing.T) {
+	rec := tracingtest.Record(t)
+	spikeAt := day.Add(14 * time.Hour)
+	src := synth{"load": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		v := daily(t, helsinki)
+		if !t.Before(spikeAt) && t.Before(spikeAt.Add(30*time.Minute)) {
+			v *= 3
+		}
+		return v, true
+	}}}}
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	e := detect.New(settings(), detect.Sources{Metrics: src}, mapping, []config.Signal{signal("load", config.DetectorDeviation), signal("quiet", config.DetectorDeviation)}, nil)
+	ctx, ev := tracing.Start(t.Context(), tracing.EvaluationSpan)
+	e.Evaluate(ctx, day, day.Add(24*time.Hour))
+	ev.End()
+	for _, name := range []string{"detect load", "detect quiet"} {
+		s := tracingtest.Named(rec, name)
+		if len(s) != 1 || s[0].Parent().SpanID() != ev.SpanContext().SpanID() || tracingtest.Attr(s[0], "detective.signal") != name[len("detect "):] {
+			t.Fatalf("%s: %v", name, s)
+		}
+	}
+	var events []string
+	for _, e := range tracingtest.Named(rec, "detect load")[0].Events() {
+		events = append(events, e.Name)
+	}
+	if strings.Join(events, ", ") != "signal opened, signal closed" {
+		t.Errorf("events = %v", events)
 	}
 }

@@ -11,8 +11,10 @@ import (
 
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // Point is one sample.
@@ -33,13 +35,36 @@ const (
 	BackendLoki       = "loki"
 )
 
-// Observer is told about each request the query layer sends, so the load Detective adds can be measured.
-type Observer func(backend string, took time.Duration, err error)
+// Observer is told about each request the query layer sends, so the load Detective adds can be measured. ctx is the
+// request's, inside its span.
+type Observer func(ctx context.Context, backend string, took time.Duration, err error)
 
-func (o Observer) observe(backend string, started time.Time, err error) {
+func (o Observer) observe(ctx context.Context, backend string, started time.Time, err error) {
 	if o != nil {
-		o(backend, time.Since(started), err)
+		o(ctx, backend, time.Since(started), err)
 	}
+}
+
+// startSpan starts the span of one request: a query of kind to backend over [start, end].
+func startSpan(ctx context.Context, backend, kind, q string, start, end time.Time, step time.Duration) (context.Context, trace.Span) {
+	ctx, span := tracing.Start(ctx, "query "+backend)
+	if span.IsRecording() {
+		span.SetAttributes(tracing.Backend.String(backend), tracing.QueryKind.String(kind), tracing.Query.String(q),
+			tracing.QueryStart.String(start.UTC().Format(time.RFC3339)), tracing.QueryEnd.String(end.UTC().Format(time.RFC3339)))
+		if step > 0 {
+			span.SetAttributes(tracing.QueryStep.String(step.String()))
+		}
+	}
+	return ctx, span
+}
+
+// endSpan ends a request's span with what it returned.
+func endSpan(span trace.Span, results int, err error) {
+	if err == nil {
+		span.SetAttributes(tracing.Results.Int(results))
+	}
+	tracing.Fail(span, err)
+	span.End()
 }
 
 // slowQuery is how long a query takes before it's logged at DEBUG rather than TRACE.
@@ -156,13 +181,15 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 		return nil, ctx.Err()
 	}
 	defer func() { <-m.sem }()
+	ctx, span := startSpan(ctx, BackendPrometheus, "range", q, r.Start, r.End, r.Step)
 	started := time.Now()
 	v, _, _, err := m.api.QueryRange(ctx, q, r)
-	m.Observe.observe(BackendPrometheus, started, err)
+	m.Observe.observe(ctx, BackendPrometheus, started, err)
 	results := 0
 	if mat, ok := v.(model.Matrix); ok {
 		results = len(mat)
 	}
+	endSpan(span, results, err)
 	logRequest(ctx, m.Log, request{
 		backend: BackendPrometheus, kind: "range", query: q, start: r.Start, end: r.End, step: r.Step,
 		took: time.Since(started), results: results, err: err,

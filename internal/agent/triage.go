@@ -9,11 +9,15 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 //go:embed prompts/triage.md
@@ -143,7 +147,7 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		for _, it := range p.Items {
 			kinds[it.Kind]++
 		}
-		log.Debug("triage started", "candidate", c.ID, "evidence", len(p.Items), "evidence_kinds", kinds,
+		log.DebugContext(ctx, "triage started", "candidate", c.ID, "evidence", len(p.Items), "evidence_kinds", kinds,
 			"evidence_bytes", len(p.String()), "native_tools", native)
 	}
 	v, err := t.converse(ctx, cs, native)
@@ -151,21 +155,39 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		cs.Error = err.Error()
 		return cs, err
 	}
+	if err := t.verify(ctx, cs, v, p, c, maxLLM); err != nil {
+		cs.Error = err.Error()
+		return cs, err
+	}
+	return cs, nil
+}
+
+// verify checks the answer, asks once for a repair when it's unusable, and keeps what the evidence bears out.
+func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (err error) {
+	ctx, span := tracing.Start(ctx, "verify")
+	defer func() {
+		span.SetAttributes(tracing.Problems.StringSlice(cs.Problems))
+		tracing.End(span, &err)
+	}()
 	if problems := check(v); len(problems) > 0 {
 		cs.Problems = append(cs.Problems, problems...)
+		span.AddEvent("repair asked", trace.WithAttributes(tracing.Problems.StringSlice(problems)))
 		v, err = t.repair(ctx, cs, problems)
 		if err != nil {
-			cs.Error = err.Error()
-			return cs, err
+			return err
 		}
 	}
 	cs.Answer = v
 	kept, notes := Verify(*v, p, c, maxLLM)
 	cs.Verdict, cs.Problems = &kept, append(cs.Problems, notes...)
-	for _, problem := range cs.Problems {
-		t.log().Debug("verifier", "candidate", c.ID, "problem", problem)
+	if v.Severity != kept.Severity {
+		span.SetAttributes(attribute.String("detective.severity.asked", v.Severity), tracing.Severity.String(kept.Severity))
 	}
-	return cs, nil
+	span.SetAttributes(attribute.Int("detective.causes.kept", len(kept.Causes)), attribute.Int("detective.causes.asked", len(v.Causes)))
+	for _, problem := range cs.Problems {
+		t.log().DebugContext(ctx, "verifier", "candidate", c.ID, "problem", problem)
+	}
+	return nil
 }
 
 func (t *Triager) log() *slog.Logger { return logging.Or(t.Log) }
@@ -278,11 +300,22 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 }
 
 // run calls one tool and records its answer as evidence.
-func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) string {
+func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) (answer string) {
 	cs.ToolCalls++
+	ctx, span := toolSpan(ctx, call.Function.Name, call.ID, call.Function.Arguments)
 	started := time.Now()
 	out, err := t.tools.Call(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
-	t.log().Debug("tool call", "candidate", cs.Candidate, "tool", call.Function.Name, "arguments", trim(call.Function.Arguments, 300),
+	defer func() {
+		if tracing.CaptureContent() {
+			span.SetAttributes(tracing.GenAIToolRes.String(answer))
+		}
+		if err != nil {
+			span.SetAttributes(tracing.ErrorType.String("tool_error"))
+		}
+		tracing.Fail(span, err)
+		span.End()
+	}()
+	t.log().DebugContext(ctx, "tool call", "candidate", cs.Candidate, "tool", call.Function.Name, "arguments", trim(call.Function.Arguments, 300),
 		"result_bytes", len(out), "duration", time.Since(started), "err", err)
 	if err != nil {
 		out = "error: " + err.Error()

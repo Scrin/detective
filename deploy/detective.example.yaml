@@ -21,6 +21,18 @@ log:
   # components: { llm: debug, query: trace }   # levels for single components; the README lists them
   summary_every: 1h # an INFO line summing up the period; 0 turns it off
 
+# Detective's own traces, as OTLP/HTTP (protobuf). Omit to leave tracing off, or to use the OTEL_* variables instead.
+tracing:
+  endpoint: https://otlp.example.com # /v1/traces is appended
+  http_config:
+    basic_auth: { username: detective, password_file: /run/secrets/otlp_password }
+  resource_attributes: { host.name: host1.example.com, deployment.environment.name: production }
+  sampling: 1 # share of the traces Detective starts itself; a caller's sampling decision is followed
+  evaluation_sampling: 1 # share of the every-minute evaluation traces, the bulk of the spans
+  propagate: true # send W3C trace context with every request, so the backends' spans join Detective's traces
+  capture_llm_content: true # the LLM's messages on spans, redacted as sent; Tempo cuts attributes over 2 KB by default
+  timeout: 10s
+
 sources:
   # Each source is reached directly at url, or through Grafana's datasource proxy with grafana_datasource_uid.
   loki:
@@ -113,6 +125,7 @@ llm:
   timeout: 3m
   max_tool_rounds: 3 # read-only queries triage may make before it answers; 0 for none
   features: { tools: prompt, response_format: none } # `detective probe` tells what the endpoint supports
+  # provider_name: example   # the provider in traces (gen_ai.provider.name); default: base_url's host
   # extra_body passes provider options through, for example:
   # extra_body: { chat_template_kwargs: { enable_thinking: false } }
   # classify_extra_body: { chat_template_kwargs: { enable_thinking: false } }   # for classification only

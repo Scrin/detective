@@ -17,6 +17,7 @@ describe('FindingPage', () => {
     expect(screen.getByText(d.finding.problems![0]!)).toBeInTheDocument()
     expect(screen.getByText(d.candidate!.signals[1]!.summary)).toBeInTheDocument()
     expect(screen.getByText(d.past[0]!.verdict.title)).toBeInTheDocument()
+    expect(screen.getByText(d.finding.trace_id!)).toBeInTheDocument()
 
     // A cause's evidence chip opens that item; redaction placeholders show as they are.
     expect(screen.queryByText(/<ip:3f2a9c>/)).not.toBeInTheDocument()

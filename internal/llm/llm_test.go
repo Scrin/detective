@@ -16,6 +16,8 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/report"
+	"github.com/Scrin/detective/internal/tracing"
+	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
 
 // fakeLLM is an OpenAI-compatible server. capable models honour tools, response_format and the thinking switch;
@@ -266,3 +268,57 @@ func TestBurst(t *testing.T) {
 }
 
 func writeFile(path, content string) error { return os.WriteFile(path, []byte(content), 0o600) }
+
+// TestChatSpan records a request as the GenAI conventions describe a chat: the model, the tokens, a retry as an
+// event, each attempt's HTTP request under it, and the messages as sent and received while they're captured.
+func TestChatSpan(t *testing.T) {
+	rec := tracingtest.Record(t)
+	clk := clock.NewManual(time.Unix(0, 0))
+	c := newClient(t, &fakeLLM{fail: 1, failStatus: 503, capable: true}, clk, "  requests_per_minute: 0\n  provider_name: example\n")
+	var observed []string
+	c.Observe = func(ctx context.Context, purpose string, _ time.Duration, err error) {
+		observed = append(observed, purpose+" "+tracing.TraceID(ctx))
+	}
+	req := llm.Request{Model: "m", Purpose: "triage", Messages: []llm.Message{{Role: "system", Content: "You triage."}, {Role: "user", Content: "hi"}}}
+	if _, err := c.Chat(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	chats := tracingtest.Named(rec, "chat m")
+	if len(chats) != 1 {
+		t.Fatalf("spans: %v", rec.Ended())
+	}
+	s := chats[0]
+	for k, want := range map[string]string{
+		"gen_ai.operation.name": "chat", "gen_ai.provider.name": "example", "gen_ai.request.model": "m", "gen_ai.response.model": "m",
+		"gen_ai.usage.input_tokens": "20", "gen_ai.usage.output_tokens": "250", "detective.llm.purpose": "triage",
+		"gen_ai.response.finish_reasons": `["stop"]`, "http.request.resend_count": "1",
+		"gen_ai.system_instructions": `[{"type":"text","content":"You triage."}]`,
+		"gen_ai.input.messages":      `[{"role":"user","parts":[{"type":"text","content":"hi"}]}]`,
+	} {
+		if got := tracingtest.Attr(s, k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if out := tracingtest.Attr(s, "gen_ai.output.messages"); !strings.Contains(out, `"type":"reasoning"`) || !strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Errorf("gen_ai.output.messages = %s", out)
+	}
+	if evs := s.Events(); len(evs) != 1 || evs[0].Name != "retry" {
+		t.Errorf("events = %v, want the retry", evs)
+	}
+	if posts := tracingtest.Named(rec, "POST llm"); len(posts) != 2 || posts[0].Parent().SpanID() != s.SpanContext().SpanID() {
+		t.Errorf("HTTP spans = %v, want both attempts under the chat", posts)
+	}
+	if len(observed) != 1 || observed[0] != "triage "+s.SpanContext().TraceID().String() {
+		t.Errorf("observed = %v", observed)
+	}
+
+	// Without capture, the span has no messages.
+	tracing.Configure(true, true, false)
+	if _, err := c.Chat(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	last := tracingtest.Named(rec, "chat m")[1]
+	if tracingtest.Attr(last, "gen_ai.input.messages") != "" || tracingtest.Attr(last, "gen_ai.output.messages") != "" {
+		t.Error("messages captured with capture off")
+	}
+}

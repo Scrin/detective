@@ -14,6 +14,7 @@ import (
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
 
 // calls answers with a tool call first, then with whatever the rest of the replies say.
@@ -151,5 +152,51 @@ func TestVerify(t *testing.T) {
 	v = agent.Verdict{Verdict: "anomaly", Severity: "critical", Causes: []agent.Cause{{Text: "x", Evidence: []string{"E1"}}}}
 	if kept, _ := agent.Verify(v, p, candidate(true), config.SeverityWarning); kept.Severity != "critical" {
 		t.Errorf("severity %s, want critical", kept.Severity)
+	}
+}
+
+// TestTriageSpans traces a triage as an agent: gathering the evidence, the tool it called and the verifier go under
+// it, and it ends with the verdict.
+func TestTriageSpans(t *testing.T) {
+	rec := tracingtest.Record(t)
+	answer := `{"verdict":"anomaly","severity":"critical","confidence":"high","title":"Disk on web1 filling",` +
+		`"summary":"The root disk on web1 is 91.2% full.","causes":[{"text":"It's 91.2% full","evidence":["E1"],"quotes":["91.2% full"]}],"next_checks":[]}`
+	c := &calls{fake: fake{replies: []string{answer}}, toolName: "query_metrics", toolArgs: `{"query":"node_filesystem_avail_bytes"}`}
+	tr := triager(t, c, config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema})
+	r, _ := redact.New(nil, nil)
+	cand := candidate(false)
+	ctx, span := tr.StartTriage(t.Context(), cand)
+	p := (&agent.Builder{Sources: detect.Sources{Metrics: series{}}, Redact: r, Location: time.UTC}).Build(ctx, cand, nil, now)
+	cs, err := tr.Triage(ctx, cand, p, config.SeverityWarning)
+	agent.EndTriage(span, cs, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := tracingtest.Named(rec, "invoke_agent triage")
+	if len(root) != 1 {
+		t.Fatalf("spans: %v", rec.Ended())
+	}
+	a := root[0]
+	for k, want := range map[string]string{
+		"gen_ai.operation.name": "invoke_agent", "detective.candidate": "c1", "detective.verdict": "anomaly", "detective.severity": "warning",
+		"detective.tool_calls": "1",
+	} {
+		if got := tracingtest.Attr(a, k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	for _, name := range []string{"build evidence", "execute_tool query_metrics", "verify"} {
+		s := tracingtest.Named(rec, name)
+		if len(s) != 1 || s[0].Parent().SpanID() != a.SpanContext().SpanID() {
+			t.Errorf("%s isn't under the agent's span: %v", name, s)
+		}
+	}
+	tool := tracingtest.Named(rec, "execute_tool query_metrics")[0]
+	if tracingtest.Attr(tool, "gen_ai.tool.call.arguments") != `{"query":"node_filesystem_avail_bytes"}` ||
+		!strings.Contains(tracingtest.Attr(tool, "gen_ai.tool.call.result"), "min 10") {
+		t.Errorf("tool span = %v", tool.Attributes())
+	}
+	if v := tracingtest.Named(rec, "verify")[0]; tracingtest.Attr(v, "detective.severity.asked") != "critical" {
+		t.Errorf("verify span = %v, want the lowered severity", v.Attributes())
 	}
 }

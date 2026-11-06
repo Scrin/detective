@@ -79,7 +79,7 @@ log:
   summary_every: 1h        # 0 turns the summary off
 ```
 
-The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`, `annotate`, `server` and `store`. `-log-level` overrides `log.level`.
+The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`, `annotate`, `server`, `store` and `tracing`. `-log-level` overrides `log.level`.
 
 Levels can change while Detective runs, without a restart: on the web UI's Status page, or with `PUT /api/log`, which needs the same auth as the rest of `/api`. A change reverts to the configured levels by itself, after an hour unless the request says otherwise and after a day at most, so a forgotten TRACE can't fill the disk:
 
@@ -93,6 +93,59 @@ Secrets are never logged. Neither are feedback notes, which can name people: a f
 ```logql
 {container="detective"} | json | level=~"NOTICE|WARN|ERROR|CRITICAL"   # what needs a look
 {container="detective"} | json | msg="summary"                         # the hourly summaries
+```
+
+## Tracing
+
+Detective can record its own work as OpenTelemetry traces and send them over OTLP/HTTP (protobuf) to Tempo, an OpenTelemetry Collector or anything else that takes OTLP. It's off by default.
+
+```yaml
+tracing:
+  endpoint: https://otlp.example.com   # /v1/traces is appended
+  http_config:                         # as for every connection: Basic auth, mTLS, headers, proxies
+    basic_auth: { username: detective, password_file: /run/secrets/otlp_password }
+  resource_attributes:                 # service.name, service.version and service.instance.id are set for you
+    host.name: host1.example.com
+    deployment.environment.name: production
+  # sampling: 1               # share of the traces Detective starts itself; a caller's decision is followed
+  # evaluation_sampling: 1    # share of the every-minute evaluation traces, the bulk of the spans
+  # propagate: true           # send W3C trace context with every request Detective makes
+  # capture_llm_content: true # the LLM's messages on spans, redacted as sent, and its replies
+```
+
+Without a `tracing` section, the standard variables work instead: `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate and key, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER` and its argument, and `OTEL_SDK_DISABLED`. The section wins when both are there. Only the `http/protobuf` protocol is supported: Detective carries no gRPC. `detective check` tests the endpoint with an empty export.
+
+**What's traced:**
+
+| Trace | What's in it |
+|---|---|
+| `evaluate`, every minute | A `detect <signal>` span per signal with its queries under it, signals opened, closed and held back as events; `read logs <scope>` per scope; `correlate`; the annotation writes and notifications |
+| `invoke_agent triage`, per candidate | `build evidence`, a `chat <model>` span per LLM request, `execute_tool <name>` per tool call with its queries, and `verify`; it ends with the verdict. Linked to the evaluation that found the candidate |
+| `classify templates` | The batch of log templates and the `chat` span that classified them |
+| `start` | Opening the store, pruning signals, reading log history, ending candidates left open |
+| HTTP requests | A SERVER span per API and web UI request, named by route; `/healthz` and `/metrics` aren't traced |
+| CLI commands | `backtest`, `investigate`, `check`, `discover` and `probe` each make one trace of the whole run |
+
+LLM spans follow OpenTelemetry's [GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/): `gen_ai.request.model`, token usage, finish reasons and, with `capture_llm_content`, `gen_ai.system_instructions`, `gen_ai.input.messages` and `gen_ai.output.messages`. The messages are what the provider already gets, redacted, so keeping them in your own tracing backend adds no exposure; turn it off if you'd rather not keep them. `llm.provider_name` names the provider (`gen_ai.provider.name`), by default `base_url`'s host. Retries and waits for the request limit are span events.
+
+**Joining the rest of the stack.** Every request Detective makes carries W3C `traceparent`, so a backend that traces, such as Mimir or a reverse proxy in front of it, puts its spans under Detective's: one evaluation's trace shows each query down to the storage it read. Requests to Detective that carry `traceparent`, such as from a tracing reverse proxy, continue the caller's trace and follow its sampling decision. `propagate: false` keeps the backends' traces separate.
+
+Bulk reads are the exception: the baselines' history at start, counting each signal's series, the log history read at start, and everything `backtest` reads. Their backends' spans would make one trace of tens of megabytes, more than a tracing backend keeps (Tempo drops a trace's spans past 5 MB by default, and Detective's own arrive last), so those requests carry no trace context and the backends trace them separately.
+
+**Linking:**
+
+- Log lines written inside a sampled trace carry `trace_id` and `span_id`. A Loki derived field on `"trace_id":"(\w+)"` turns them into links.
+- A finding records its triage's trace: in the API and web UI, at the end of its Grafana annotation, and as the `trace_id` annotation of its alert.
+- `detective_query_duration_seconds` and `detective_llm_request_duration_seconds` carry the trace as an exemplar. While tracing is on, `/metrics` serves the OpenMetrics format, which exemplars need; the scraper must keep them, such as Prometheus with `--enable-feature=exemplar-storage` and `send_exemplars: true` on remote write.
+
+**Volume.** On a stack of about 30 signals, an evaluation is about 100 to 150 of Detective's own spans, and the backends' spans join it: with Mimir tracing its queries, an evaluation's trace is about 1,200 spans and 1 MB. A triage is about 20 spans. LLM messages add a few megabytes a day at 25 triages and 100 classification batches. `evaluation_sampling` and `propagate` are the knobs, and `detective_spans_total` and `detective_spans_exported_total{result}` count what's recorded and sent. Export never holds up detection: spans queue, are sent in batches, and are dropped when the endpoint stays down, with a WARN at most once a minute.
+
+**Backend limits.** Tempo cuts any attribute longer than 2 KB by default (`distributor.max_attribute_bytes`), which cuts LLM messages short: a triage request is typically 10 to 50 KB. Raise it, for example to `131072`, to keep them whole. A proxy in front of the endpoint may limit the request body; Detective's batches are gzip-compressed and usually well under a megabyte.
+
+```traceql
+{ resource.service.name = "detective" && name = "evaluate" && duration > 30s }    # slow evaluations
+{ resource.service.name = "detective" && span.detective.candidate = "<id>" }     # one candidate's triage
+{ resource.service.name = "detective" && span.gen_ai.operation.name = "chat" && status = error }
 ```
 
 ## Web UI

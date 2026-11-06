@@ -90,6 +90,7 @@ func TestAPI(t *testing.T) {
 	}
 	cs.Answer = cs.Verdict
 	f := finding.New(c, cs)
+	f.TraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	c.End = c.LastActive // the candidate ended later, without its finding: a restart before Detective ended both
 	if err := st.SaveCandidate(ctx, c, 42, t0); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
@@ -123,7 +126,7 @@ type forecastState struct {
 }
 
 // step runs every detector of the watch's signal on series s at time t. x is NaN when the series has no value.
-func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
+func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res *Result) {
 	set := w.set
 	present := !math.IsNaN(x)
 	if present {
@@ -156,7 +159,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 					s.normal = 0
 				} else if s.normal++; time.Duration(s.normal)*set.Interval >= rearmAfter {
 					s.settled = false
-					w.log.Debug("deviation re-armed", "series", s.key, "entity", s.entity.String(), "at", t.UTC())
+					w.log.DebugContext(ctx, "deviation re-armed", "series", s.key, "entity", s.entity.String(), "at", t.UTC())
 				}
 			}
 			if c.active != nil {
@@ -165,7 +168,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 				}
 				s.lastDeviant = t
 				if t.Sub(s.episode) >= lastingDeviation && !s.settled {
-					w.log.Debug("deviation settled", "series", s.key, "entity", s.entity.String(), "since", s.episode.UTC(), "at", t.UTC())
+					w.log.DebugContext(ctx, "deviation settled", "series", s.key, "entity", s.entity.String(), "since", s.episode.UTC(), "at", t.UTC())
 				}
 				if t.Sub(s.episode) >= lastingDeviation {
 					s.settled, s.normal = true, 0
@@ -193,7 +196,7 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 			holds, stays, update = w.restart(s, t, x, present, res)
 			start = func(time.Time) time.Time { return s.restarts[max(0, len(s.restarts)-crashLoopRestarts)] }
 		}
-		w.logStep(s, det, t, x, holds, c.active != nil, stays)
+		w.logStep(ctx, s, det, t, x, holds, c.active != nil, stays)
 		opened, closed := c.step(t, w.persist, holds, stays, func(since time.Time) *Signal {
 			return &Signal{
 				ID:       det + "/" + w.sig.Name + "/" + s.key,
@@ -218,10 +221,10 @@ func (w *watch) step(s *series, t time.Time, x float64, res *Result) {
 }
 
 // logStep logs a series' evaluation at TRACE, and at DEBUG a near miss: a threshold crossed without the condition
-// holding, once until the series falls back below the threshold.
-func (w *watch) logStep(s *series, det string, t time.Time, x float64, holds, active, stays bool) {
-	ctx := context.Background()
-	if !w.log.Enabled(ctx, slog.LevelDebug) {
+// holding, once until the series falls back below the threshold. A near miss is also an event on the signal's span.
+func (w *watch) logStep(ctx context.Context, s *series, det string, t time.Time, x float64, holds, active, stays bool) {
+	span := trace.SpanFromContext(ctx)
+	if !w.log.Enabled(ctx, slog.LevelDebug) && !span.IsRecording() {
 		return
 	}
 	if w.log.Enabled(ctx, logging.LevelTrace) {
@@ -243,7 +246,12 @@ func (w *watch) logStep(s *series, det string, t time.Time, x float64, holds, ac
 		s.held = map[string]bool{}
 	}
 	s.held[det] = true
-	w.log.Debug("signal held back", "series", s.key, "entity", s.entity.String(), "detector", det, "at", t.UTC(), "value", finite(x), "why", why)
+	w.log.DebugContext(ctx, "signal held back", "series", s.key, "entity", s.entity.String(), "detector", det, "at", t.UTC(), "value", finite(x), "why", why)
+	if span.IsRecording() {
+		span.AddEvent("signal held back", trace.WithAttributes(attribute.String("detective.series.key", s.key),
+			attribute.String("detective.entity", s.entity.String()), attribute.String("detective.detector", det),
+			attribute.String("detective.at", t.UTC().Format(time.RFC3339)), attribute.String("detective.why", why)))
+	}
 }
 
 // heldBack says why a series that crossed a detector's threshold doesn't hold, or "" when it didn't cross it. It

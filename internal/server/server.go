@@ -17,16 +17,22 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // API is what /api serves: findings, what's behind them, feedback on them, the settings the web UI needs, and the
@@ -112,7 +118,8 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		}
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	metrics := promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
+	// Exemplars, which link a latency to a trace, only travel in the OpenMetrics format.
+	metrics := promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg, EnableOpenMetrics: tracing.Enabled()})
 	if cfg.AuthMetrics() {
 		metrics = s.auth(metrics)
 	}
@@ -165,6 +172,8 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, `want {"feedback": "`+strings.Join(finding.Feedbacks, `" | "`)+`", "note": "…"}`, http.StatusBadRequest)
 				return
 			}
+			trace.SpanFromContext(r.Context()).SetAttributes(tracing.Finding.String(r.PathValue("id")), tracing.Feedback.String(body.Feedback),
+				tracing.Via.String(via(r)))
 			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r))) {
 				return
 			}
@@ -183,6 +192,8 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, `want {"level": "debug", "components": {"llm": "trace"}, "for": "1h"}`, http.StatusBadRequest)
 				return
 			}
+			trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("detective.log.level", body.Level),
+				attribute.String("detective.log.for", body.For), tracing.Via.String(via(r)))
 			st, err := api.SetLogLevels(body, via(r))
 			answer(w, st, err)
 		})))
@@ -195,7 +206,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			answer(w, st, err)
 		})))
 	}
-	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(s.logRequests(mux)), ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(traced(s.logRequests(mux))), ReadHeaderTimeout: 10 * time.Second}
 	if cfg.TLS != nil {
 		tc, err := tlsConfig(cfg.TLS, s.log)
 		if err != nil {
@@ -266,6 +277,62 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		s.log.Log(r.Context(), level, "request", attrs...)
 	})
+}
+
+// traced makes a SERVER span of each request but health checks and scrapes, continuing the trace a reverse proxy
+// in front started. The span is named by the route the request matched, such as GET /api/findings/{id}.
+func traced(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := tracing.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracing.Start(ctx, r.Method, trace.WithSpanKind(trace.SpanKindServer))
+		defer span.End()
+		if !span.IsRecording() {
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		span.SetAttributes(
+			tracing.HTTPMethod.String(r.Method), tracing.URLPath.String(r.URL.Path), tracing.URLScheme.String(scheme(r)),
+			tracing.ClientAddress.String(clientAddress(r)), tracing.UserAgent.String(r.UserAgent()),
+			tracing.ProtocolVer.String(fmt.Sprintf("%d.%d", r.ProtoMajor, r.ProtoMinor)),
+		)
+		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+		rr := r.WithContext(ctx)
+		next.ServeHTTP(rec, rr)
+		// The mux names the route it matched on the request it was given.
+		if route := strings.TrimPrefix(rr.Pattern, r.Method+" "); route != "" {
+			span.SetName(r.Method + " " + route)
+			span.SetAttributes(tracing.HTTPRoute.String(route))
+		}
+		span.SetAttributes(tracing.HTTPStatus.Int(rec.status))
+		if rec.status >= 500 {
+			span.SetAttributes(tracing.ErrorType.String(strconv.Itoa(rec.status)))
+			span.SetStatus(codes.Error, http.StatusText(rec.status))
+		}
+	})
+}
+
+func scheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// clientAddress is the first address in X-Forwarded-For, which a reverse proxy sets, or the peer's.
+func clientAddress(r *http.Request) string {
+	if f := r.Header.Get("X-Forwarded-For"); f != "" {
+		first, _, _ := strings.Cut(f, ",")
+		return strings.TrimSpace(first)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // recorder notes a response's status and size for the log.

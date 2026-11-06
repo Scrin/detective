@@ -42,6 +42,8 @@ export interface Finding {
   feedback_at?: string
   /** Whether it qualifies for Alertmanager, shadow mode and the daily cap aside. */
   would_notify: boolean
+  /** The triage's trace, when Detective's tracing is on. */
+  trace_id?: string
 }
 
 export interface Ref {

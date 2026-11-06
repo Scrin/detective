@@ -114,7 +114,12 @@ func (a *Annotator) Text(c correlate.Candidate, f *Finding) string {
 	if n := len(c.Recurrence); n > 0 {
 		fmt.Fprintf(&b, "\n\nSeen at about this time on %d of the last %d days.", n, correlate.RecurrenceDays)
 	}
-	return truncate(stripMarkup(b.String()), maxText)
+	// The triage's trace goes last, with room kept for it, so cutting the text never loses it.
+	trace := ""
+	if f != nil && f.TraceID != "" {
+		trace = "\n\nTriage trace: " + f.TraceID
+	}
+	return truncate(stripMarkup(b.String()), maxText-len(trace)) + trace
 }
 
 func stripMarkup(s string) string {

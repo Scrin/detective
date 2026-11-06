@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -9,6 +10,7 @@ import (
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/version"
 )
 
@@ -32,6 +34,7 @@ type metrics struct {
 	skipped          *prometheus.GaugeVec
 	queries          *prometheus.CounterVec
 	queryDuration    *prometheus.HistogramVec
+	llmDuration      *prometheus.HistogramVec
 	llmRequests      *prometheus.CounterVec
 	llmRetries       *prometheus.CounterVec
 	llmTokens        *prometheus.CounterVec
@@ -78,6 +81,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_query_duration_seconds", Help: "How long requests to the metrics store and Loki took, by backend.",
 			Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
 		}, []string{"backend"}),
+		llmDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "detective_llm_request_duration_seconds", Help: "How long LLM requests took, retries and pacing included, by purpose and result.",
+			Buckets: []float64{1, 2.5, 5, 10, 20, 30, 60, 120, 300},
+		}, []string{"purpose", "result"}),
 	}
 	f(m.evaluations)
 	f(m.lastEvaluation)
@@ -97,6 +104,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.skipped)
 	f(m.queries)
 	f(m.queryDuration)
+	f(m.llmDuration)
 	f(m.llmRequests)
 	f(m.llmRetries)
 	f(m.llmTokens)
@@ -126,14 +134,34 @@ func (m *metrics) llmUsage(purpose string, u agent.Usage, err error) {
 	m.llmTokens.WithLabelValues(purpose, "completion").Add(float64(u.CompletionTokens))
 }
 
-// observeQuery is the query layer's Observer.
-func (m *metrics) observeQuery(backend string, took time.Duration, err error) {
+// observeQuery is the query layer's Observer. A traced query's duration carries its trace as an exemplar.
+func (m *metrics) observeQuery(ctx context.Context, backend string, took time.Duration, err error) {
 	result := "ok"
 	if err != nil {
 		result = "error"
 	}
 	m.queries.WithLabelValues(backend, result).Inc()
-	m.queryDuration.WithLabelValues(backend).Observe(took.Seconds())
+	observe(ctx, m.queryDuration.WithLabelValues(backend), took)
+}
+
+// observeLLM is the LLM client's Observer.
+func (m *metrics) observeLLM(ctx context.Context, purpose string, took time.Duration, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	observe(ctx, m.llmDuration.WithLabelValues(purpose, result), took)
+}
+
+// observe records took, with the trace ctx is in as an exemplar when it's traced.
+func observe(ctx context.Context, o prometheus.Observer, took time.Duration) {
+	if id := tracing.TraceID(ctx); id != "" {
+		if eo, ok := o.(prometheus.ExemplarObserver); ok {
+			eo.ObserveWithExemplar(took.Seconds(), prometheus.Labels{"trace_id": id})
+			return
+		}
+	}
+	o.Observe(took.Seconds())
 }
 
 func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, active []detect.Signal, open []correlate.Candidate, intake *detect.Intake) {

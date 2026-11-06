@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/testutil"
+	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
 
 type fakeAPI struct {
@@ -323,5 +325,40 @@ func TestWebUI(t *testing.T) {
 	}
 	if _, err := server.New(config.Server{WebUI: true}, prometheus.NewRegistry(), nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "-tags embed") {
 		t.Errorf("web_ui in a build without the UI: %v, want an error that says how to build it", err)
+	}
+}
+
+// TestTraced continues the trace a reverse proxy sends, in a SERVER span named by the route, and leaves health
+// checks and scrapes untraced.
+func TestTraced(t *testing.T) {
+	rec := tracingtest.Record(t)
+	base := start(t, config.Server{}, &fakeAPI{}, nil)
+	get := func(path, traceparent string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+path, nil)
+		if traceparent != "" {
+			req.Header.Set("Traceparent", traceparent)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	get("/api/findings/c@1", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	get("/healthz", "")
+	get("/metrics", "")
+	ended := rec.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("spans: %v; want one, for the API request", ended)
+	}
+	s := ended[0]
+	if s.Name() != "GET /api/findings/{id}" || s.SpanKind() != trace.SpanKindServer || tracingtest.Attr(s, "http.route") != "/api/findings/{id}" ||
+		tracingtest.Attr(s, "http.response.status_code") != "200" {
+		t.Errorf("span %q, kind %v, attributes %v", s.Name(), s.SpanKind(), s.Attributes())
+	}
+	if s.SpanContext().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || s.Parent().SpanID().String() != "00f067aa0ba902b7" || !s.Parent().IsRemote() {
+		t.Errorf("the span doesn't continue the proxy's trace: parent %v", s.Parent())
 	}
 }

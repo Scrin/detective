@@ -17,7 +17,7 @@ env:
   IMAGE: ghcr.io/scrin/detective
   GOLANGCI_LINT_VERSION: v2.15.0
   # The image size budget, uncompressed.
-  IMAGE_MAX_MB: 25
+  IMAGE_MAX_MB: 50
 
 jobs:
   lint:

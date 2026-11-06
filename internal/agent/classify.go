@@ -118,9 +118,9 @@ func (c *Classifier) Classify(ctx context.Context, ts []detect.Unclassified) (ma
 		if t, ok := ids[a.ID]; ok && slices.Contains(detect.Classes, a.Class) {
 			classes[t] = a.Class
 			counts[a.Class]++
-			log.Debug("template classified", "template", trim(t, 200), "class", a.Class, "by", c.model)
+			log.DebugContext(ctx, "template classified", "template", trim(t, 200), "class", a.Class, "by", c.model)
 		}
 	}
-	log.Debug("classification batch", "templates", len(ts), "classified", len(classes), "classes", counts, "model", c.model)
+	log.DebugContext(ctx, "classification batch", "templates", len(ts), "classified", len(classes), "classes", counts, "model", c.model)
 	return classes, u, nil
 }

@@ -41,7 +41,13 @@ type Endpoint struct {
 type Option func(*options)
 
 type options struct {
-	header http.Header
+	header   http.Header
+	untraced bool
+}
+
+// WithoutTracing leaves the endpoint's requests out of traces, for the endpoint traces are sent to.
+func WithoutTracing() Option {
+	return func(o *options) { o.untraced = true }
 }
 
 // WithHeader adds a header to every request, such as X-Grafana-Org-Id.
@@ -70,6 +76,9 @@ func New(name, rawURL string, cfg pconfig.HTTPClientConfig, timeout time.Duratio
 	}
 	if len(o.header) > 0 {
 		rt = &headerRoundTripper{header: o.header, next: rt}
+	}
+	if !o.untraced {
+		rt = &tracingRoundTripper{name: name, next: rt}
 	}
 	client := &http.Client{Transport: rt, Timeout: timeout}
 	if !cfg.FollowRedirects {

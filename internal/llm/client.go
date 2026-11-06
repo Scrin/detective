@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
@@ -131,12 +133,15 @@ func (r *Response) Message() Message {
 // Client sends chat completions to the configured endpoint.
 type Client struct {
 	ep         *conn.Endpoint
+	provider   string
 	extraBody  map[string]any
 	maxRetries int
 	clock      clock.Clock
 	pacer      *pacer
 	// Log, when set, gets each request at DEBUG, retries at INFO or WARN, and the exchanges themselves at TRACE.
 	Log *slog.Logger
+	// Observe, when set, is told how long each request took, pacing and retries included, in its span's context.
+	Observe func(ctx context.Context, purpose string, took time.Duration, err error)
 }
 
 // exchangeBytes caps each message in a TRACE exchange, so one request can't flood the log.
@@ -148,8 +153,13 @@ func New(cfg *config.LLM, clk clock.Clock) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	provider := cfg.ProviderName
+	if provider == "" {
+		provider = ep.Base.Hostname()
+	}
 	return &Client{
 		ep:         ep,
+		provider:   provider,
 		extraBody:  cfg.ExtraBody,
 		maxRetries: cfg.MaxRetries,
 		clock:      clk,
@@ -170,7 +180,19 @@ func (c *Client) ChatOnce(ctx context.Context, req Request) (*Response, error) {
 	return c.chat(ctx, req, false, 0)
 }
 
-func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries int) (*Response, error) {
+func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries int) (resp *Response, err error) {
+	ctx, span := c.startSpan(ctx, req)
+	started := time.Now()
+	defer func() {
+		endSpan(span, resp, err)
+		if c.Observe != nil {
+			c.Observe(ctx, req.Purpose, time.Since(started), err)
+		}
+	}()
+	return c.attempts(ctx, span, req, pace, maxRetries)
+}
+
+func (c *Client) attempts(ctx context.Context, span trace.Span, req Request, pace bool, maxRetries int) (*Response, error) {
 	log := logging.Or(c.Log)
 	body, err := c.body(req)
 	if err != nil {
@@ -183,7 +205,8 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 				return nil, err
 			}
 			if waited > time.Second {
-				log.Debug("llm paced", "purpose", req.Purpose, "wait", waited)
+				paced(span, waited)
+				log.DebugContext(ctx, "llm paced", "purpose", req.Purpose, "wait", waited)
 			}
 		}
 		start := c.clock.Now()
@@ -195,7 +218,7 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 			return resp, nil
 		}
 		if !retryable(err) || attempt > maxRetries {
-			log.Debug("llm request failed", "purpose", req.Purpose, "model", req.Model, "attempts", attempt, "err", err)
+			log.DebugContext(ctx, "llm request failed", "purpose", req.Purpose, "model", req.Model, "attempts", attempt, "err", err)
 			return nil, err
 		}
 		delay := backoff(attempt)
@@ -208,6 +231,7 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 		if conn.StatusCode(err) == http.StatusTooManyRequests {
 			level = logging.LevelInfo
 		}
+		retried(span, attempt, conn.StatusCode(err), delay, err)
 		log.Log(ctx, level, "llm retry", "purpose", req.Purpose, "model", req.Model, "attempt", attempt, "status", conn.StatusCode(err),
 			"backoff", delay, "err", err)
 		if err := c.clock.Sleep(ctx, delay); err != nil {
@@ -225,7 +249,7 @@ func (c *Client) logResponse(ctx context.Context, log *slog.Logger, req Request,
 	if len(resp.Choices) > 0 {
 		finish = resp.Choices[0].FinishReason
 	}
-	log.Debug("llm request", "purpose", req.Purpose, "model", req.Model, "duration", resp.Latency, "attempts", resp.Attempts,
+	log.DebugContext(ctx, "llm request", "purpose", req.Purpose, "model", req.Model, "duration", resp.Latency, "attempts", resp.Attempts,
 		"prompt_tokens", resp.Usage.PromptTokens, "completion_tokens", resp.Usage.CompletionTokens, "finish_reason", finish,
 		"tools", len(req.Tools), "tool_calls", len(resp.Message().ToolCalls), "json_schema", req.ResponseFormat != nil)
 	if !log.Enabled(ctx, logging.LevelTrace) {

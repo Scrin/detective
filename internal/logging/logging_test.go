@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/logging"
 )
@@ -137,5 +139,31 @@ func TestRuntimeChange(t *testing.T) {
 	}
 	if got := lines(t, &buf); len(got) != 2 || got[1]["msg"] != "log levels reset" {
 		t.Errorf("reset lines = %v", got)
+	}
+}
+
+// TestTraceIDs puts the trace and span a line was logged in on it, when that trace is sampled, so the line leads to
+// its trace.
+func TestTraceIDs(t *testing.T) {
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	sid, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	sampled := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: sid, TraceFlags: trace.FlagsSampled}))
+	unsampled := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: sid}))
+	log.InfoContext(sampled, "traced")
+	log.InfoContext(unsampled, "not sampled")
+	log.Info("no context")
+	got := lines(t, &buf)
+	if got[0]["trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" || got[0]["span_id"] != "00f067aa0ba902b7" {
+		t.Errorf("traced line = %v", got[0])
+	}
+	for _, l := range got[1:] {
+		if _, ok := l["trace_id"]; ok {
+			t.Errorf("a line outside a sampled trace has a trace_id: %v", l)
+		}
 	}
 }

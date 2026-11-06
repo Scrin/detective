@@ -60,7 +60,10 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 		status.EvaluatedUpTo = t
 	}
 	api := &webapi.API{Store: st, Clock: clk, Config: cfg, Log: log.With("component", logging.Server), Levels: levels}
-	srv, err := server.New(cfg.Server, prometheus.NewRegistry(), func() error { return nil }, func() any { return status }, api, webui.Handler(),
+	reg := prometheus.NewRegistry()
+	tp := startTracing(ctx, cfg, "serve", reg)
+	defer stopTracing(tp)
+	srv, err := server.New(cfg.Server, reg, func() error { return nil }, func() any { return status }, api, webui.Handler(),
 		log.With("component", logging.Server))
 	if err != nil {
 		return err

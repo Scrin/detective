@@ -34,6 +34,7 @@ const (
 	DefaultMaxPerDay         = 5
 	DefaultRequestsPerMinute = 10
 	DefaultLLMMaxRetries     = 5
+	DefaultTracingTimeout    = 10 * time.Second
 )
 
 // Config is the root of the configuration file.
@@ -55,6 +56,8 @@ type Config struct {
 	LLM        *LLM   `yaml:"llm"`
 	Notify     Notify `yaml:"notify"`
 	Log        Log    `yaml:"log"`
+	// Tracing sends Detective's own traces to an OTLP endpoint. Without it, the standard OTEL_* variables apply.
+	Tracing *Tracing `yaml:"tracing"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -160,9 +163,11 @@ type LLM struct {
 	// model's thinking off for this simple, frequent task.
 	ClassifyExtraBody map[string]any `yaml:"classify_extra_body"`
 	// MaxToolRounds is how many rounds of read-only tool calls triage may make before it must answer.
-	MaxToolRounds int                      `yaml:"max_tool_rounds"`
-	HTTPConfig    pconfig.HTTPClientConfig `yaml:"http_config"`
-	Timeout       model.Duration           `yaml:"timeout"`
+	MaxToolRounds int `yaml:"max_tool_rounds"`
+	// ProviderName names the provider in traces (gen_ai.provider.name). Empty means base_url's host.
+	ProviderName string                   `yaml:"provider_name"`
+	HTTPConfig   pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout      model.Duration           `yaml:"timeout"`
 }
 
 // LLM feature settings, as reported by `detective probe`.
@@ -262,6 +267,58 @@ func (l Log) validate() error {
 	}
 	if l.Format != "json" && l.Format != "text" {
 		return fmt.Errorf("format: %q isn't json or text", l.Format)
+	}
+	return nil
+}
+
+// Tracing sends Detective's own traces as OTLP over HTTP (protobuf).
+type Tracing struct {
+	// Endpoint is the OTLP/HTTP base URL, such as https://otlp.example.com; /v1/traces is appended unless it's there.
+	Endpoint   string                   `yaml:"endpoint"`
+	HTTPConfig pconfig.HTTPClientConfig `yaml:"http_config"`
+	Timeout    model.Duration           `yaml:"timeout"`
+	// ResourceAttributes describe this Detective, such as host.name and deployment.environment.name. service.name,
+	// service.version and service.instance.id are set unless given here.
+	ResourceAttributes map[string]string `yaml:"resource_attributes"`
+	// Sampling is the share of the traces Detective starts itself that are kept. A caller's decision, such as a
+	// reverse proxy's, is followed.
+	Sampling float64 `yaml:"sampling"`
+	// EvaluationSampling is the share of the every-interval evaluation traces that are kept: the bulk of the spans.
+	EvaluationSampling float64 `yaml:"evaluation_sampling"`
+	// Propagate sends W3C trace context with every request, so the backends' own spans join Detective's traces.
+	Propagate bool `yaml:"propagate"`
+	// CaptureLLMContent records on spans the messages sent to the LLM, redacted as they were sent, and its replies.
+	CaptureLLMContent bool `yaml:"capture_llm_content"`
+}
+
+func (t *Tracing) UnmarshalYAML(unmarshal func(any) error) error {
+	*t = Tracing{
+		HTTPConfig: pconfig.DefaultHTTPClientConfig, Timeout: model.Duration(DefaultTracingTimeout),
+		Sampling: 1, EvaluationSampling: 1, Propagate: true, CaptureLLMContent: true,
+	}
+	type plain Tracing
+	return unmarshal((*plain)(t))
+}
+
+func (t *Tracing) validate() error {
+	if err := validateURL(t.Endpoint); err != nil {
+		return fmt.Errorf("endpoint: %w", err)
+	}
+	if t.Timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	for name, v := range map[string]float64{"sampling": t.Sampling, "evaluation_sampling": t.EvaluationSampling} {
+		if v < 0 || v > 1 {
+			return fmt.Errorf("%s: %v isn't a share from 0 to 1", name, v)
+		}
+	}
+	for k := range t.ResourceAttributes {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("resource_attributes: an attribute has no name")
+		}
+	}
+	if err := t.HTTPConfig.Validate(); err != nil {
+		return fmt.Errorf("http_config: %w", err)
 	}
 	return nil
 }
@@ -423,6 +480,9 @@ func (c *Config) setDirectory(dir string) {
 		l.APIKeyFile = pconfig.JoinDir(dir, l.APIKeyFile)
 		l.HTTPConfig.SetDirectory(dir)
 	}
+	if t := c.Tracing; t != nil {
+		t.HTTPConfig.SetDirectory(dir)
+	}
 }
 
 // Validate checks the configuration and fills in derived values.
@@ -479,6 +539,9 @@ func (c *Config) Validate() error {
 		add("server", c.Server.validate())
 	}
 	add("log", c.Log.validate())
+	if c.Tracing != nil {
+		add("tracing", c.Tracing.validate())
+	}
 	return errors.Join(errs...)
 }
 

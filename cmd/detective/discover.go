@@ -10,7 +10,7 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 )
 
-func runDiscover(ctx context.Context, args []string, stdout io.Writer) error {
+func runDiscover(ctx context.Context, args []string, stdout io.Writer) (err error) {
 	fs := newFlagSet("discover")
 	configPath := configFlag(fs)
 	list := fs.Bool("list", false, "list every entity found")
@@ -21,6 +21,8 @@ func runDiscover(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx, end := traceCommand(ctx, cfg, "discover")
+	defer func() { end(err) }()
 	eps, err := conn.Build(cfg)
 	if err != nil {
 		return fmt.Errorf("%w (run `detective check` for details)", err)

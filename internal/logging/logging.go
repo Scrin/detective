@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/clock"
 )
 
@@ -64,10 +66,11 @@ const (
 	Annotate  = "annotate"
 	Server    = "server"
 	Store     = "store"
+	Tracing   = "tracing"
 )
 
 // Components lists every component.
-var Components = []string{Runner, Detect, Intake, Correlate, Triage, Classify, LLM, Query, Notify, Annotate, Server, Store}
+var Components = []string{Runner, Detect, Intake, Correlate, Triage, Classify, LLM, Query, Notify, Annotate, Server, Store, Tracing}
 
 // Levels is a level for everything, and levels for single components that override it.
 type Levels struct {
@@ -247,7 +250,15 @@ func (h *handler) Enabled(_ context.Context, l slog.Level) bool {
 	return l >= h.ctl.load().levels.For(h.component)
 }
 
-func (h *handler) Handle(ctx context.Context, r slog.Record) error { return h.inner.Handle(ctx, r) }
+// Handle writes the record, with the trace and span it was logged in when that trace is sampled, so a log line
+// leads to its trace.
+func (h *handler) Handle(ctx context.Context, r slog.Record) error {
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && sc.IsSampled() {
+		r = r.Clone()
+		r.AddAttrs(slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()))
+	}
+	return h.inner.Handle(ctx, r)
+}
 
 func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	component := h.component

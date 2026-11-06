@@ -4,11 +4,15 @@ import (
 	"context"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 const (
@@ -47,6 +51,8 @@ type triageJob struct {
 	candidate correlate.Candidate
 	others    []correlate.Candidate
 	at        time.Time
+	// found links to the evaluation that opened the candidate.
+	found trace.Link
 }
 
 type triaged struct {
@@ -55,6 +61,8 @@ type triaged struct {
 	err       error
 	// took is how long the evidence and the LLM took, for the log.
 	took time.Duration
+	// span is the triage's span, whose trace the finding records.
+	span trace.SpanContext
 }
 
 func newWorker() *worker {
@@ -93,10 +101,16 @@ func (w *worker) run(ctx context.Context) {
 
 func (w *worker) doTriage(ctx context.Context, t triageJob) {
 	started := time.Now()
+	opts := []trace.SpanStartOption{trace.WithNewRoot()}
+	if t.found.SpanContext.IsValid() {
+		opts = append(opts, trace.WithLinks(t.found))
+	}
+	ctx, span := w.triager.StartTriage(ctx, t.candidate, opts...)
 	pack := w.builder.Build(ctx, t.candidate, t.others, t.at)
 	cs, err := w.triager.Triage(ctx, t.candidate, pack, w.maxLLM)
+	agent.EndTriage(span, cs, err)
 	select {
-	case w.triaged <- triaged{candidate: t.candidate, cs: cs, err: err, took: time.Since(started)}:
+	case w.triaged <- triaged{candidate: t.candidate, cs: cs, err: err, took: time.Since(started), span: span.SpanContext()}:
 	case <-ctx.Done():
 	}
 }
@@ -108,7 +122,11 @@ func (w *worker) classifyBatch(ctx context.Context, job []detect.Unclassified) [
 	for i, t := range batch {
 		asked[i] = t.Template
 	}
+	ctx, span := tracing.Start(ctx, "classify templates", trace.WithNewRoot(), trace.WithAttributes(tracing.Templates.Int(len(batch)),
+		tracing.GenAIModel.String(w.classifier.Model()), attribute.String("detective.prompt", agent.ClassifyPrompt)))
 	classes, usage, err := w.classifier.Classify(ctx, batch)
+	span.SetAttributes(attribute.Int("detective.classified", len(classes)))
+	tracing.End(span, &err)
 	select {
 	case w.results <- classified{asked: asked, classes: classes, usage: usage, err: err}:
 	case <-ctx.Done():
@@ -159,6 +177,6 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 		rows = append(rows, store.Classification{Template: t, Class: class, Model: r.work.classifier.Model(), Prompt: agent.ClassifyPrompt, At: now})
 	}
 	if err := r.st.SaveClassifications(ctx, rows); err != nil {
-		r.logs.store.Warn("store", "err", err)
+		r.logs.store.WarnContext(ctx, "store", "err", err)
 	}
 }

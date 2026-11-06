@@ -1,6 +1,8 @@
 package check
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,12 +27,20 @@ type apiProbe struct {
 	parse func(body []byte) (string, error)
 	// pathHint suggests a fix when something else answers at the path.
 	pathHint func(base *url.URL) string
+	// method and body make the request something other than a GET without a body.
+	method, contentType string
+	body                []byte
 }
 
 // httpSteps sends the probe request through ep's client, which carries auth and TLS, and classifies the outcome
 // into the client-cert, auth and api steps.
 func httpSteps(ctx context.Context, res *report.Section, ep *conn.Endpoint, p apiProbe, cc *clientCert) ([]byte, bool) {
-	resp, err := ep.Do(ctx, http.MethodGet, p.path, p.query, nil, "")
+	method := cmp.Or(p.method, http.MethodGet)
+	var body io.Reader
+	if p.body != nil {
+		body = bytes.NewReader(p.body)
+	}
+	resp, err := ep.Do(ctx, method, p.path, p.query, body, p.contentType)
 	if err != nil {
 		if step, detail, hint, ok := classifyCertAlert(err, cc); ok {
 			res.Replace(report.Item{Name: step, Status: report.Fail, Detail: detail, Hint: hint})
@@ -44,7 +54,12 @@ func httpSteps(ctx context.Context, res *report.Section, ep *conn.Endpoint, p ap
 		return nil, false
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, conn.MaxResponseBytes))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, conn.MaxResponseBytes))
+	return answered(res, ep, p, resp, respBody, cc)
+}
+
+// answered classifies a response into the auth and api steps.
+func answered(res *report.Section, ep *conn.Endpoint, p apiProbe, resp *http.Response, body []byte, cc *clientCert) ([]byte, bool) {
 	msg := conn.Message(body)
 	authDesc := describeAuth(&ep.HTTPConfig)
 

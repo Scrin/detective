@@ -46,7 +46,9 @@ func (e *env) run(yaml string) *report.Report {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rep := check.New(cfg, clock.Real{}).Run(ctx)
+	c := check.New(cfg, clock.Real{})
+	c.Getenv = func(string) string { return "" } // the tests' own OTEL_* variables, if any, aren't theirs
+	rep := c.Run(ctx)
 	var b bytes.Buffer
 	_ = rep.WriteText(&b)
 	e.t.Log("\n" + b.String())
@@ -400,4 +402,28 @@ func TestWebUIAccess(t *testing.T) {
 	if rep := check.New(&config.Config{}, clock.Real{}).Run(context.Background()); len(rep.Sections) != 0 {
 		t.Errorf("without the web UI: %+v, want no section", rep.Sections)
 	}
+}
+
+// TestTracing checks the tracing endpoint with an empty export, through its auth.
+func TestTracing(t *testing.T) {
+	e := newEnv(t)
+	var got []string
+	otlpEndpoint := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/traces" {
+			http.NotFound(w, r)
+			return
+		}
+		got = append(got, r.Header.Get("Content-Type"))
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	})
+	srv := testutil.NewServer(t, e.ca, testutil.ServerOptions{BasicUser: "detective", BasicPassword: "s3cret"}, otlpEndpoint)
+	auth := "{ tls_config: { ca_file: ca.crt }, basic_auth: { username: detective, password_file: password } }"
+	rep := e.run(fmt.Sprintf("tracing:\n  endpoint: %s\n  http_config: %s\n", srv.URL, auth))
+	want(t, find(t, rep, "tracing", "api"), report.OK, "took an empty export")
+	want(t, find(t, rep, "tracing", "settings"), report.Info, "from the tracing section")
+	if len(got) != 1 || got[0] != "application/x-protobuf" {
+		t.Errorf("requests = %v", got)
+	}
+	rep = e.run(fmt.Sprintf("tracing:\n  endpoint: %s/otlp\n  http_config: %s\n", srv.URL, auth))
+	want(t, find(t, rep, "tracing", "api"), report.Fail, "nothing at "+srv.URL+"/otlp/v1/traces")
 }

@@ -16,7 +16,7 @@ import (
 	"github.com/Scrin/detective/internal/report"
 )
 
-func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
+func runProbe(ctx context.Context, args []string, stdout io.Writer) (err error) {
 	fs := newFlagSet("probe")
 	configPath := configFlag(fs)
 	model := fs.String("model", "", "probe only this model (default: model and classify_model from the config)")
@@ -28,6 +28,8 @@ func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx, end := traceCommand(ctx, cfg, "probe")
+	defer func() { end(err) }()
 	if cfg.LLM == nil {
 		return errors.New("the config has no llm section")
 	}

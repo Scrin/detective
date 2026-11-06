@@ -277,3 +277,41 @@ func TestLog(t *testing.T) {
 		}
 	}
 }
+
+func TestTracing(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+tracing:
+  endpoint: https://otlp.example.com
+  http_config: { basic_auth: { username: detective, password_file: otlp_password } }
+  resource_attributes: { host.name: host1.example.com }
+  evaluation_sampling: 0.1
+`), "/etc/detective")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := cfg.Tracing
+	if tr.Sampling != 1 || tr.EvaluationSampling != 0.1 || !tr.Propagate || !tr.CaptureLLMContent || time.Duration(tr.Timeout) != config.DefaultTracingTimeout {
+		t.Errorf("tracing defaults = %+v", tr)
+	}
+	if got := tr.HTTPConfig.BasicAuth.PasswordFile; got != filepath.FromSlash("/etc/detective/otlp_password") {
+		t.Errorf("relative password_file resolved to %s", got)
+	}
+	if !tr.HTTPConfig.FollowRedirects {
+		t.Error("http_config defaults not applied")
+	}
+	if empty, _ := config.Parse(nil, "."); empty.Tracing != nil {
+		t.Error("tracing is on without a tracing section")
+	}
+	for _, tc := range []struct{ yaml, want string }{
+		{"tracing: { sampling: 1 }", "tracing: endpoint: url is required"},
+		{"tracing: { endpoint: 'grpc://otlp:4317' }", "scheme must be http or https"},
+		{"tracing: { endpoint: https://otlp, sampling: 2 }", "sampling: 2 isn't a share from 0 to 1"},
+		{"tracing: { endpoint: https://otlp, evaluation_sampling: -1 }", "evaluation_sampling: -1 isn't a share"},
+		{"tracing: { endpoint: https://otlp, timeout: 0s }", "timeout must be positive"},
+		{"tracing: { endpoint: https://otlp, protocol: grpc }", "field protocol not found"},
+	} {
+		if _, err := config.Parse([]byte(tc.yaml+"\n"), "."); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.yaml, err, tc.want)
+		}
+	}
+}

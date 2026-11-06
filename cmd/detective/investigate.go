@@ -42,7 +42,7 @@ func (l labelFlags) Set(v string) error {
 
 var _ flag.Value = labelFlags{}
 
-func runInvestigate(ctx context.Context, args []string, stdout io.Writer) error {
+func runInvestigate(ctx context.Context, args []string, stdout io.Writer) (err error) {
 	fs := newFlagSet("investigate")
 	configPath := configFlag(fs)
 	entity := labelFlags{}
@@ -62,6 +62,8 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
+	ctx, end := traceCommand(ctx, cfg, "investigate")
+	defer func() { end(err) }()
 	if cfg.LLM == nil {
 		return errors.New("investigate needs an llm section in the config")
 	}

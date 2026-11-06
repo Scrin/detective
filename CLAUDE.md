@@ -47,6 +47,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/report`: the item/section report the CLI prints.
 - `internal/clock`: real and manual clocks.
 - `internal/logging`: the log levels (TRACE to CRITICAL, with NOTICE), levels per component, and levels changed at runtime that revert.
+- `internal/tracing`: spans of Detective's own work: the tracer, trace context in and out, attribute names. `otlp` sets the SDK up and exports OTLP/HTTP through `internal/conn`, without gRPC; `tracingtest` records spans in tests.
 - `internal/testutil`: a throwaway PKI, guarded HTTPS test servers and fake backends.
 
 ## Conventions
@@ -65,4 +66,5 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - Finding text comes from the LLM, which read log lines: the UI renders it as text only, never as HTML or Markdown, and makes no links from it.
 - Node's version in `web/.nvmrc` and the Dockerfile's Node image move together.
 - Error and report text says what failed and what to change, in plain words.
+- A unit of work gets a span with a short, stable name (`detect <signal>`, `execute_tool <name>`); evaluations, triages and classifications start new roots. Detective's attributes go under `detective.*`; the LLM's follow OpenTelemetry's GenAI conventions and requests the HTTP ones. Spans carry no secrets, and LLM messages only while `capture_llm_content` is on. Log calls on traced paths pass their context, so lines carry `trace_id`.
 - Code logs through its component's logger (the `component` attribute), never `slog.Default` in a package. The levels mean: TRACE every step; DEBUG each unit of work; INFO what a person wants to know; NOTICE the significant normal events (starts and stops, findings that notify, notifications, people's actions); WARN a failure Detective carries on from; ERROR a function stopped working; CRITICAL Detective can't run. A message is a short, stable event name; details go in attributes. Never log secrets; raw log lines and LLM text only at TRACE. Guard TRACE and DEBUG on hot paths with `Enabled`.
