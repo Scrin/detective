@@ -146,6 +146,18 @@ func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) ([]Can
 		LEFT JOIN findings f ON f.id = c.id WHERE f.id IS NULL AND c.start_ms >= ? ORDER BY c.start_ms`, since.UnixMilli()))
 }
 
+// Candidate returns the candidate with id.
+func (s *Store) Candidate(ctx context.Context, id string) (Candidate, error) {
+	cs, err := s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates WHERE id = ?`, id))
+	if err != nil {
+		return Candidate{}, err
+	}
+	if len(cs) == 0 {
+		return Candidate{}, ErrNotFound
+	}
+	return cs[0], nil
+}
+
 // OpenCandidates returns candidates without an end.
 func (s *Store) OpenCandidates(ctx context.Context) ([]Candidate, error) {
 	return s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
@@ -372,16 +384,6 @@ func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at t
 		return ErrNotFound
 	}
 	return nil
-}
-
-// CandidateByAnnotation returns the ID of the candidate a Grafana annotation shows.
-func (s *Store) CandidateByAnnotation(ctx context.Context, annotationID int64) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM candidates WHERE annotation_id = ?`, annotationID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return id, err
 }
 
 // Classification is a log template's class and what produced it.

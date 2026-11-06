@@ -5,3 +5,6 @@
 # Local configuration, which points at real endpoints and secrets
 /detective.yaml
 *.local.yaml
+
+# The web UI build, embedded with -tags embed
+/internal/webui/dist/

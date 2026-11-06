@@ -8,11 +8,12 @@ timezone: UTC # where your schedules run, for seasonal baselines
 data_dir: /data # the SQLite database; mount a volume so it outlives the container
 # system_card: system-card.md   # optional: your services, what depends on what, schedules, known noise; the LLM reads it
 server:
-  listen: ":8080" # /healthz, /metrics, /status and /api
+  listen: ":8080" # /healthz, /metrics, /api and, with web_ui, the web UI
   # tls: { cert_file: /run/secrets/tls.crt, key_file: /run/secrets/tls.key }   # re-read when renewed
   #   client_ca_file: /run/secrets/clients-ca.crt   # also require client certificates (not on /healthz)
   # auth: { bearer_token_file: /run/secrets/detective_api_token }   # or basic_auth: { username, password_file }
-  # metrics_auth: false   # leave /metrics open for Prometheus while /api and /status need the credential
+  # metrics_auth: false   # leave /metrics open for Prometheus while /api and the web UI need the credential
+  # web_ui: true   # the web UI on every other path, with the same auth as /api; browsers can't send Bearer tokens (see the README)
 
 sources:
   # Each source is reached directly at url, or through Grafana's datasource proxy with grafana_datasource_uid.

@@ -148,8 +148,11 @@ func TestFindings(t *testing.T) {
 	if err != nil || got.ID != "c@1" || !got.End.Equal(f.End) || gotCase.ToolCalls != 2 {
 		t.Fatalf("finding %+v, case %+v, %v: want it by its short ID, with the case kept through the update", got, gotCase, err)
 	}
-	if id, err := s.CandidateByAnnotation(ctx, 77); err != nil || id != "c@1" {
-		t.Errorf("candidate by annotation = %q, %v", id, err)
+	if c, err := s.Candidate(ctx, "c@1"); err != nil || c.ID != "c@1" || c.AnnotationID != 77 {
+		t.Errorf("candidate = %+v, %v", c, err)
+	}
+	if _, err := s.Candidate(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a missing candidate: %v, want ErrNotFound", err)
 	}
 	if err := s.SetFeedback(ctx, "c@1", "noise", "a nightly job", t0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)

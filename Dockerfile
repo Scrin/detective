@@ -1,5 +1,15 @@
 # syntax=docker/dockerfile:1
 
+# The web UI is plain files, so it's built once, on the builder's own platform, for every architecture. Its build
+# type-checks the tests too, which load the API's golden responses.
+FROM --platform=$BUILDPLATFORM node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0 AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web ./
+COPY internal/webapi/testdata /src/internal/webapi/testdata
+RUN npm run build
+
 # The build runs on the builder's own platform and cross-compiles, so arm64 images build fast without emulation.
 FROM --platform=$BUILDPLATFORM golang:1.27.3-trixie@sha256:c65ecfe613b539ac74c62a4c3b2c27e8f8a6076384c8f27e8a3c0f3be17cc385 AS build
 ARG TARGETOS TARGETARCH
@@ -10,8 +20,9 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY --from=web /src/internal/webui/dist ./internal/webui/dist
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags embed \
     -ldflags="-s -w -X github.com/Scrin/detective/internal/version.Version=${VERSION} -X github.com/Scrin/detective/internal/version.Revision=${REVISION}" \
     -o /out/detective ./cmd/detective
 # The image has no shell to create the data directory with, so it's made here and copied with its owner.

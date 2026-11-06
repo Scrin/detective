@@ -1,0 +1,269 @@
+{
+  "finding": {
+    "id": "shift/span_latency/service=checkout@1793957700",
+    "fingerprint": "shift/span_latency/service=checkout",
+    "start": "2026-11-06T09:35:00Z",
+    "end": "2026-11-06T10:00:00Z",
+    "entity": {
+      "container_name": "postgres",
+      "host": "db1.example.com"
+    },
+    "verdict": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "medium",
+      "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+      "summary": "Checkout's 95th percentile latency rose twentyfold after version 1.42.0 and postgres started cancelling statements.",
+      "causes": [
+        {
+          "text": "The 1.42.0 deploy made checkout's queries slower, so postgres times them out.",
+          "evidence": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "quotes": [
+            "statement timeout"
+          ]
+        }
+      ],
+      "next_checks": [
+        "Compare checkout's slowest queries before and after 1.42.0."
+      ]
+    },
+    "model": "example-model",
+    "prompt": "triage/2",
+    "problems": [
+      "cause 2 dropped: the number 95 isn't in E1"
+    ],
+    "short_id": "868c954e",
+    "would_notify": true
+  },
+  "case": {
+    "candidate": "shift/span_latency/service=checkout@1793957700",
+    "model": "example-model",
+    "prompt": "triage/2",
+    "pack": {
+      "candidate": "shift/span_latency/service=checkout@1793957700",
+      "items": [
+        {
+          "id": "E1",
+          "kind": "signal",
+          "title": "95th percentile duration of checkout's requests",
+          "text": "95th percentile duration of a service's requests (service=checkout) rose to 972 ms from 49 ms over the last half hour and stayed there\ndetector shift, signal span_latency, entity service=checkout"
+        },
+        {
+          "id": "E2",
+          "kind": "change",
+          "title": "changes before it",
+          "text": "09:15 checkout changed from 1.41.0 to 1.42.0"
+        },
+        {
+          "id": "E3",
+          "kind": "logs",
+          "title": "postgres on db1.example.com",
+          "text": "2026-11-06 09:37:12 UTC [812] ERROR:  canceling statement due to statement timeout\nclient \u003cip:3f2a9c\u003e disconnected",
+          "untrusted": true
+        }
+      ]
+    },
+    "transcript": [
+      {
+        "role": "system",
+        "content": "You triage candidate incidents."
+      },
+      {
+        "role": "user",
+        "content": "Evidence E1–E3 follow."
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "query_metrics",
+              "arguments": "{\"query\": \"rate(http_requests_total{service=\\\"checkout\\\"}[5m])\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "E4: request rate steady at 41/s",
+        "tool_call_id": "call_1"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"verdict\": \"anomaly\"}"
+      }
+    ],
+    "answer": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "medium",
+      "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+      "summary": "Checkout's 95th percentile latency rose twentyfold after version 1.42.0 and postgres started cancelling statements.",
+      "causes": [
+        {
+          "text": "The 1.42.0 deploy made checkout's queries slower, so postgres times them out.",
+          "evidence": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "quotes": [
+            "statement timeout"
+          ]
+        }
+      ],
+      "next_checks": [
+        "Compare checkout's slowest queries before and after 1.42.0."
+      ]
+    },
+    "verdict": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "medium",
+      "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+      "summary": "Checkout's 95th percentile latency rose twentyfold after version 1.42.0 and postgres started cancelling statements.",
+      "causes": [
+        {
+          "text": "The 1.42.0 deploy made checkout's queries slower, so postgres times them out.",
+          "evidence": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "quotes": [
+            "statement timeout"
+          ]
+        }
+      ],
+      "next_checks": [
+        "Compare checkout's slowest queries before and after 1.42.0."
+      ]
+    },
+    "problems": [
+      "cause 2 dropped: the number 95 isn't in E1"
+    ],
+    "tool_calls": 1,
+    "usage": {
+      "Requests": 2,
+      "Retries": 0,
+      "PromptTokens": 9120,
+      "CompletionTokens": 640
+    }
+  },
+  "candidate": {
+    "id": "shift/span_latency/service=checkout@1793957700",
+    "fingerprint": "shift/span_latency/service=checkout",
+    "start": "2026-11-06T09:35:00Z",
+    "end": "2026-11-06T10:00:00Z",
+    "last_active": "2026-11-06T10:00:00Z",
+    "signals": [
+      {
+        "id": "shift/span_latency/service=checkout",
+        "detector": "shift",
+        "name": "span_latency",
+        "entity": {
+          "scope": {},
+          "group": {},
+          "workload": {
+            "label": "service",
+            "value": "checkout"
+          }
+        },
+        "labels": {
+          "service": "checkout"
+        },
+        "start": "2026-11-06T09:35:00Z",
+        "end": "2026-11-06T10:00:00Z",
+        "value": 0.972,
+        "baseline": 0.049,
+        "score": 22.1,
+        "summary": "95th percentile duration of a service's requests (service=checkout) rose to 972 ms from 49 ms over the last half hour and stayed there",
+        "query": "histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket[4m])))",
+        "source": "metrics"
+      },
+      {
+        "id": "template/rate/41/host=db1.example.com/container_name=postgres",
+        "detector": "template",
+        "name": "rate",
+        "entity": {
+          "scope": {
+            "label": "host",
+            "value": "db1.example.com"
+          },
+          "group": {},
+          "workload": {
+            "label": "container_name",
+            "value": "postgres"
+          }
+        },
+        "labels": null,
+        "start": "2026-11-06T09:37:00Z",
+        "end": "2026-11-06T09:55:00Z",
+        "value": 120,
+        "baseline": 2,
+        "score": 9.4,
+        "summary": "postgres on db1.example.com logs \"canceling statement due to statement timeout\" 120 times an hour, usually 2",
+        "source": "loki",
+        "examples": [
+          "2026-11-06 09:37:12 UTC [812] ERROR:  canceling statement due to statement timeout"
+        ]
+      }
+    ],
+    "changes": [
+      {
+        "at": "2026-11-06T09:15:00Z",
+        "kind": "version",
+        "name": "image",
+        "entity": {
+          "scope": {},
+          "group": {},
+          "workload": {
+            "label": "service",
+            "value": "checkout"
+          }
+        },
+        "labels": null,
+        "detail": "checkout changed from 1.41.0 to 1.42.0"
+      }
+    ],
+    "recurrence": [
+      "2026-11-03T09:35:00Z"
+    ],
+    "title": "p95 latency of checkout rose (+1 related)"
+  },
+  "past": [
+    {
+      "id": "shift/span_latency/service=checkout@1793698500",
+      "fingerprint": "shift/span_latency/service=checkout",
+      "start": "2026-11-03T09:35:00Z",
+      "end": "2026-11-03T09:45:00Z",
+      "entity": {
+        "container_name": "postgres",
+        "host": "db1.example.com"
+      },
+      "verdict": {
+        "verdict": "expected",
+        "severity": "info",
+        "confidence": "high",
+        "title": "checkout p95 blip during the nightly batch",
+        "summary": "Brief.",
+        "causes": null,
+        "next_checks": null
+      },
+      "model": "",
+      "prompt": "",
+      "feedback": "noise",
+      "feedback_note": "the nightly batch",
+      "feedback_at": "2026-11-03T10:35:00Z",
+      "short_id": "613e33fb",
+      "would_notify": false
+    }
+  ]
+}

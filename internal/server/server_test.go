@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,16 +19,18 @@ import (
 
 type fakeAPI struct{ feedback []string }
 
-func (*fakeAPI) Findings(context.Context, time.Duration) ([]finding.Finding, error) {
-	return []finding.Finding{{ID: "c@1"}}, nil
+func (*fakeAPI) Findings(context.Context, time.Duration) ([]server.Item, error) {
+	return []server.Item{{Finding: finding.Finding{ID: "c@1"}}}, nil
 }
 
-func (*fakeAPI) Finding(_ context.Context, id string) (finding.Finding, any, error) {
+func (*fakeAPI) Finding(_ context.Context, id string) (server.Detail, error) {
 	if id != "c@1" {
-		return finding.Finding{}, nil, server.ErrNotFound
+		return server.Detail{}, server.ErrNotFound
 	}
-	return finding.Finding{ID: id}, map[string]int{"tool_calls": 1}, nil
+	return server.Detail{Finding: server.Item{Finding: finding.Finding{ID: id}}, Case: map[string]int{"tool_calls": 1}}, nil
 }
+
+func (*fakeAPI) Settings() any { return map[string]string{"timezone": "UTC"} }
 
 func (f *fakeAPI) Feedback(_ context.Context, id, fb, _ string) error {
 	if id != "c@1" {
@@ -37,10 +40,10 @@ func (f *fakeAPI) Feedback(_ context.Context, id, fb, _ string) error {
 	return nil
 }
 
-func start(t *testing.T, cfg config.Server, api server.API) string {
+func start(t *testing.T, cfg config.Server, api server.API, ui http.Handler) string {
 	t.Helper()
 	cfg.Listen = "127.0.0.1:0"
-	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return map[string]string{"phase": "running"} }, api)
+	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return map[string]string{"phase": "running"} }, api, ui)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +58,15 @@ func start(t *testing.T, cfg config.Server, api server.API) string {
 	return scheme + "://" + s.Addr()
 }
 
+// status sends a request, with a body as JSON, and returns the response's status code.
 func status(t *testing.T, c *http.Client, method, url, token, body string) int {
+	t.Helper()
+	return send(t, c, method, url, token, body, nil).StatusCode
+}
+
+// send sends a request, with a body as JSON unless header sets another Content-Type, and returns the response with
+// its body read into Body.
+func send(t *testing.T, c *http.Client, method, url, token, body string, header map[string]string) *response {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
 	if err != nil {
@@ -64,28 +75,44 @@ func status(t *testing.T, c *http.Client, method, url, token, body string) int {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	return resp.StatusCode
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return &response{Response: resp, Body: string(b)}
+}
+
+type response struct {
+	*http.Response
+	Body string
 }
 
 func TestBearerAuthAndAPI(t *testing.T) {
 	dir := t.TempDir()
 	token := testutil.WriteFile(t, dir, "token", []byte("s3cret\n"))
 	api := &fakeAPI{}
-	base := start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}}, api)
+	base := start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}}, api, nil)
 	c := http.DefaultClient
 	for _, tc := range []struct {
 		method, path, token, body string
 		want                      int
 	}{
 		{"GET", "/healthz", "", "", 200},
-		{"GET", "/status", "", "", 401},
-		{"GET", "/status", "wrong", "", 401},
-		{"GET", "/status", "s3cret", "", 200},
+		{"GET", "/api/status", "", "", 401},
+		{"GET", "/api/status", "wrong", "", 401},
+		{"GET", "/api/status", "s3cret", "", 200},
+		{"GET", "/status", "s3cret", "", 404},
+		{"GET", "/", "s3cret", "", 404},
+		{"GET", "/api/nope", "s3cret", "", 404},
+		{"GET", "/api/settings", "s3cret", "", 200},
 		{"GET", "/metrics", "", "", 401},
 		{"GET", "/api/findings", "s3cret", "", 200},
 		{"GET", "/api/findings/c@1", "s3cret", "", 200},
@@ -102,7 +129,7 @@ func TestBearerAuthAndAPI(t *testing.T) {
 		t.Errorf("feedback = %v", api.feedback)
 	}
 	open := false
-	base = start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: &open}, nil)
+	base = start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: &open}, nil, nil)
 	if got := status(t, c, "GET", base+"/metrics", "", ""); got != 200 {
 		t.Errorf("/metrics with metrics_auth false: %d", got)
 	}
@@ -113,7 +140,7 @@ func TestClientCertificates(t *testing.T) {
 	dir := t.TempDir()
 	certFile, keyFile := ca.Server(t).WriteFiles(t, dir, "server")
 	caFile := testutil.WriteFile(t, dir, "ca.pem", ca.PEM)
-	base := start(t, config.Server{TLS: &config.ServerTLS{CertFile: certFile, KeyFile: keyFile, ClientCAFile: caFile}}, nil)
+	base := start(t, config.Server{TLS: &config.ServerTLS{CertFile: certFile, KeyFile: keyFile, ClientCAFile: caFile}}, nil, nil)
 	anon := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}}}
 	withCert := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: ca.Pool(), Certificates: []tls.Certificate{ca.Client(t, "ops", testutil.ECDSAP256, time.Hour).TLS}, MinVersion: tls.VersionTLS12,
@@ -121,10 +148,83 @@ func TestClientCertificates(t *testing.T) {
 	if got := status(t, anon, "GET", base+"/healthz", "", ""); got != 200 {
 		t.Errorf("/healthz without a client certificate: %d, want 200 for container health checks", got)
 	}
-	if got := status(t, anon, "GET", base+"/status", "", ""); got != 401 {
-		t.Errorf("/status without a client certificate: %d, want 401", got)
+	if got := status(t, anon, "GET", base+"/api/status", "", ""); got != 401 {
+		t.Errorf("/api/status without a client certificate: %d, want 401", got)
 	}
-	if got := status(t, withCert, "GET", base+"/status", "", ""); got != 200 {
-		t.Errorf("/status with a client certificate: %d, want 200", got)
+	if got := status(t, withCert, "GET", base+"/api/status", "", ""); got != 200 {
+		t.Errorf("/api/status with a client certificate: %d, want 200", got)
+	}
+}
+
+// TestFeedbackFromBrowsers checks that a page on another site can't give feedback with the browser's credentials:
+// it can send neither JSON without a preflight nor a same-site Sec-Fetch-Site.
+func TestFeedbackFromBrowsers(t *testing.T) {
+	api := &fakeAPI{}
+	base := start(t, config.Server{}, api, nil)
+	url := base + "/api/findings/c@1/feedback"
+	body := `{"feedback": "useful"}`
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		want   int
+	}{
+		{"a form post", map[string]string{"Content-Type": "text/plain"}, 415},
+		{"a cross-site fetch", map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+		{"the web UI", map[string]string{"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json; charset=utf-8"}, 204},
+		{"a script", nil, 204},
+	} {
+		if got := send(t, http.DefaultClient, "POST", url, "", body, tc.header).StatusCode; got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if len(api.feedback) != 2 {
+		t.Errorf("feedback = %v, want two recorded", api.feedback)
+	}
+}
+
+// TestWebUI checks the URL layout with the web UI on: /metrics, /healthz and /api as they are, the UI on every
+// other path, behind the same auth as /api.
+func TestWebUI(t *testing.T) {
+	dir := t.TempDir()
+	password := testutil.WriteFile(t, dir, "password", []byte("s3cret\n"))
+	ui := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("the UI")) })
+	auth := &config.ServerAuth{BasicAuth: &config.ServerBasicAuth{Username: "ops", PasswordFile: password}}
+	open := false
+	base := start(t, config.Server{Auth: auth, MetricsAuth: &open, WebUI: true}, &fakeAPI{}, ui)
+	get := func(path string, basic bool) *response {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+path, nil)
+		if basic {
+			req.SetBasicAuth("ops", "s3cret")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return &response{Response: resp, Body: string(b)}
+	}
+	for _, path := range []string{"/", "/findings/3825ad4d", "/status"} {
+		if r := get(path, true); r.StatusCode != http.StatusOK || r.Body != "the UI" {
+			t.Errorf("%s: %d %q, want the UI", path, r.StatusCode, r.Body)
+		}
+	}
+	if r := get("/", false); r.StatusCode != http.StatusUnauthorized || r.Header.Get("WWW-Authenticate") == "" {
+		t.Errorf("the UI without credentials: %d, want 401 with a Basic challenge for the browser", r.StatusCode)
+	}
+	if r := get("/api/nope", true); r.StatusCode != http.StatusNotFound || r.Body == "the UI" {
+		t.Errorf("/api/nope: %d %q, want a 404 from the API, not the UI", r.StatusCode, r.Body)
+	}
+	if r := get("/metrics", false); r.StatusCode != http.StatusOK || r.Body == "the UI" {
+		t.Errorf("/metrics: %d, want the metrics", r.StatusCode)
+	}
+	if r := get("/healthz", false); r.StatusCode != http.StatusOK || r.Body != "ok\n" {
+		t.Errorf("/healthz: %d %q", r.StatusCode, r.Body)
+	}
+	if r := get("/api/status", true); r.Header.Get("X-Content-Type-Options") != "nosniff" || r.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("headers = %v, want nosniff and no-referrer on every response", r.Header)
+	}
+	if _, err := server.New(config.Server{WebUI: true}, prometheus.NewRegistry(), nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "-tags embed") {
+		t.Errorf("web_ui in a build without the UI: %v, want an error that says how to build it", err)
 	}
 }

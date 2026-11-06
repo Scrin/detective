@@ -56,6 +56,38 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o /dev/null ./cmd/detective
           done
 
+  # The web UI: lint, types, tests and the build, which Go then embeds and tests with -tags embed.
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install
+        run: npm ci
+      - name: Lint, format and types
+        run: npm run check
+      - name: Test
+        run: npm test
+      - name: Check the bundled dependencies for vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
+      - name: Build
+        run: npm run build
+      - name: Test the embedded build
+        working-directory: .
+        run: go test -tags embed ./internal/webui ./internal/server
+
   # Against a real Grafana, Loki, Prometheus and Tempo: grafana/otel-lgtm, fed by the injector. Detection that needs
   # days of baselines is covered by the in-process scenarios; this covers the real APIs end to end.
   integration:
@@ -109,7 +141,7 @@ jobs:
   # Images are built only for master and tags, to save Actions minutes while the repo is private.
   image:
     if: github.event_name == 'push'
-    needs: [lint, test, integration]
+    needs: [lint, test, web, integration]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

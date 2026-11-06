@@ -63,7 +63,23 @@ func (c *Checker) Run(ctx context.Context) *report.Report {
 	if c.cfg.LLM != nil {
 		rep.Sections = append(rep.Sections, c.checkLLM(ctx, c.cfg.LLM))
 	}
+	if c.cfg.Server.WebUI {
+		rep.Sections = append(rep.Sections, webUI(c.cfg.Server))
+	}
 	return rep
+}
+
+// webUI reports how the web UI is protected. It's not a connection, so it isn't counted as one.
+func webUI(s config.Server) *report.Section {
+	res := &report.Section{Name: "web UI", Uncounted: true}
+	how, ok := s.WebUIAccess()
+	it := report.Item{Name: "access", Status: report.OK, Detail: how}
+	if !ok {
+		it.Status = report.Warn
+		it.Hint = "use server.auth.basic_auth or client certificates, or put an authenticating reverse proxy in front that adds the token"
+	}
+	res.Add(it)
+	return res
 }
 
 func sourceConfig(cfg *config.Config, name string) *config.Source {

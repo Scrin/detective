@@ -1,0 +1,176 @@
+// The API's responses, written by hand to match the Go types. The golden files in internal/webapi/testdata are real
+// responses, and the tests load them, so a change on either side fails a test until the other side matches.
+
+export type Severity = 'critical' | 'warning' | 'info'
+export type VerdictName = 'anomaly' | 'expected' | 'inconclusive' | 'untriaged'
+export type Confidence = 'high' | 'medium' | 'low'
+export type Feedback = 'useful' | 'noise' | 'wrong-cause'
+
+export interface Cause {
+  text: string
+  evidence: string[] | null
+  quotes: string[] | null
+}
+
+export interface Verdict {
+  verdict: VerdictName
+  severity: Severity
+  confidence: Confidence
+  title: string
+  summary: string
+  causes: Cause[] | null
+  next_checks: string[] | null
+}
+
+export interface Finding {
+  id: string
+  short_id: string
+  fingerprint: string
+  start: string
+  /** Missing while the finding is open. */
+  end?: string
+  /** The primary signal's entity labels. */
+  entity: Record<string, string>
+  verdict: Verdict
+  model: string
+  prompt: string
+  /** What the verifier changed or dropped. */
+  problems?: string[]
+  notified?: boolean
+  feedback?: Feedback
+  feedback_note?: string
+  feedback_at?: string
+  /** Whether it qualifies for Alertmanager, shadow mode and the daily cap aside. */
+  would_notify: boolean
+}
+
+export interface Ref {
+  label?: string
+  value?: string
+}
+
+export interface Entity {
+  scope: Ref
+  group: Ref
+  workload: Ref
+}
+
+export interface Signal {
+  id: string
+  detector: string
+  name: string
+  entity: Entity
+  labels?: Record<string, string> | null
+  start: string
+  end?: string
+  value: number
+  baseline: number
+  score: number
+  summary: string
+  critical?: boolean
+  query?: string
+  source?: string
+  examples?: string[]
+  host_wide?: boolean
+}
+
+export interface Change {
+  at: string
+  kind: string
+  name: string
+  entity: Entity
+  labels: Record<string, string> | null
+  detail: string
+}
+
+export interface Candidate {
+  id: string
+  fingerprint: string
+  start: string
+  end?: string
+  last_active: string
+  signals: Signal[]
+  changes?: Change[]
+  recurrence?: string[]
+  critical?: boolean
+  title: string
+}
+
+export interface Evidence {
+  id: string
+  kind: string
+  title: string
+  text: string
+  untrusted?: boolean
+}
+
+export interface ToolCall {
+  id: string
+  type: string
+  function: { name: string; arguments: string }
+}
+
+export interface Message {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+  reasoning_content?: string
+  reasoning?: string
+}
+
+export interface Usage {
+  Requests: number
+  Retries: number
+  PromptTokens: number
+  CompletionTokens: number
+}
+
+export interface Case {
+  candidate: string
+  model: string
+  prompt: string
+  pack: { candidate: string; items: Evidence[] } | null
+  transcript: Message[] | null
+  answer?: Verdict
+  verdict?: Verdict
+  problems?: string[]
+  tool_calls: number
+  usage: Usage
+  error?: string
+}
+
+export interface Detail {
+  finding: Finding
+  case: Case | null
+  candidate?: Candidate
+  /** Earlier findings with the same fingerprint, newest first. */
+  past: Finding[]
+}
+
+export interface Settings {
+  version: string
+  timezone: string
+  shadow: boolean
+  min_severity: Severity
+  max_per_day: number
+  feedbacks: Feedback[]
+}
+
+export interface Status {
+  version: string
+  started: string
+  phase: string
+  interval?: string
+  last_evaluation?: string
+  evaluated_up_to?: string
+  last_errors?: string[]
+  signals: string[] | null
+  skipped?: { name: string; reason: string }[]
+  scopes?: string[]
+  templates: number
+  unclassified_templates: number
+  active_signals: number
+  open_candidates: number
+  annotations: string
+}

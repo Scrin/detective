@@ -222,7 +222,7 @@ type NotifyAlertmanager struct {
 // NotifyAnnotations configures findings written as Grafana annotations.
 type NotifyAnnotations struct {
 	Tags []string `yaml:"tags"`
-	// Disabled stops Detective writing annotations; it still reads them, as changes and for feedback tags. For a
+	// Disabled stops Detective writing annotations; it still reads them, as changes. For a
 	// second Detective, such as one under development, sharing a Grafana org with the one whose results count.
 	Disabled bool `yaml:"disabled"`
 }
@@ -238,14 +238,17 @@ func (n *NotifyAlertmanager) SeverityLabel(s Severity) string {
 // goTypeRE matches the Go type names YAML errors mention, which mean nothing to someone editing the file.
 var goTypeRE = regexp.MustCompile(` (in|into) type [\w.*\[\]]+`)
 
-// Server is Detective's own HTTP server: /healthz, /metrics and /status.
+// Server is Detective's own HTTP server: /healthz, /metrics, /api and, when WebUI is set, the web UI.
 type Server struct {
 	Listen string `yaml:"listen"`
 	// TLS serves HTTPS. Without it, put Detective behind a proxy that does, or keep it on a private network.
 	TLS *ServerTLS `yaml:"tls"`
-	// Auth protects /api, /status and, unless metrics_auth is false, /metrics. /healthz is always open.
+	// Auth protects /api, the web UI and, unless metrics_auth is false, /metrics. /healthz is always open.
 	Auth        *ServerAuth `yaml:"auth"`
 	MetricsAuth *bool       `yaml:"metrics_auth"`
+	// WebUI serves the web UI on every path outside /api, /metrics and /healthz, with the same auth as /api.
+	// Browsers prompt for Basic auth and offer client certificates, but can't send a Bearer token.
+	WebUI bool `yaml:"web_ui"`
 }
 
 // ServerTLS is the server's certificate. The files are read again when they change, so renewal needs no restart.
@@ -266,6 +269,24 @@ type ServerAuth struct {
 type ServerBasicAuth struct {
 	Username     string `yaml:"username"`
 	PasswordFile string `yaml:"password_file"`
+}
+
+// WebUIAccess says how the web UI is protected, for the startup log and `detective check`. ok is false when browsers
+// can't get in by themselves: Bearer auth, which a browser can't send unless a reverse proxy adds it.
+func (s Server) WebUIAccess() (how string, ok bool) {
+	certs := s.TLS != nil && s.TLS.ClientCAFile != ""
+	switch {
+	case s.Auth != nil && s.Auth.BearerTokenFile != "":
+		return "Bearer auth, which browsers can't send: the web UI works only behind a reverse proxy that authenticates people and adds the token", false
+	case s.Auth != nil && certs:
+		return "client certificates and Basic auth, which browsers prompt for", true
+	case s.Auth != nil:
+		return "Basic auth, which browsers prompt for", true
+	case certs:
+		return "client certificates, which browsers offer", true
+	}
+	return "no auth of its own: anyone who reaches it can read findings and give feedback, so keep it on a trusted network " +
+		"or behind a reverse proxy that authenticates people", true
 }
 
 // AuthMetrics reports whether /metrics needs the credential.

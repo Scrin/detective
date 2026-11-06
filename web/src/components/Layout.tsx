@@ -1,0 +1,63 @@
+import { NavLink, Outlet } from 'react-router'
+import { useSettings } from '../api/queries'
+
+function Logo() {
+  return (
+    <svg viewBox="0 0 32 32" className="size-5" aria-hidden>
+      <defs>
+        <linearGradient id="logo" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#818cf8" />
+          <stop offset="1" stopColor="#a78bfa" />
+        </linearGradient>
+      </defs>
+      <circle cx="13.5" cy="13.5" r="8.5" fill="none" stroke="url(#logo)" strokeWidth="3.5" />
+      <path d="M20 20l7.5 7.5" stroke="url(#logo)" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+const navLink = ({ isActive }: { isActive: boolean }) =>
+  `relative px-1 py-3.5 text-sm transition-colors ${
+    isActive
+      ? 'text-zinc-50 after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:rounded-full after:bg-gradient-to-r after:from-indigo-400 after:to-violet-400'
+      : 'text-zinc-400 hover:text-zinc-200'
+  }`
+
+export default function Layout() {
+  const settings = useSettings()
+  return (
+    <div className="min-h-screen">
+      <div className="h-0.5 bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-500" />
+      <header className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/85 backdrop-blur">
+        <div className="mx-auto flex max-w-[1600px] items-center gap-6 px-6">
+          <NavLink to="/" className="flex items-center gap-2 font-semibold tracking-tight text-zinc-50">
+            <Logo />
+            Detective
+          </NavLink>
+          <nav className="flex gap-5">
+            <NavLink to="/" end className={navLink}>
+              Findings
+            </NavLink>
+            <NavLink to="/status" className={navLink}>
+              Status
+            </NavLink>
+          </nav>
+          <div className="ml-auto flex items-center gap-3 text-xs text-zinc-500">
+            {settings.data?.shadow && (
+              <span
+                className="rounded-full px-2 py-0.5 font-medium text-violet-300 ring-1 ring-violet-500/40 ring-inset"
+                title="Findings are stored and annotated, but not sent to Alertmanager"
+              >
+                Shadow mode
+              </span>
+            )}
+            {settings.data && <span className="font-mono">{settings.data.version}</span>}
+          </div>
+        </div>
+      </header>
+      <main className="mx-auto max-w-[1600px] px-6 py-5">
+        <Outlet />
+      </main>
+    </div>
+  )
+}

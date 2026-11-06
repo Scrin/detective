@@ -3,5 +3,9 @@
 !go.sum
 !cmd/
 !internal/
+!web/
 **/*_test.go
 internal/testutil/
+# Built inside the image; a local build or install would only slow the context down.
+internal/webui/dist/
+web/node_modules/

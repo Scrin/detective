@@ -28,6 +28,8 @@ import (
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/version"
+	"github.com/Scrin/detective/internal/webapi"
+	"github.com/Scrin/detective/internal/webui"
 )
 
 // Startup history for the log template catalogue: a week the first time, a day after that to rebuild rates.
@@ -63,7 +65,6 @@ type Runner struct {
 	lastSeen   map[string]correlate.Candidate
 	annIDs     map[string]int64
 	notifiedOn []time.Time
-	feedbackAt time.Time
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -78,7 +79,7 @@ type annotated struct {
 	signals int
 }
 
-// Status is what /status shows. It has no log content.
+// Status is what /api/status shows. It has no log content.
 type Status struct {
 	Version        string           `json:"version"`
 	Started        time.Time        `json:"started"`
@@ -123,7 +124,10 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
 	// 0 would make "time since the last evaluation" decades and fire stall alerts.
 	r.m.lastEvaluation.Set(float64(r.clk.Now().Unix()))
-	srv, err := server.New(cfg.Server, reg, r.health, r.snapshot, api{r})
+	srv, err := server.New(cfg.Server, reg, r.health, r.snapshot, &webapi.API{
+		Store: st, Clock: r.clk, Config: cfg,
+		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
+	}, webui.Handler())
 	if err != nil {
 		return err
 	}
@@ -135,7 +139,14 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
-	log.Info("serving /healthz, /metrics and /status", "addr", srv.Addr())
+	log.Info("serving /healthz, /metrics and /api", "addr", srv.Addr(), "web_ui", cfg.Server.WebUI)
+	if cfg.Server.WebUI {
+		if how, ok := cfg.Server.WebUIAccess(); ok {
+			log.Info("web UI on every other path", "protected_by", how)
+		} else {
+			log.Warn("web UI on every other path", "protected_by", how)
+		}
+	}
 
 	if err := r.setup(ctx); err != nil {
 		return err
@@ -349,7 +360,6 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.notifier != nil && !r.cfg.Notify.Shadow {
 		r.resend(ctx, to)
 	}
-	r.readFeedback(ctx, to)
 
 	var errs []string
 	for _, err := range res.Errors {

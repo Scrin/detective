@@ -1,0 +1,28 @@
+@import 'tailwindcss';
+
+:root {
+  color-scheme: dark;
+  scrollbar-color: var(--color-zinc-700) transparent;
+}
+
+body {
+  @apply bg-zinc-950 text-sm text-zinc-300 antialiased;
+}
+
+/* Tailwind 4 gives buttons the default cursor; anything clickable here shows the pointer. */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  summary,
+  [role='button'] {
+    cursor: pointer;
+  }
+}
+
+::selection {
+  @apply bg-violet-500/30 text-zinc-50;
+}
+
+:focus-visible {
+  @apply outline-2 outline-offset-2 outline-violet-400;
+}

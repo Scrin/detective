@@ -1,6 +1,6 @@
-// Package server is Detective's own HTTP server: /healthz for container health checks, /metrics for Prometheus,
-// /status for people and /api for findings and feedback. It can serve TLS, require client certificates and require
-// Basic or Bearer auth, so it needs no reverse proxy to be safe.
+// Package server is Detective's own HTTP server: /healthz for container health checks, /metrics for Prometheus, /api
+// for status, findings and feedback, and, when it's turned on, the web UI on every other path. It can serve TLS,
+// require client certificates and require Basic or Bearer auth, so it needs no reverse proxy to be safe.
 package server
 
 import (
@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -27,12 +28,30 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 )
 
-// API is what /api serves: findings and feedback on them.
+// API is what /api serves: findings, what's behind them, feedback on them, and the settings the web UI needs.
 type API interface {
-	Findings(ctx context.Context, since time.Duration) ([]finding.Finding, error)
-	// Finding returns a finding by its ID or short ID, and the case behind it.
-	Finding(ctx context.Context, id string) (finding.Finding, any, error)
+	Findings(ctx context.Context, since time.Duration) ([]Item, error)
+	// Finding returns a finding by its ID or short ID, with what's behind it.
+	Finding(ctx context.Context, id string) (Detail, error)
 	Feedback(ctx context.Context, id, feedback, note string) error
+	Settings() any
+}
+
+// Item is a finding as lists show it.
+type Item struct {
+	finding.Finding
+	// ShortID is the ID people use: in the CLI, and in the web UI's URLs.
+	ShortID string `json:"short_id"`
+	// WouldNotify is whether the finding qualifies for Alertmanager, shadow mode and the daily cap aside.
+	WouldNotify bool `json:"would_notify"`
+}
+
+// Detail is a finding with the case and candidate behind it, and earlier findings with the same fingerprint.
+type Detail struct {
+	Finding   Item   `json:"finding"`
+	Case      any    `json:"case"`
+	Candidate any    `json:"candidate,omitempty"`
+	Past      []Item `json:"past"`
 }
 
 // ErrNotFound is what API returns for a finding that doesn't exist.
@@ -45,9 +64,13 @@ type Server struct {
 	cfg config.Server
 }
 
-// New returns a server for cfg. health returns nil while Detective is healthy; status returns what /status shows;
-// api serves /api, and may be nil. Neither /status nor /metrics includes log content.
-func New(cfg config.Server, reg *prometheus.Registry, health func() error, status func() any, api API) (*Server, error) {
+// New returns a server for cfg. health returns nil while Detective is healthy; status returns what /api/status
+// shows; api serves the rest of /api, and may be nil; ui is the web UI, nil when this build has none. Neither
+// /api/status nor /metrics includes log content.
+func New(cfg config.Server, reg *prometheus.Registry, health func() error, status func() any, api API, ui http.Handler) (*Server, error) {
+	if cfg.WebUI && ui == nil {
+		return nil, errors.New("server.web_ui: this build has no web UI; build with -tags embed, or use the image")
+	}
 	s := &Server{cfg: cfg}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -62,7 +85,14 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		metrics = s.auth(metrics)
 	}
 	mux.Handle("GET /metrics", metrics)
-	mux.Handle("GET /status", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status()) })))
+	mux.Handle("GET /api/status", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status()) })))
+	// An unknown API path is a 404, never the web UI.
+	mux.Handle("GET /api/", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no such endpoint: "+r.URL.Path, http.StatusNotFound)
+	})))
+	if cfg.WebUI {
+		mux.Handle("GET /", s.auth(ui))
+	}
 	if api != nil {
 		mux.Handle("GET /api/findings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			since := 7 * 24 * time.Hour
@@ -82,13 +112,26 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			writeJSON(w, fs)
 		})))
 		mux.Handle("GET /api/findings/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f, cs, err := api.Finding(r.Context(), r.PathValue("id"))
+			d, err := api.Finding(r.Context(), r.PathValue("id"))
 			if !found(w, err) {
 				return
 			}
-			writeJSON(w, map[string]any{"finding": f, "case": cs})
+			writeJSON(w, d)
+		})))
+		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, api.Settings())
 		})))
 		mux.Handle("POST /api/findings/{id}/feedback", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A browser holding Basic credentials sends them from any site. A cross-site page can't send JSON
+			// without a CORS preflight, which this server never answers, and browsers say where a request is from.
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "feedback can't come from another site", http.StatusForbidden)
+				return
+			}
+			if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+				http.Error(w, "send the feedback as Content-Type: application/json", http.StatusUnsupportedMediaType)
+				return
+			}
 			var body struct {
 				Feedback string `json:"feedback"`
 				Note     string `json:"note"`
@@ -103,7 +146,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			w.WriteHeader(http.StatusNoContent)
 		})))
 	}
-	s.srv = &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(mux), ReadHeaderTimeout: 10 * time.Second}
 	if cfg.TLS != nil {
 		tc, err := tlsConfig(cfg.TLS)
 		if err != nil {
@@ -112,6 +155,15 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		s.srv.TLSConfig = tc
 	}
 	return s, nil
+}
+
+// headers sets the headers every response gets: no MIME sniffing, and no Referer to other sites.
+func headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func found(w http.ResponseWriter, err error) bool {

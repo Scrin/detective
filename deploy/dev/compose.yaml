@@ -3,7 +3,7 @@
 #
 #   docker compose -f deploy/dev/compose.yaml up --build
 #
-# Grafana is at http://localhost:3000 (admin/admin), Detective's status at http://localhost:8080/status.
+# Grafana is at http://localhost:3000 (admin/admin), Detective's web UI at http://localhost:8080.
 services:
   lgtm:
     image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe

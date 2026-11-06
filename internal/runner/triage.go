@@ -2,10 +2,8 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
@@ -14,10 +12,8 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/redact"
-	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
-	"github.com/Scrin/detective/internal/store"
 )
 
 const (
@@ -27,10 +23,6 @@ const (
 	retryTriage = 5 * time.Minute
 	// untriagedAfter is when a candidate the LLM couldn't triage is given up on, as untriaged.
 	untriagedAfter = 6 * time.Hour
-	// feedbackEvery is how often annotations are read for feedback tags.
-	feedbackEvery = 5 * time.Minute
-	// feedbackDays is how far back feedback tags are looked for.
-	feedbackDays = 7
 )
 
 // pendingTriage is a candidate waiting for triage.
@@ -231,68 +223,4 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 	if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
 		r.log.Warn("store", "finding", f.Short(), "err", err)
 	}
-}
-
-// readFeedback records the feedback people gave by tagging a finding's annotation in Grafana.
-func (r *Runner) readFeedback(ctx context.Context, now time.Time) {
-	if r.grafana == nil || now.Sub(r.feedbackAt) < feedbackEvery {
-		return
-	}
-	r.feedbackAt = now
-	as, err := r.grafana.Annotations(ctx, now.AddDate(0, 0, -feedbackDays), now, 1000)
-	if err != nil {
-		r.log.Warn("feedback", "err", err)
-		return
-	}
-	for _, a := range as {
-		var given string
-		for _, tag := range a.Tags {
-			if fb, ok := strings.CutPrefix(tag, "detective:"); ok && slices.Contains(finding.Feedbacks, fb) {
-				given = fb
-			}
-		}
-		if given == "" {
-			continue
-		}
-		id, err := r.st.CandidateByAnnotation(ctx, a.ID)
-		if err != nil {
-			continue
-		}
-		f, _, err := r.st.Finding(ctx, id)
-		if err != nil || f.Feedback == given {
-			continue
-		}
-		if err := r.st.SetFeedback(ctx, id, given, "from a Grafana tag", now); err == nil {
-			r.m.feedback.WithLabelValues(given).Inc()
-			r.log.Info("feedback", "finding", f.Short(), "feedback", given)
-		}
-	}
-}
-
-// api serves findings and feedback from the store, for /api.
-type api struct{ r *Runner }
-
-func (a api) Findings(ctx context.Context, since time.Duration) ([]finding.Finding, error) {
-	now := a.r.clk.Now()
-	return a.r.st.Findings(ctx, now.Add(-since), now.Add(time.Minute), 1000)
-}
-
-func (a api) Finding(ctx context.Context, id string) (finding.Finding, any, error) {
-	f, cs, err := a.r.st.Finding(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return f, nil, server.ErrNotFound
-	}
-	return f, cs, err
-}
-
-func (a api) Feedback(ctx context.Context, id, feedback, note string) error {
-	f, _, err := a.r.st.Finding(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return server.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	a.r.m.feedback.WithLabelValues(feedback).Inc()
-	return a.r.st.SetFeedback(ctx, f.ID, feedback, note, a.r.clk.Now())
 }

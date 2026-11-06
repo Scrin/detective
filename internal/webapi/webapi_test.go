@@ -1,0 +1,177 @@
+package webapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/server"
+	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/webapi"
+)
+
+// update rewrites the golden files in testdata, which the web UI's tests load as the API's responses.
+var update = flag.Bool("update", false, "rewrite the golden files in testdata")
+
+// TestAPI stores a finding whose candidate ended without it, and an earlier one with the same fingerprint and
+// feedback, then checks what the API makes of them.
+func TestAPI(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC)
+	checkout := inventory.Entity{Workload: inventory.Ref{Label: "service", Value: "checkout"}}
+	db := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1.example.com"}, Workload: inventory.Ref{Label: "container_name", Value: "postgres"}}
+	c := correlate.Candidate{
+		ID: "shift/span_latency/service=checkout@1793957700", Fingerprint: "shift/span_latency/service=checkout",
+		Start: t0, LastActive: t0.Add(25 * time.Minute), Title: "p95 latency of checkout rose (+1 related)",
+		Signals: []detect.Signal{
+			{
+				ID: "shift/span_latency/service=checkout", Detector: "shift", Name: "span_latency", Entity: checkout,
+				Labels: map[string]string{"service": "checkout"}, Start: t0, End: t0.Add(25 * time.Minute),
+				Value: 0.972, Baseline: 0.049, Score: 22.1, Source: "metrics",
+				Summary: "95th percentile duration of a service's requests (service=checkout) rose to 972 ms from 49 ms over the last half hour and stayed there",
+				Query:   `histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket[4m])))`,
+			},
+			{
+				ID: "template/rate/41/host=db1.example.com/container_name=postgres", Detector: "template", Name: "rate", Entity: db,
+				Start: t0.Add(2 * time.Minute), End: t0.Add(20 * time.Minute), Value: 120, Baseline: 2, Score: 9.4, Source: "loki",
+				Summary:  "postgres on db1.example.com logs \"canceling statement due to statement timeout\" 120 times an hour, usually 2",
+				Examples: []string{`2026-11-06 09:37:12 UTC [812] ERROR:  canceling statement due to statement timeout`},
+			},
+		},
+		Changes:    []detect.Change{{At: t0.Add(-20 * time.Minute), Kind: detect.ChangeVersion, Name: "image", Entity: checkout, Detail: "checkout changed from 1.41.0 to 1.42.0"}},
+		Recurrence: []time.Time{t0.AddDate(0, 0, -3)},
+	}
+	cs := &agent.Case{
+		Candidate: c.ID, Model: "example-model", Prompt: "triage/2",
+		Pack: &agent.Pack{Candidate: c.ID, Items: []agent.Evidence{
+			{ID: "E1", Kind: "signal", Title: "95th percentile duration of checkout's requests", Text: c.Signals[0].Summary + "\ndetector shift, signal span_latency, entity service=checkout"},
+			{ID: "E2", Kind: "change", Title: "changes before it", Text: "09:15 checkout changed from 1.41.0 to 1.42.0"},
+			{ID: "E3", Kind: "logs", Title: "postgres on db1.example.com", Text: c.Signals[1].Examples[0] + "\nclient <ip:3f2a9c> disconnected", Untrusted: true},
+		}},
+		Transcript: []llm.Message{
+			{Role: "system", Content: "You triage candidate incidents."},
+			{Role: "user", Content: "Evidence E1–E3 follow."},
+			{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "call_1", Type: "function", Function: llm.FunctionCall{Name: "query_metrics", Arguments: `{"query": "rate(http_requests_total{service=\"checkout\"}[5m])"}`}}}},
+			{Role: "tool", ToolCallID: "call_1", Content: "E4: request rate steady at 41/s"},
+			{Role: "assistant", Content: `{"verdict": "anomaly"}`},
+		},
+		Verdict: &agent.Verdict{
+			Verdict: "anomaly", Severity: "warning", Confidence: "medium",
+			Title:   "checkout p95 at about 1 s since the 1.42.0 deploy",
+			Summary: "Checkout's 95th percentile latency rose twentyfold after version 1.42.0 and postgres started cancelling statements.",
+			Causes: []agent.Cause{
+				{Text: "The 1.42.0 deploy made checkout's queries slower, so postgres times them out.", Evidence: []string{"E1", "E2", "E3"}, Quotes: []string{"statement timeout"}},
+			},
+			NextChecks: []string{"Compare checkout's slowest queries before and after 1.42.0."},
+		},
+		Problems: []string{"cause 2 dropped: the number 95 isn't in E1"}, ToolCalls: 1,
+		Usage: agent.Usage{Requests: 2, PromptTokens: 9120, CompletionTokens: 640},
+	}
+	cs.Answer = cs.Verdict
+	f := finding.New(c, cs)
+	c.End = c.LastActive // the candidate ended later, without its finding: a restart before Detective ended both
+	if err := st.SaveCandidate(ctx, c, 42, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFinding(ctx, f, cs, t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	earlier := c
+	earlier.ID, earlier.Start, earlier.End = "shift/span_latency/service=checkout@1793698500", t0.AddDate(0, 0, -3), t0.AddDate(0, 0, -3).Add(10*time.Minute)
+	ecs := &agent.Case{Verdict: &agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "high", Title: "checkout p95 blip during the nightly batch", Summary: "Brief."}}
+	if err := st.SaveCandidate(ctx, earlier, 0, earlier.Start); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFinding(ctx, finding.New(earlier, ecs), ecs, earlier.Start); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFeedback(ctx, earlier.ID, finding.Noise, "the nightly batch", earlier.Start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	loc, _ := time.LoadLocation("Europe/Helsinki")
+	cfg := &config.Config{Location: loc, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
+	var given []string
+	api := &webapi.API{Store: st, Clock: clock.NewManual(t0.Add(3 * time.Hour)), Config: cfg, OnFeedback: func(fb string) { given = append(given, fb) }}
+
+	items, err := api.Findings(ctx, 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify || items[1].WouldNotify || items[1].Feedback != finding.Noise {
+		t.Errorf("findings = %+v: want the newest first, its end from its candidate, would notify; the earlier one not, with its feedback", items)
+	}
+	d, err := api.Finding(ctx, f.Short())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := d.Candidate.(correlate.Candidate)
+	if !ok || len(got.Signals) != 2 || !d.Finding.End.Equal(c.End) || len(d.Past) != 1 || d.Past[0].FeedbackNote != "the nightly batch" {
+		t.Errorf("detail = %+v: want the candidate, the candidate's end and the earlier finding", d)
+	}
+	if _, err := api.Finding(ctx, "nope"); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a missing finding: %v, want server.ErrNotFound", err)
+	}
+	settings, ok := api.Settings().(webapi.Settings)
+	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 {
+		t.Errorf("settings = %+v", settings)
+	}
+	settings.Version = "edge (0123456789ab)" // the real one depends on the build
+
+	golden(t, "findings.json", items)
+	golden(t, "finding.json", d)
+	golden(t, "settings.json", settings)
+
+	if err := api.Feedback(ctx, f.Short(), finding.Useful, "real regression"); err != nil {
+		t.Fatal(err)
+	}
+	if stored, _, _ := st.Finding(ctx, c.ID); stored.Feedback != finding.Useful || stored.FeedbackNote != "real regression" || len(given) != 1 {
+		t.Errorf("after feedback: %+v, metrics saw %v", stored, given)
+	}
+	if err := api.Feedback(ctx, "nope", finding.Noise, ""); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("feedback on a missing finding: %v, want server.ErrNotFound", err)
+	}
+}
+
+// golden compares v's JSON with testdata/name, or rewrites the file with -update.
+func golden(t *testing.T, name string, v any) {
+	t.Helper()
+	got, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v; run `go test ./internal/webapi -update` to write it", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s changed; if that's intended, run `go test ./internal/webapi -update` and update web/src/api/types.ts to match:\n%s", path, got)
+	}
+}

@@ -2,7 +2,7 @@
 # 127.0.0.1: in compose.yaml the containers share lgtm's network, and in CI the ports are published.
 timezone: UTC
 data_dir: /data # the image provides it; CI creates it
-server: { listen: ":8080" }
+server: { listen: ":8080", web_ui: true } # the UI needs a build with -tags embed, such as the image
 
 sources:
   loki: { url: http://127.0.0.1:3100 }

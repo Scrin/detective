@@ -236,3 +236,24 @@ func TestShippedDashboard(t *testing.T) {
 		t.Errorf("uid %q, %d queries", d.UID, queries)
 	}
 }
+
+func TestWebUIAccess(t *testing.T) {
+	basic := &config.ServerAuth{BasicAuth: &config.ServerBasicAuth{Username: "ops", PasswordFile: "pw"}}
+	certs := &config.ServerTLS{CertFile: "c", KeyFile: "k", ClientCAFile: "ca"}
+	for _, tc := range []struct {
+		server config.Server
+		want   string
+		ok     bool
+	}{
+		{config.Server{}, "no auth of its own", true},
+		{config.Server{Auth: basic}, "Basic auth", true},
+		{config.Server{TLS: certs}, "client certificates", true},
+		{config.Server{Auth: basic, TLS: certs}, "client certificates and Basic auth", true},
+		{config.Server{Auth: &config.ServerAuth{BearerTokenFile: "token"}}, "Bearer auth, which browsers can't send", false},
+	} {
+		how, ok := tc.server.WebUIAccess()
+		if !strings.HasPrefix(how, tc.want) || ok != tc.ok {
+			t.Errorf("%+v: %q, %t; want %q…, %t", tc.server, how, ok, tc.want, tc.ok)
+		}
+	}
+}

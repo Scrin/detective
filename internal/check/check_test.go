@@ -380,3 +380,24 @@ llm:
 		t.Errorf("model items = %+v", got)
 	}
 }
+
+// TestWebUIAccess checks that a web UI behind Bearer auth, which browsers can't send, is a warning, and that the
+// section isn't counted as a connection.
+func TestWebUIAccess(t *testing.T) {
+	for _, tc := range []struct {
+		auth *config.ServerAuth
+		want report.Status
+	}{
+		{nil, report.OK},
+		{&config.ServerAuth{BearerTokenFile: "token"}, report.Warn},
+	} {
+		cfg := &config.Config{Server: config.Server{WebUI: true, Auth: tc.auth}}
+		rep := check.New(cfg, clock.Real{}).Run(context.Background())
+		if len(rep.Sections) != 1 || rep.Sections[0].Name != "web UI" || !rep.Sections[0].Uncounted || rep.Sections[0].Steps[0].Status != tc.want {
+			t.Errorf("auth %+v: %+v, want one uncounted web UI section at %s", tc.auth, rep.Sections, tc.want)
+		}
+	}
+	if rep := check.New(&config.Config{}, clock.Real{}).Run(context.Background()); len(rep.Sections) != 0 {
+		t.Errorf("without the web UI: %+v, want no section", rep.Sections)
+	}
+}

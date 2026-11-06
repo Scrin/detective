@@ -1,0 +1,12 @@
+{
+  "version": "edge (0123456789ab)",
+  "timezone": "Europe/Helsinki",
+  "shadow": true,
+  "min_severity": "warning",
+  "max_per_day": 3,
+  "feedbacks": [
+    "useful",
+    "noise",
+    "wrong-cause"
+  ]
+}

@@ -11,6 +11,11 @@ golangci-lint run            # v2; config in .golangci.yml
 golangci-lint fmt            # gofumpt + goimports
 go tool govulncheck ./...
 go tool actionlint           # after editing .github/workflows
+
+cd web && npm ci             # the web UI; Node's version is in web/.nvmrc
+npm run check                # eslint, prettier --check, tsc
+npm test                     # vitest
+npm run build                # into internal/webui/dist, for go build -tags embed
 ```
 
 CI (.github/workflows/ci.yml) runs the same commands, so passing them locally predicts CI. Images are built in CI only; there is no Docker in the dev container.
@@ -31,7 +36,10 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/store`: SQLite (CGO-free) with embedded migrations.
 - `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
 - `internal/runner`: the live loop behind `detective run`, and its metrics.
-- `internal/server`: `/healthz`, `/metrics`, `/status` and `/api`, with optional TLS and auth.
+- `internal/server`: `/healthz`, `/metrics`, `/api` and, with `server.web_ui`, the web UI on every other path, with optional TLS and auth.
+- `internal/webapi`: `/api` over the store, shared by `run` and `serve`. Its golden files in `testdata` are real responses, which the web UI's tests load.
+- `internal/webui`: serves the web UI's build, embedded with `-tags embed`; without the tag there's no UI and no need for Node.
+- `web`: the web UI, a Vite project with React, TypeScript, Tailwind, React Router and TanStack Query.
 - `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process, and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
 - `internal/agent`: what the LLM does: template classification, evidence packs, triage with tools, the verifier. Prompts are versioned files in `prompts/`.
 - `internal/redact`: secrets and personal data masked before anything reaches the LLM.
@@ -52,4 +60,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - Prompt and verifier changes are checked with `detective backtest -triage N` over real history: read the verdicts and what the verifier dropped. A changed prompt gets a new version (`TriagePrompt`, `ClassifyPrompt`); findings record it.
 - Text sent to the LLM goes through `internal/redact` first, including tool results and entity names.
 - Comments and user-facing text use British spelling.
+- An API response change updates its golden file (`go test ./internal/webapi -update`), `web/src/api/types.ts` and the views that show it, in the same change.
+- Finding text comes from the LLM, which read log lines: the UI renders it as text only, never as HTML or Markdown, and makes no links from it.
+- Node's version in `web/.nvmrc` and the Dockerfile's Node image move together.
 - Error and report text says what failed and what to change, in plain words.
