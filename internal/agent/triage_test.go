@@ -155,6 +155,66 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// TestVerifyWrappedQuotes keeps quotes the model wrapped in quotation marks, whether or not the evidence has quotation
+// marks around the same words, as a triage did with a DNS error; a quote it reworded is still dropped.
+func TestVerifyWrappedQuotes(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "error message from host=web1.example.com/unit=docker.service far above its usual rate",
+		`"[resolver] failed to query external DNS server" (137 lines in 15m, usually about 4.0; such as "time=\"2026-11-07T22:19:35Z\" `+
+			`level=error msg=\"[resolver] failed to query external DNS server\" dns-server=\"udp:[ip_0de1]:53\" `+
+			`error=\"read udp [ip_7ba0]:35666->[ip_0de1]:53: i/o timeout\"")`, false)
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "medium", Title: "t", Summary: "s", Causes: []agent.Cause{
+		{Text: "the resolver times out", Evidence: []string{"E1"}, Quotes: []string{
+			`"[resolver] failed to query external DNS server"`,
+			`"error=\"read udp [ip_7ba0]:35666->[ip_0de1]:53: i/o timeout\""`,
+		}},
+		{Text: "far more than usual", Evidence: []string{"E1"}, Quotes: []string{`"137 lines in 15m, usually about 4.0"`, `"read udp … i/o timeout"`}},
+		{Text: "reworded", Evidence: []string{"E1"}, Quotes: []string{`"error: read udp timed out"`}},
+	}}
+	kept, notes := agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 2 || kept.Causes[0].Text != "the resolver times out" || kept.Causes[1].Text != "far more than usual" {
+		t.Errorf("kept %+v, notes %v: want the two causes with wrapped quotes", kept.Causes, notes)
+	}
+	if want := `cause 3 dropped: the quote ‘"error: read udp timed out"’ isn't in E1`; len(notes) != 1 || notes[0] != want {
+		t.Errorf("notes %q, want %q", notes, want)
+	}
+}
+
+// TestVerifyRecitesNumbers adds the item holding a number or a time a cause didn't cite, preferring an exact match to
+// a rounded one. A number no item holds still drops the cause, and so does one only a clock time holds: 16:30 holds
+// no 30 of anything.
+func TestVerifyRecitesNumbers(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "resolver errors far above their usual rate", "137 lines in 15m, usually about 4.0\nstarted 2026-11-07 17:10", false)
+	p.Add(r, "tool", "query_metrics", "about 270 queries a minute", false)
+	p.Add(r, "tool", "query_logs", "268 lines in the last 120 minutes, 1 templates", false)
+	p.Add(r, "series", "the values behind", "16:25  3.1\n16:30  3.4\n16:35  23.0", false)
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "medium", Title: "t", Summary: "s", Causes: []agent.Cause{
+		{Text: "268 timeouts in two hours", Evidence: []string{"E1"}},
+		{Text: "about 271 queries a minute", Evidence: []string{"E1"}},
+		{Text: "999 lines", Evidence: []string{"E1"}},
+		{Text: "the jump at 17:10 to 23.0 a second", Evidence: []string{"E4"}},
+		{Text: "a restart 30 seconds before", Evidence: []string{"E1"}},
+	}}
+	kept, notes := agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 3 || !slices.Equal(kept.Causes[0].Evidence, []string{"E1", "E3"}) || !slices.Equal(kept.Causes[1].Evidence, []string{"E1", "E2"}) ||
+		!slices.Equal(kept.Causes[2].Evidence, []string{"E4", "E1"}) {
+		t.Errorf("kept %+v: want the first, second and fourth, with E3, E2 and E1 added", kept.Causes)
+	}
+	want := []string{
+		"cause 1: its number 268 is in E3, which it didn't cite; added",
+		"cause 2: its number 271 is in E2, which it didn't cite; added",
+		"cause 3 dropped: the number 999 isn't in E1",
+		"cause 4: its time 17:10 is in E1, which it didn't cite; added",
+		"cause 5 dropped: the number 30 isn't in E1",
+	}
+	if !slices.Equal(notes, want) {
+		t.Errorf("notes %q, want %q", notes, want)
+	}
+}
+
 // TestTriageSpans traces a triage as an agent: gathering the evidence, the tool it called and the verifier go under
 // it, and it ends with the verdict.
 func TestTriageSpans(t *testing.T) {

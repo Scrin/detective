@@ -36,7 +36,7 @@ Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Cus
 - **Changes:** restarts, version and image changes, configuration reloads and Grafana annotations are attached to the candidates that follow them.
 - **Candidates** group signals on the same workload, host or group, and say when the same thing happened at this time on earlier days.
 - **Triage:** the LLM gets an evidence pack that code builds and redacts: the signals and their series, log examples, changes, recurrence, alerts, neighbouring problems and earlier findings with their feedback. It may make a few read-only queries (PromQL, a scope's logs as templates, traces, alerts), then gives a verdict: `anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, and next checks.
-- **Verification:** code checks the verdict before it goes anywhere. Causes must cite real evidence, quote it verbatim and get its numbers right, or they're dropped. `critical` needs deterministic evidence, such as a full disk; the LLM's judgement alone stops at `warning`. Low-confidence findings are stored, not notified.
+- **Verification:** code checks the verdict before it goes anywhere. Causes must cite real evidence, quote it verbatim and get its numbers right, or they're dropped; a quote, number or time cited from the wrong item gains the item that holds it. `critical` needs deterministic evidence, such as a full disk; the LLM's judgement alone stops at `warning`. Low-confidence findings are stored, not notified.
 - **Redaction:** secrets are always masked. IPs, emails and patterns of your own (`mask_patterns`) are replaced with stable placeholders before anything reaches the LLM.
 
 ## Running
