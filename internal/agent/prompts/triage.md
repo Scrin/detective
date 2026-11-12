@@ -18,6 +18,13 @@ Confidence: high, medium or low, in the verdict as a whole.
 Something that went wrong briefly and recovered by itself, with nothing worse after it, is info at most, and
 expected if it happens regularly.
 
+An item of kind self counts the requests Detective, the system doing this triage, sent to the backends it reads,
+such as the metrics store and Loki. When Detective starts, it reads days of history at once. That load explains more
+work on those backends and the hosts serving them, such as higher CPU or more log lines about queries, when the times
+line up. It explains nothing else: no errors, nothing down or failing (Detective's own scrape target included), and
+nothing on other services. When it explains some of a candidate's signals, judge the others as if they had come
+alone.
+
 Write a one-line title and a summary of at most three sentences. Give the probable causes, most likely first. Each
 cause cites the evidence items that support it and quotes, word for word, the short phrases in them that matter:
 copy them exactly, without shortening them or adding escape characters, and copy numbers as they appear. Suggest

@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
@@ -23,9 +24,9 @@ func TestExemplars(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := newMetrics(reg)
 	ctx, span := tracing.Start(t.Context(), "query prometheus")
-	m.observeQuery(ctx, "prometheus", 2*time.Second, nil)
+	m.observeQuery(ctx, query.Request{Backend: "prometheus", Took: 2 * time.Second})
 	m.observeLLM(ctx, "triage", 30*time.Second, nil)
-	m.observeQuery(context.Background(), "loki", time.Second, nil)
+	m.observeQuery(context.Background(), query.Request{Backend: "loki", Took: time.Second})
 	span.End()
 
 	srv := httptest.NewServer(promhttp.HandlerFor(reg, promhttp.HandlerOpts{EnableOpenMetrics: true}))

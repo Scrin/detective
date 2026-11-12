@@ -85,6 +85,10 @@ type Builder struct {
 	Location      *time.Location
 	// Log, when set, gets evidence that couldn't be gathered at DEBUG.
 	Log *slog.Logger
+	// Self, when set, is Detective's record of its own requests, shown when they were out of the ordinary around a
+	// candidate. SelfBackends describes each backend it names, such as "the metrics store at metrics.example.com".
+	Self         SelfLoad
+	SelfBackends map[string]string
 }
 
 const (
@@ -131,6 +135,7 @@ func (b *Builder) Build(ctx context.Context, c correlate.Candidate, others []cor
 		b.addSignal(ctx, p, s, now, &series)
 	}
 	b.addChanges(p, c)
+	b.addSelf(p, c, now)
 	if len(c.Recurrence) > 0 {
 		var days []string
 		for _, t := range c.Recurrence {

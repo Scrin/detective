@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inject"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
 )
 
 // The evaluation scenarios (plan §6), staged in a small synthetic stack: one host running a shop (api, worker), a
@@ -359,5 +361,117 @@ func TestNewErrorAtLowVolume(t *testing.T) {
 	c := only(t, out, at, at.Add(time.Hour))
 	if !has(c, "template", "new/") {
 		t.Errorf("three lines of a new error should make a candidate: %+v", c.Signals)
+	}
+}
+
+// counting counts the samples of history and the log lines a world is asked for.
+type counting struct {
+	*inject.World
+	step           time.Duration
+	samples, lines atomic.Int64
+}
+
+func (c *counting) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	if step == c.step {
+		c.samples.Add(int64(end.Sub(start)/step) + 1)
+	}
+	return c.World.Range(ctx, q, start, end, step)
+}
+
+func (c *counting) Lines(ctx context.Context, q string, start, end time.Time, limit int) ([]query.LogLine, bool, error) {
+	ls, more, err := c.World.Lines(ctx, q, start, end, limit)
+	c.lines.Add(int64(len(ls)))
+	return ls, more, err
+}
+
+// TestRestartFromSnapshots restarts Detective at noon from snapshots of its history and log rates, and again without
+// them; an hour later the api's CPU series goes missing for an hour. Both find the same signals and changes from the
+// restart on, but the restart from snapshots reads a sliver of the history, and none of the day of log lines.
+func TestRestartFromSnapshots(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := world()
+	set := detect.NewSettings(config.DefaultDetect(), loc, time.Minute)
+	set.BaselineDays = 7
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	scopes := []config.Scope{{Name: "web1", Logs: `{host="web1"}`}}
+	sigs := append(signals(), detect.ScopeSignals(scopes)...)
+	crash := day.Add(13 * time.Hour)
+	api := series(w, "cpu", "api")
+	cpu := api.F
+	api.F = func(t time.Time) (float64, bool) {
+		if !t.Before(crash) && t.Before(crash.Add(time.Hour)) {
+			return 0, false
+		}
+		return cpu(t)
+	}
+
+	type run struct {
+		src    *counting
+		engine *detect.Engine
+		intake *detect.Intake
+	}
+	start := func() run {
+		src := &counting{World: w, step: set.HistoryStep}
+		return run{src, detect.New(set, detect.Sources{Metrics: src, Logs: src}, mapping, sigs, nil), detect.NewIntake(set, src, scopes, mapping)}
+	}
+	evaluate := func(r run, from, to time.Time) (out detect.Result) {
+		for cur := from; cur.Before(to); cur = cur.Add(time.Minute) {
+			res := r.engine.Evaluate(ctx, cur, cur.Add(time.Minute))
+			lr := r.intake.Evaluate(ctx, cur, cur.Add(time.Minute))
+			for _, err := range append(res.Errors, lr.Errors...) {
+				t.Fatal(err)
+			}
+			out.Opened = append(append(out.Opened, res.Opened...), lr.Opened...)
+			out.Closed = append(append(out.Closed, res.Closed...), lr.Closed...)
+			out.Changes = append(out.Changes, res.Changes...)
+		}
+		return out
+	}
+
+	before := start()
+	if err := before.intake.Seed(ctx, day.Add(6*time.Hour), day.Add(9*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	restart := day.Add(12 * time.Hour)
+	evaluate(before, day.Add(9*time.Hour), restart)
+	baselines, err := before.engine.Snapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rates, err := before.intake.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	templates, known := before.intake.State()
+
+	warm, cold := start(), start()
+	if r := warm.engine.Restore(ctx, baselines, restart); len(r.Cold) != 0 {
+		t.Fatalf("baselines not restored: %v", r.Cold)
+	}
+	for _, r := range []run{warm, cold} {
+		r.intake.Restore(templates, known)
+	}
+	readTo, why := warm.intake.RestoreSnapshot(rates)
+	if why != "" {
+		t.Fatal(why)
+	}
+	if err := warm.intake.Seed(ctx, readTo, restart); err != nil {
+		t.Fatal(err)
+	}
+	if err := cold.intake.Seed(ctx, restart.Add(-24*time.Hour), restart); err != nil {
+		t.Fatal(err)
+	}
+	got, want := evaluate(warm, restart, day.Add(16*time.Hour)), evaluate(cold, restart, day.Add(16*time.Hour))
+	if !slices.ContainsFunc(want.Opened, func(s detect.Signal) bool { return s.Name == "cpu" }) {
+		t.Fatalf("no signal for the crash after a cold restart: %+v", want.Opened)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("after a restart from snapshots:\n%+v\nwithout:\n%+v", got, want)
+	}
+	t.Logf("samples of history: %d from snapshots, %d without; log lines: %d, %d", warm.src.samples.Load(), cold.src.samples.Load(),
+		warm.src.lines.Load(), cold.src.lines.Load())
+	if warm.src.samples.Load()*20 > cold.src.samples.Load() || warm.src.lines.Load()*2 > cold.src.lines.Load() {
+		t.Error("the restart from snapshots read about as much as the one without")
 	}
 }

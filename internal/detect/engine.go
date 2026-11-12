@@ -455,8 +455,8 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	if !histFrom.After(histTo) {
 		started := time.Now()
 		hctx := ctx
-		if w.histEnd.IsZero() {
-			hctx = tracing.Bulk(ctx) // the baselines' whole history
+		if w.histEnd.IsZero() || histTo.Sub(histFrom) > time.Hour {
+			hctx = tracing.Bulk(ctx) // the baselines' whole history, or a long gap in it after a restart
 		}
 		ss, err := src.Range(hctx, w.query, histFrom, histTo, set.HistoryStep)
 		if err != nil {

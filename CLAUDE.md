@@ -28,12 +28,12 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/source/*`: thin clients for Loki, the Prometheus API, Tempo, Grafana and Alertmanager.
 - `internal/check`: step-by-step connection diagnostics and capability probing.
 - `internal/inventory`: entity presets, label-to-entity mapping, discovery.
-- `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL and LogQL.
+- `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL and LogQL, and `Load`, Detective's record of its own requests, which triage gets as evidence.
 - `internal/stats`: robust statistics (median, MAD, linear fits). Pure functions.
 - `internal/detect`: the signal catalogue (`catalogue.yaml`), the engine and its detectors over metrics and log volume, and the log intake (templates, signatures).
 - `internal/logmine`: the Drain template miner, line preparation and the signature pack.
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
-- `internal/store`: SQLite (CGO-free) with embedded migrations.
+- `internal/store`: SQLite (CGO-free) with embedded migrations; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
 - `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
 - `internal/runner`: the live loop behind `detective run`, and its metrics.
 - `internal/server`: `/healthz`, `/metrics`, `/api` and, with `server.web_ui`, the web UI on every other path, with optional TLS and auth.

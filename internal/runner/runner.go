@@ -42,6 +42,11 @@ const (
 	firstSeed      = 7 * 24 * time.Hour
 	laterSeed      = 24 * time.Hour
 	saveStateEvery = 10 * time.Minute
+	// saveBaselinesEvery is how often the signals' history is saved besides at a stop, for a crash to cost little
+	// to read again. It's megabytes, so it's saved seldom.
+	saveBaselinesEvery = 6 * time.Hour
+	// selfLoadKept is how long Detective keeps the record of its own requests that triage gets.
+	selfLoadKept = 26 * time.Hour
 )
 
 // Runner holds the live loop's state.
@@ -63,6 +68,8 @@ type Runner struct {
 	notifier *finding.Notifier
 	sources  detect.Sources
 	logsQ    *query.Logs
+	// load is Detective's record of its own requests, which triage gets as evidence.
+	load *query.Load
 
 	// pending holds the candidates waiting for triage; findings, the open candidates' findings. lastSeen keeps
 	// the latest snapshot of candidates that may still need triage after they close.
@@ -75,6 +82,10 @@ type Runner struct {
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
 	savedAt   time.Time
+	// baselinesSavedAt is when the signals' history was last saved; readWhole, how many signals read theirs whole at
+	// start.
+	baselinesSavedAt time.Time
+	readWhole        int
 
 	// logs are the components' loggers; levels, the logging levels the API changes; reg, the metrics the summary
 	// reads; evaluations, how many there have been, so the first after a start can be told apart.
@@ -175,6 +186,7 @@ func (r *Runner) run(ctx context.Context) error {
 	if errors.Is(err, context.Canceled) {
 		r.log.Log(context.Background(), logging.LevelNotice, "stopping", "reason", "asked to stop")
 		r.saveState(context.Background())
+		r.saveBaselines(context.Background())
 		r.log.Log(context.Background(), logging.LevelNotice, "stopped")
 		return nil
 	}
@@ -281,8 +293,14 @@ func (r *Runner) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.load = query.NewLoad(selfLoadKept)
+	r.load.Start(r.status.Started)
+	observe := func(ctx context.Context, req query.Request) {
+		r.m.observeQuery(ctx, req)
+		r.load.Observe(ctx, req)
+	}
 	metricsQ := query.NewMetrics(pc, 4)
-	metricsQ.Observe = r.m.observeQuery
+	metricsQ.Observe = observe
 	metricsQ.Log = r.logs.query
 	signals, err := detect.Signals(cfg.CustomSignals, cfg.Detect.Disable)
 	if err != nil {
@@ -292,7 +310,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	var logsQ *query.Logs
 	if eps.Loki != nil {
 		logsQ = query.NewLogs(loki.New(eps.Loki))
-		logsQ.Observe = r.m.observeQuery
+		logsQ.Observe = observe
 		logsQ.Log = r.logs.query
 		sources.Logs = logsQ
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
@@ -312,6 +330,9 @@ func (r *Runner) setup(ctx context.Context) error {
 	for _, s := range skipped {
 		r.m.skipped.WithLabelValues(s.Name).Set(1)
 		r.logs.detect.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
+	}
+	if err := r.restoreBaselines(ctx, now); err != nil {
+		return err
 	}
 	r.update(func(s *Status) {
 		s.Interval, s.Signals, s.Skipped = r.set.Interval.String(), r.engine.Names(), skipped
@@ -334,14 +355,30 @@ func (r *Runner) setup(ctx context.Context) error {
 			r.intake.SetClasses(classes)
 			r.intake.Wait = classifyWait
 		}
-		seed := firstSeed
+		seedFrom := now.Add(-firstSeed)
 		if len(templates) > 0 {
-			seed = laterSeed
+			seedFrom = now.Add(-laterSeed)
+			// Rates an earlier run saved spare reading the day again: only what it hadn't read yet.
+			snaps, err := r.st.Snapshots(ctx, detect.IntakeSnapshot)
+			if err != nil {
+				return err
+			}
+			var snap detect.Snapshot
+			if len(snaps) > 0 {
+				snap = snaps[0]
+			}
+			if readTo, why := r.intake.RestoreSnapshot(snap); why != "" {
+				r.logs.intake.InfoContext(ctx, "log rates not restored", "reason", why)
+			} else {
+				seedFrom = later(seedFrom, readTo)
+				r.logs.intake.InfoContext(ctx, "log rates restored", "read_to", readTo.UTC())
+			}
 		}
+		seed := now.Sub(seedFrom)
 		r.logs.intake.InfoContext(ctx, "reading log history to learn templates and their rates", "hours", seed.Hours(), "scopes", len(cfg.Scopes))
 		started := time.Now()
 		hctx, span := tracing.Start(ctx, "read log history", trace.WithAttributes(attribute.Float64("detective.hours", seed.Hours())))
-		err = r.intake.Seed(hctx, now.Add(-seed), now.Add(-time.Duration(cfg.Detect.Lag)))
+		err = r.intake.Seed(hctx, seedFrom, now.Add(-time.Duration(cfg.Detect.Lag)))
 		span.SetAttributes(tracing.Lines.Int(r.intake.Lines), tracing.Templates.Int(r.intake.Templates()))
 		tracing.End(span, &err)
 		if err != nil {
@@ -535,6 +572,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		tracing.Fail(span, fmt.Errorf("%d errors, the first: %s", len(errs), errs[0]))
 	}
 	if r.evaluations == 1 {
+		r.load.Ready(r.clk.Now())
 		// The first evaluation after a start reads every signal's baseline history, for minutes on a big stack.
 		r.log.InfoContext(ctx, "first evaluation done", "duration", took.Round(time.Second), "signals_active", nActive, "errors", len(errs))
 	}
@@ -557,6 +595,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
 		sctx, sspan := tracing.Start(ctx, "save state")
 		r.saveState(sctx)
+		sspan.End()
+	}
+	// History read whole at start is saved at once, so a crash doesn't cost reading it again.
+	if r.clk.Now().Sub(r.baselinesSavedAt) >= saveBaselinesEvery || r.evaluations == 1 && r.readWhole > 0 {
+		sctx, sspan := tracing.Start(ctx, "save baselines")
+		r.saveBaselines(sctx)
 		sspan.End()
 	}
 	r.maybeSummarise(r.clk.Now())
@@ -686,7 +730,64 @@ func (r *Runner) saveState(ctx context.Context) {
 		r.logs.store.WarnContext(ctx, "store", "err", err)
 		return
 	}
-	r.logs.store.DebugContext(ctx, "state saved", "templates", len(templates), "known", len(known), "duration", time.Since(started))
+	// The rates go with the templates they count, so the two always match.
+	snap, err := r.intake.Snapshot()
+	if err == nil {
+		err = r.st.SaveSnapshots(ctx, detect.IntakeSnapshot, []detect.Snapshot{snap}, r.clk.Now())
+	}
+	if err != nil {
+		r.logs.store.WarnContext(ctx, "store", "err", err)
+		return
+	}
+	r.logs.store.DebugContext(ctx, "state saved", "templates", len(templates), "known", len(known), "rates_bytes", len(snap.Data),
+		"duration", time.Since(started))
+}
+
+// restoreBaselines starts the signals' history from what an earlier run saved, so the first evaluation reads only
+// what's newer instead of the whole baseline window.
+func (r *Runner) restoreBaselines(ctx context.Context, now time.Time) error {
+	ctx, span := tracing.Start(ctx, "restore baselines")
+	defer span.End()
+	snaps, err := r.st.Snapshots(ctx, detect.BaselinePrefix)
+	if err != nil {
+		return err
+	}
+	res := r.engine.Restore(ctx, snaps, now)
+	reasons := map[string]int{}
+	for _, why := range res.Cold {
+		reasons[why]++
+	}
+	span.SetAttributes(attribute.Int("detective.restored", len(res.Signals)), attribute.Int("detective.cold", len(res.Cold)))
+	r.logs.detect.InfoContext(ctx, "baselines restored", "signals", len(res.Signals), "read_whole", len(res.Cold), "why_read_whole", reasons)
+	r.baselinesSavedAt, r.readWhole = now, len(res.Cold)
+	return nil
+}
+
+// saveBaselines saves the signals' history, so a restart reads only what's newer.
+func (r *Runner) saveBaselines(ctx context.Context) {
+	r.baselinesSavedAt = r.clk.Now()
+	started := time.Now()
+	snaps, err := r.engine.Snapshots()
+	if err == nil {
+		err = r.st.SaveSnapshots(ctx, detect.BaselinePrefix, snaps, r.clk.Now())
+	}
+	if err != nil {
+		r.logs.store.WarnContext(ctx, "baselines not saved", "err", err)
+		return
+	}
+	size := 0
+	for _, s := range snaps {
+		size += len(s.Data)
+	}
+	r.logs.store.DebugContext(ctx, "baselines saved", "signals", len(snaps), "bytes", size, "duration", time.Since(started))
+}
+
+// later returns the later of a and b.
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (r *Runner) update(fn func(*Status)) {

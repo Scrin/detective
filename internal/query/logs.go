@@ -115,7 +115,7 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 	sctx, span := startSpan(ctx, BackendLoki, "range", q, start, end, step)
 	started := time.Now()
 	res, err := l.api.MetricRange(sctx, q, start, end, step)
-	l.Observe.observe(sctx, BackendLoki, started, err)
+	l.Observe.observe(sctx, BackendLoki, "range", started, len(res), err)
 	l.release()
 	endSpan(span, len(res), err)
 	logRequest(sctx, l.Log, request{
@@ -176,12 +176,12 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 		span.SetAttributes(attribute.Int("detective.query.limit", page))
 		started := time.Now()
 		streams, err := l.api.Logs(sctx, selector, cur, end, page)
-		l.Observe.observe(sctx, BackendLoki, started, err)
 		l.release()
 		n := 0
 		for _, st := range streams {
 			n += len(st.Values)
 		}
+		l.Observe.observe(sctx, BackendLoki, "logs", started, n, err)
 		endSpan(span, n, err)
 		logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: cur, end: end, took: time.Since(started), results: n, err: err})
 		if err != nil {

@@ -94,8 +94,8 @@ func TestLinesStopsHalvingAtMinimum(t *testing.T) {
 	api := &sized{start: start, n: 1000, line: "x", maxBytes: 0, fail: context.DeadlineExceeded}
 	l := query.NewLogs(api)
 	failed := 0
-	l.Observe = func(_ context.Context, backend string, _ time.Duration, err error) {
-		if backend == query.BackendLoki && err != nil {
+	l.Observe = func(_ context.Context, r query.Request) {
+		if r.Backend == query.BackendLoki && r.Kind == "logs" && r.Err != nil {
 			failed++
 		}
 	}

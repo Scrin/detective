@@ -35,13 +35,26 @@ const (
 	BackendLoki       = "loki"
 )
 
+// Request is one request the query layer sent, as an Observer is told about it.
+type Request struct {
+	Backend string
+	// Kind is range for a metric query and logs for log lines.
+	Kind string
+	// At is when the request was sent, and Took how long it took.
+	At   time.Time
+	Took time.Duration
+	// Results counts series for a metric query and lines for a log query.
+	Results int
+	Err     error
+}
+
 // Observer is told about each request the query layer sends, so the load Detective adds can be measured. ctx is the
 // request's, inside its span.
-type Observer func(ctx context.Context, backend string, took time.Duration, err error)
+type Observer func(ctx context.Context, r Request)
 
-func (o Observer) observe(ctx context.Context, backend string, started time.Time, err error) {
+func (o Observer) observe(ctx context.Context, backend, kind string, started time.Time, results int, err error) {
 	if o != nil {
-		o(ctx, backend, time.Since(started), err)
+		o(ctx, Request{Backend: backend, Kind: kind, At: started, Took: time.Since(started), Results: results, Err: err})
 	}
 }
 
@@ -184,11 +197,11 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 	ctx, span := startSpan(ctx, BackendPrometheus, "range", q, r.Start, r.End, r.Step)
 	started := time.Now()
 	v, _, _, err := m.api.QueryRange(ctx, q, r)
-	m.Observe.observe(ctx, BackendPrometheus, started, err)
 	results := 0
 	if mat, ok := v.(model.Matrix); ok {
 		results = len(mat)
 	}
+	m.Observe.observe(ctx, BackendPrometheus, "range", started, results, err)
 	endSpan(span, results, err)
 	logRequest(ctx, m.Log, request{
 		backend: BackendPrometheus, kind: "range", query: q, start: r.Start, end: r.End, step: r.Step,

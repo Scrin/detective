@@ -265,20 +265,20 @@ type backendLoad struct {
 	Time     time.Duration `json:"time"` // summed over requests, some of which ran at once
 }
 
-func (q *queryLoad) observe(_ context.Context, backend string, took time.Duration, err error) {
+func (q *queryLoad) observe(_ context.Context, r query.Request) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.Backends == nil {
 		q.Backends = map[string]*backendLoad{}
 	}
-	b := q.Backends[backend]
+	b := q.Backends[r.Backend]
 	if b == nil {
 		b = &backendLoad{}
-		q.Backends[backend] = b
+		q.Backends[r.Backend] = b
 	}
 	b.Requests++
-	b.Time += took
-	if err != nil {
+	b.Time += r.Took
+	if r.Err != nil {
 		b.Errors++
 	}
 }

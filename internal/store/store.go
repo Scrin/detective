@@ -1,5 +1,6 @@
-// Package store keeps Detective's state in SQLite: candidates, the log template catalogue and cursors. Losing it
-// loses history, not function: baselines come back from the metrics store and Loki.
+// Package store keeps Detective's state in SQLite: candidates, findings, the log template catalogue, cursors, and
+// snapshots of the history it learned. Losing it loses history, not function: baselines come back from the metrics
+// store and Loki.
 package store
 
 import (
@@ -237,6 +238,49 @@ func (s *Store) SaveTemplates(ctx context.Context, templates []detect.TemplateSt
 		}
 	}
 	return tx.Commit()
+}
+
+// SaveSnapshots replaces the snapshots whose names start with prefix with snaps, in one transaction.
+func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect.Snapshot, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE substr(name, 1, ?) = ?`, len(prefix), prefix); err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if !strings.HasPrefix(sn.Name, prefix) {
+			return fmt.Errorf("snapshot %s isn't under %s", sn.Name, prefix)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots (name, fingerprint, until_ms, saved_ms, data) VALUES (?, ?, ?, ?, ?)`,
+			sn.Name, sn.Fingerprint, sn.Until.UnixMilli(), now.UnixMilli(), sn.Data); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Snapshots returns the snapshots whose names start with prefix.
+func (s *Store) Snapshots(ctx context.Context, prefix string) ([]detect.Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, fingerprint, until_ms, data FROM snapshots WHERE substr(name, 1, ?) = ? ORDER BY name`,
+		len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []detect.Snapshot
+	for rows.Next() {
+		var sn detect.Snapshot
+		var until int64
+		if err := rows.Scan(&sn.Name, &sn.Fingerprint, &until, &sn.Data); err != nil {
+			return nil, err
+		}
+		sn.Until = time.UnixMilli(until)
+		out = append(out, sn)
+	}
+	return out, rows.Err()
 }
 
 // Templates returns the stored template catalogue and known set.

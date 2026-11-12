@@ -107,6 +107,8 @@ type Intake struct {
 	active map[string]*logSignal
 	// warm is when templates start counting as new: before it, the miner is still learning what's usual.
 	warm time.Time
+	// readTo is how far the lines have been read.
+	readTo time.Time
 	// Wait is how long a template first seen live waits for its class before keywords decide whether it's a new
 	// error. 0 decides at once, as backtests do without an LLM.
 	Wait time.Duration
@@ -326,7 +328,11 @@ func (in *Intake) Seed(ctx context.Context, from, to time.Time) error {
 	ctx = tracing.Bulk(ctx)
 	in.warm = to
 	var res Result
-	return in.read(ctx, from, to, &res, false)
+	if err := in.read(ctx, from, to, &res, false); err != nil {
+		return err
+	}
+	in.readTo = later(in.readTo, to)
+	return nil
 }
 
 // Evaluate reads lines after from, up to and including to, and returns the signals that opened and closed.
@@ -338,6 +344,7 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	if err := in.read(ctx, from, to, &res, true); err != nil {
 		res.Errors = append(res.Errors, err)
 	}
+	in.readTo = later(in.readTo, to)
 	in.resolve(to, &res)
 	in.expire(to, &res)
 	for _, sig := range res.Opened {

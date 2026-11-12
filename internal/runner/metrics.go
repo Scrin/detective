@@ -10,6 +10,7 @@ import (
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/version"
 )
@@ -135,13 +136,13 @@ func (m *metrics) llmUsage(purpose string, u agent.Usage, err error) {
 }
 
 // observeQuery is the query layer's Observer. A traced query's duration carries its trace as an exemplar.
-func (m *metrics) observeQuery(ctx context.Context, backend string, took time.Duration, err error) {
+func (m *metrics) observeQuery(ctx context.Context, r query.Request) {
 	result := "ok"
-	if err != nil {
+	if r.Err != nil {
 		result = "error"
 	}
-	m.queries.WithLabelValues(backend, result).Inc()
-	observe(ctx, m.queryDuration.WithLabelValues(backend), took)
+	m.queries.WithLabelValues(r.Backend, result).Inc()
+	observe(ctx, m.queryDuration.WithLabelValues(r.Backend), r.Took)
 }
 
 // observeLLM is the LLM client's Observer.

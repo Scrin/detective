@@ -29,8 +29,8 @@ func TestRangeChunks(t *testing.T) {
 	m := query.NewMetrics(api, 2)
 	m.MaxPoints = 100
 	var observed atomic.Int32
-	m.Observe = func(_ context.Context, backend string, _ time.Duration, err error) {
-		if backend == query.BackendPrometheus && err == nil {
+	m.Observe = func(_ context.Context, r query.Request) {
+		if r.Backend == query.BackendPrometheus && r.Kind == "range" && r.Err == nil {
 			observed.Add(1)
 		}
 	}

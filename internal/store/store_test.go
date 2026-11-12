@@ -175,3 +175,38 @@ func TestFindings(t *testing.T) {
 		t.Errorf("feedback on a missing finding: %v", err)
 	}
 }
+
+// TestSnapshots replaces a prefix's snapshots at once, dropping those of signals that went away, and leaves other
+// prefixes alone.
+func TestSnapshots(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	snap := func(name string, data string) detect.Snapshot {
+		return detect.Snapshot{Name: name, Fingerprint: "fp-" + name, Until: t0, Data: []byte(data)}
+	}
+	if err := s.SaveSnapshots(ctx, detect.IntakeSnapshot, []detect.Snapshot{snap("intake", "rates")}, t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, snaps := range [][]detect.Snapshot{
+		{snap("baseline/a", "1"), snap("baseline/b", "2")},
+		{snap("baseline/a", "3")},
+	} {
+		if err := s.SaveSnapshots(ctx, detect.BaselinePrefix, snaps, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Snapshots(ctx, detect.BaselinePrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "baseline/a" || string(got[0].Data) != "3" || got[0].Fingerprint != "fp-baseline/a" || !got[0].Until.Equal(t0) {
+		t.Errorf("baselines = %+v", got)
+	}
+	if got, _ := s.Snapshots(ctx, detect.IntakeSnapshot); len(got) != 1 || string(got[0].Data) != "rates" {
+		t.Errorf("intake = %+v", got)
+	}
+	if err := s.SaveSnapshots(ctx, detect.BaselinePrefix, []detect.Snapshot{snap("intake", "x")}, t0); err == nil {
+		t.Error("saved a snapshot outside its prefix")
+	}
+}
