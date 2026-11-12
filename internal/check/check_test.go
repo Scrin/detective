@@ -427,3 +427,36 @@ func TestTracing(t *testing.T) {
 	rep = e.run(fmt.Sprintf("tracing:\n  endpoint: %s/otlp\n  http_config: %s\n", srv.URL, auth))
 	want(t, find(t, rep, "tracing", "api"), report.Fail, "nothing at "+srv.URL+"/otlp/v1/traces")
 }
+
+// Links that open in another org name their datasources in links.datasource_uids, which check can't verify with
+// the API's token; a source without one is warned about.
+func TestGrafanaLinksOtherOrg(t *testing.T) {
+	e := newEnv(t)
+	tokenFile := testutil.WriteFile(t, e.dir, "token", []byte("viewer"))
+	lokiSrv := testutil.NewServer(t, e.ca, testutil.ServerOptions{}, &testutil.FakeLoki{})
+	g := &testutil.FakeGrafana{
+		OrgID:       1,
+		Datasources: []map[string]string{{"uid": "loki-uid", "name": "Loki", "type": "loki", "url": lokiSrv.URL}},
+		Permissions: map[string][]string{"annotations:create": {"annotations:type:organization"}},
+	}
+	srv := testutil.NewServer(t, e.ca, testutil.ServerOptions{Bearer: "viewer"}, g)
+	rep := e.run(fmt.Sprintf(`
+sources:
+  grafana:
+    url: %s
+    http_config: { authorization: { credentials_file: %s }, tls_config: { ca_file: ca.crt } }
+    links: { url: https://grafana.example.com, org_id: 2, datasource_uids: { tempo: traces-uid } }
+  loki: { url: %s, http_config: { tls_config: { ca_file: ca.crt } } }
+`, srv.URL, tokenFile, lokiSrv.URL))
+	want(t, find(t, rep, "grafana", "links"), report.Info, "open in https://grafana.example.com, org 2")
+	var got []string
+	for _, it := range rep.Sections[0].Capabilities {
+		if it.Name == "datasource" {
+			got = append(got, string(it.Status)+" "+it.Detail+" "+it.Hint)
+		}
+	}
+	if len(got) != 2 || !strings.Contains(got[0], "loki: no datasource for links in org 2 set sources.grafana.links.datasource_uids.loki") ||
+		!strings.Contains(got[1], "tempo: traces-uid (from links.datasource_uids, in org 2; not checked") {
+		t.Errorf("datasources = %q", got)
+	}
+}

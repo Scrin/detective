@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/report"
 	"github.com/Scrin/detective/internal/source/grafana"
 )
@@ -100,94 +100,60 @@ func annotationsItem(ctx context.Context, cl *grafana.Client) report.Item {
 	}
 }
 
-// datasourceTypes are the Grafana datasource types each source can be.
-var datasourceTypes = map[string][]string{
-	conn.Loki:       {"loki"},
-	conn.Prometheus: {"prometheus"},
-	conn.Tempo:      {"tempo"},
-}
-
-// checkDatasources finds the Grafana datasource of each source, which Explore links need.
+// checkDatasources finds the Grafana datasource each source's links open in, as run and serve do, and checks the
+// UIDs the configuration names in the API's org.
 func (c *Checker) checkDatasources(ctx context.Context, res *report.Section, ep *conn.Endpoint) {
 	g := c.cfg.Sources.Grafana
 	cl := grafana.New(ep)
 	ctx, cancel := timeout(ctx)
 	defer cancel()
-
-	var (
-		all     []grafana.Datasource
-		listErr error
-		listed  bool
-	)
-	for _, name := range []string{conn.Loki, conn.Prometheus, conn.Tempo} {
-		s := sourceConfig(c.cfg, name)
-		if s == nil {
-			continue
-		}
-		if s.ViaGrafana() {
-			res.AddCap(report.Item{Name: "datasource", Status: report.OK, Detail: name + ": " + s.GrafanaDatasourceUID + " (the proxied datasource)"})
-			continue
-		}
-		if uid := g.DatasourceUIDs[name]; uid != "" {
-			ds, err := cl.Datasource(ctx, uid)
-			switch {
-			case conn.StatusCode(err) == 404:
-				res.AddCap(report.Item{Name: "datasource", Status: report.Fail, Detail: fmt.Sprintf("%s: no datasource with UID %s in org %d", name, uid, g.OrgID)})
-			case err != nil:
-				res.AddCap(report.Item{Name: "datasource", Status: report.Warn, Detail: fmt.Sprintf("%s: can't look up UID %s: %s", name, uid, shortError(err))})
-			case !typeMatches(name, ds.Type):
-				res.AddCap(report.Item{Name: "datasource", Status: report.Fail, Detail: fmt.Sprintf("%s: UID %s is a %s datasource (%s)", name, uid, ds.Type, ds.Name)})
-			default:
-				res.AddCap(report.Item{Name: "datasource", Status: report.OK, Detail: fmt.Sprintf("%s: %s (%s, from datasource_uids)", name, uid, ds.Name)})
-			}
-			continue
-		}
-		if !listed {
-			all, listErr = cl.Datasources(ctx)
-			listed = true
-		}
-		if listErr != nil {
-			res.AddCap(report.Item{
-				Name: "datasource", Status: report.Warn, Detail: fmt.Sprintf("%s: can't list datasources (%s)", name, shortError(listErr)),
-				Hint: "set sources.grafana.datasource_uids." + name + " for Explore links",
-			})
-			continue
-		}
-		res.AddCap(matchDatasource(name, s.URL, all))
+	res.AddCap(report.Item{Name: "links", Status: report.Info, Detail: fmt.Sprintf("open in %s, org %d", g.LinksURL(), g.LinksOrgID())})
+	for _, o := range links.Find(ctx, c.cfg, cl) {
+		res.AddCap(datasourceItem(ctx, cl, g, o))
 	}
 }
 
-func matchDatasource(name, sourceURL string, all []grafana.Datasource) report.Item {
-	var candidates []string
-	for _, ds := range all {
-		if !typeMatches(name, ds.Type) {
-			continue
+func datasourceItem(ctx context.Context, cl *grafana.Client, g *config.Grafana, o links.Outcome) report.Item {
+	name := o.Source
+	it := report.Item{Name: "datasource"}
+	switch d := o.Datasource; {
+	case d != nil && d.From == links.FromProxy:
+		it.Status, it.Detail = report.OK, name+": "+d.UID+" (the proxied datasource)"
+	case d != nil && d.From == links.FromURL:
+		it.Status, it.Detail = report.OK, fmt.Sprintf("%s: %s (%s, matched by URL)", name, d.UID, d.Name)
+	case d != nil && g.LinksOrgID() != g.OrgID:
+		it.Status = report.Info
+		it.Detail = fmt.Sprintf("%s: %s (from %s, in org %d; not checked, as the API's token can't see that org)", name, d.UID, d.From, g.LinksOrgID())
+	case d != nil:
+		ds, err := cl.Datasource(ctx, d.UID)
+		switch {
+		case conn.StatusCode(err) == 404:
+			it.Status, it.Detail = report.Fail, fmt.Sprintf("%s: no datasource with UID %s in org %d", name, d.UID, g.OrgID)
+			it.Hint = "correct sources.grafana." + d.From + "." + name
+		case err != nil:
+			it.Status, it.Detail = report.Warn, fmt.Sprintf("%s: can't look up UID %s: %s", name, d.UID, shortError(err))
+		case !links.TypeMatches(name, ds.Type):
+			it.Status, it.Detail = report.Fail, fmt.Sprintf("%s: UID %s is a %s datasource (%s)", name, d.UID, ds.Type, ds.Name)
+			it.Hint = "correct sources.grafana." + d.From + "." + name
+		default:
+			it.Status, it.Detail = report.OK, fmt.Sprintf("%s: %s (%s, from %s)", name, d.UID, ds.Name, d.From)
 		}
-		if sameURL(ds.URL, sourceURL) {
-			return report.Item{Name: "datasource", Status: report.OK, Detail: fmt.Sprintf("%s: %s (%s, matched by URL)", name, ds.UID, ds.Name)}
+	case o.OtherOrg:
+		it.Status, it.Detail = report.Warn, fmt.Sprintf("%s: no datasource for links in org %d", name, g.LinksOrgID())
+		it.Hint = "set sources.grafana.links.datasource_uids." + name + "; the API's token can't see another org's datasources"
+	case o.Err != nil:
+		it.Status, it.Detail = report.Warn, fmt.Sprintf("%s: can't list datasources (%s)", name, shortError(o.Err))
+		it.Hint = "set sources.grafana.datasource_uids." + name + " for Explore links"
+	default:
+		it.Status, it.Detail = report.Warn, fmt.Sprintf("%s: no %s datasource has the URL %s", name, name, o.URL)
+		it.Hint = "if Grafana reaches it at another address, set sources.grafana.datasource_uids." + name
+		var candidates []string
+		for _, ds := range o.Candidates {
+			candidates = append(candidates, fmt.Sprintf("%s (%s)", ds.UID, ds.URL))
 		}
-		candidates = append(candidates, fmt.Sprintf("%s (%s)", ds.UID, ds.URL))
-	}
-	it := report.Item{
-		Name: "datasource", Status: report.Warn, Detail: fmt.Sprintf("%s: no %s datasource has the URL %s", name, name, sourceURL),
-		Hint: "if Grafana reaches it at another address, set sources.grafana.datasource_uids." + name,
-	}
-	if len(candidates) > 0 {
-		it.Hint += "; candidates: " + strings.Join(candidates, ", ")
+		if len(candidates) > 0 {
+			it.Hint += "; candidates: " + strings.Join(candidates, ", ")
+		}
 	}
 	return it
-}
-
-func typeMatches(source, dsType string) bool {
-	return slices.Contains(datasourceTypes[source], dsType)
-}
-
-func sameURL(a, b string) bool {
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) &&
-		strings.TrimSuffix(ua.Path, "/") == strings.TrimSuffix(ub.Path, "/")
 }

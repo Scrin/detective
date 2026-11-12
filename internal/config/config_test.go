@@ -75,6 +75,9 @@ func TestParseFull(t *testing.T) {
 	if !cfg.Sources.Tempo.ViaGrafana() || cfg.Sources.Grafana.OrgID != 1 {
 		t.Errorf("tempo via grafana = %v, org = %d", cfg.Sources.Tempo.ViaGrafana(), cfg.Sources.Grafana.OrgID)
 	}
+	if g := cfg.Sources.Grafana; g.LinksURL() != "https://grafana.example.com" || g.LinksOrgID() != 1 || g.LinksDatasourceUID("loki") != "" {
+		t.Errorf("links default to the API's Grafana: %s, org %d", g.LinksURL(), g.LinksOrgID())
+	}
 	if got := cfg.Alertmanagers[1].HTTPConfig.BasicAuth.PasswordFile; got != "/etc/detective/am_password" {
 		t.Errorf("YAML alias password_file = %s", got)
 	}
@@ -130,6 +133,9 @@ func TestParseErrors(t *testing.T) {
 		{"bad tools", "llm: { base_url: https://x, model: m, features: { tools: maybe } }\n", "features.tools"},
 		{"llm without model", "llm: { base_url: https://x }\n", "model is required"},
 		{"bad datasource key", "sources:\n  grafana: { url: https://g, datasource_uids: { mimir: x } }\n", `unknown source "mimir"`},
+		{"bad links datasource key", "sources:\n  grafana: { url: https://g, links: { datasource_uids: { mimir: x } } }\n", `links.datasource_uids: unknown source "mimir"`},
+		{"empty links datasource", "sources:\n  grafana: { url: https://g, links: { datasource_uids: { loki: '' } } }\n", "loki: the UID is empty"},
+		{"bad links url", "sources:\n  grafana: { url: https://g, links: { url: grafana.example.com } }\n", "links.url"},
 		{"match-all scope", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".*\"}' }]\n", "would match every stream"},
 		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
 		{"mask pattern matching nothing", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: 'x*' } }]\n", "matches empty text"},
@@ -313,5 +319,22 @@ tracing:
 		if _, err := config.Parse([]byte(tc.yaml+"\n"), "."); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.yaml, err, tc.want)
 		}
+	}
+}
+
+func TestGrafanaLinks(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+sources:
+  grafana:
+    url: http://grafana:3000
+    org_id: 1
+    links: { url: https://grafana.example.com, org_id: 2, datasource_uids: { tempo: tempo-uid } }
+`), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.Sources.Grafana
+	if g.LinksURL() != "https://grafana.example.com" || g.LinksOrgID() != 2 || g.LinksDatasourceUID("tempo") != "tempo-uid" {
+		t.Errorf("links = %s, org %d, tempo %q", g.LinksURL(), g.LinksOrgID(), g.LinksDatasourceUID("tempo"))
 	}
 }

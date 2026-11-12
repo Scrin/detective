@@ -1,7 +1,16 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type { Candidate, Case, Detail, Evidence, Feedback, Finding, Message } from '../api/types'
+import type {
+  Candidate,
+  Case,
+  Detail,
+  Evidence,
+  Feedback,
+  Finding,
+  Link as GrafanaLinkData,
+  Message,
+} from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -10,7 +19,7 @@ import {
   VerdictBadge,
   feedbackLabels,
 } from '../components/badges'
-import { ErrorBox, Kbd, Loading, Pair, Panel } from '../components/ui'
+import { ErrorBox, GrafanaLink, Kbd, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
 import {
   entityPairs,
   formatAgo,
@@ -162,7 +171,14 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
             </section>
           )}
 
-          {detail.candidate && <Signals candidate={detail.candidate} tz={tz} />}
+          {detail.candidate && (
+            <Signals
+              candidate={detail.candidate}
+              links={detail.links?.signals}
+              where={grafanaTitle(settings.data?.grafana)}
+              tz={tz}
+            />
+          )}
 
           {cs?.pack && cs.pack.items.length > 0 && (
             <Panel title="Evidence" aside={<span className="text-xs text-zinc-500">as the LLM saw it, redacted</span>}>
@@ -206,7 +222,16 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
               {f.trace_id && (
                 <>
                   <dt className="text-zinc-500">Trace</dt>
-                  <dd className="font-mono break-all text-zinc-300">{f.trace_id}</dd>
+                  <dd className="text-zinc-300">
+                    <span className="font-mono break-all">{f.trace_id}</span>
+                    {detail.links?.trace && (
+                      <span className="mt-0.5 block">
+                        <GrafanaLink href={detail.links.trace} title={grafanaTitle(settings.data?.grafana)}>
+                          Trace in Grafana
+                        </GrafanaLink>
+                      </span>
+                    )}
+                  </dd>
                 </>
               )}
               {cs && (
@@ -401,11 +426,24 @@ function FeedbackPanel({
   )
 }
 
-function Signals({ candidate: c, tz }: { candidate: Candidate; tz: string }) {
+const linkLabels: Record<GrafanaLinkData['name'], string> = { query: 'Query in Grafana', logs: 'Logs in Grafana' }
+
+function Signals({
+  candidate: c,
+  links,
+  where,
+  tz,
+}: {
+  candidate: Candidate
+  /** Each signal's links into Grafana, in order. */
+  links?: GrafanaLinkData[][]
+  where?: string
+  tz: string
+}) {
   return (
     <Panel title={`Signals (${c.signals.length})`}>
       <ul className="divide-y divide-zinc-800">
-        {c.signals.map((s) => (
+        {c.signals.map((s, i) => (
           <li key={`${s.id}@${s.start}`} className="py-2 first:pt-0 last:pb-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded bg-indigo-500/10 px-1.5 py-px font-medium text-indigo-300 ring-1 ring-indigo-500/25 ring-inset">
@@ -420,6 +458,14 @@ function Signals({ candidate: c, tz }: { candidate: Candidate; tz: string }) {
               value <span className="font-mono text-zinc-300">{formatNumber(s.value)}</span>, usually{' '}
               <span className="font-mono text-zinc-300">{formatNumber(s.baseline)}</span>
               {s.source && <> · from {s.source}</>}
+              {links?.[i]?.map((l) => (
+                <span key={l.name}>
+                  {' · '}
+                  <GrafanaLink href={l.url} title={where}>
+                    {linkLabels[l.name] ?? l.name}
+                  </GrafanaLink>
+                </span>
+              ))}
             </p>
             {s.query && (
               <pre className="mt-1 overflow-x-auto rounded bg-zinc-950/70 px-2 py-1 font-mono text-[11px] text-zinc-400">

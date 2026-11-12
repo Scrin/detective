@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/runner"
 	"github.com/Scrin/detective/internal/server"
@@ -59,18 +60,26 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	if t, ok, err := st.Cursor(ctx, "evaluated"); err == nil && ok {
 		status.EvaluatedUpTo = t
 	}
-	api := &webapi.API{Store: st, Clock: clk, Config: cfg, Log: log.With("component", logging.Server), Levels: levels}
+	serverLog := log.With("component", logging.Server)
+	resolver, err := links.NewResolver(cfg, clk, serverLog)
+	if err != nil {
+		return err
+	}
+	api := &webapi.API{Store: st, Clock: clk, Config: cfg, Log: serverLog, Levels: levels, Links: resolver}
 	reg := prometheus.NewRegistry()
 	tp := startTracing(ctx, cfg, "serve", reg)
 	defer stopTracing(tp)
-	srv, err := server.New(cfg.Server, reg, func() error { return nil }, func() any { return status }, api, webui.Handler(),
-		log.With("component", logging.Server))
+	srv, err := server.New(cfg.Server, reg, func() error { return nil }, func() any { return status }, api, webui.Handler(), serverLog)
 	if err != nil {
 		return err
 	}
 	if err := srv.Start(ctx); err != nil {
 		return fmt.Errorf("server.listen: %w", err)
 	}
+	// Find where links into Grafana open now, to log it; a failure is tried again when links are needed.
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	resolver.Builder(lctx)
+	cancel()
 	fmt.Fprintf(stdout, "Serving %s on %s. Ctrl-C stops.\n", filepath.Join(cfg.DataDir, "detective.db"), srv.Addr())
 	if cfg.Server.WebUI {
 		how, _ := cfg.Server.WebUIAccess()

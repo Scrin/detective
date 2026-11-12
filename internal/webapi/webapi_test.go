@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
@@ -113,6 +115,10 @@ func TestAPI(t *testing.T) {
 
 	loc, _ := time.LoadLocation("Europe/Helsinki")
 	cfg := &config.Config{Location: loc, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
+	// Links name every datasource, so finding them needs no request to Grafana.
+	cfg.Sources.Grafana = &config.Grafana{URL: "http://grafana:3000", OrgID: 1, Links: &config.GrafanaLinks{
+		URL: "https://grafana.example.com", DatasourceUIDs: map[string]string{"prometheus": "mimir-uid", "loki": "loki-uid", "tempo": "tempo-uid"},
+	}}
 	var given []string
 	var logged bytes.Buffer
 	clk := clock.NewManual(t0.Add(3 * time.Hour))
@@ -120,9 +126,13 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resolver, err := links.NewResolver(cfg, clk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	api := &webapi.API{
 		Store: st, Clock: clk, Config: cfg, OnFeedback: func(fb string) { given = append(given, fb) },
-		Log: log, Levels: levels,
+		Log: log, Levels: levels, Links: resolver,
 	}
 
 	items, err := api.Findings(ctx, 7*24*time.Hour)
@@ -140,11 +150,19 @@ func TestAPI(t *testing.T) {
 	if !ok || len(got.Signals) != 2 || !d.Finding.End.Equal(c.End) || len(d.Past) != 1 || d.Past[0].FeedbackNote != "the nightly batch" {
 		t.Errorf("detail = %+v: want the candidate, the candidate's end and the earlier finding", d)
 	}
+	// Each signal's links in the candidate's order: the latency query narrowed to checkout, postgres's logs; and the
+	// triage's trace.
+	if l := d.Links; l == nil || len(l.Signals) != 2 || len(l.Signals[0]) != 1 || l.Signals[0][0].Name != links.Query ||
+		!strings.Contains(l.Signals[0][0].URL, url.QueryEscape(`traces_spanmetrics_latency_bucket{service=\"checkout\"}`)) ||
+		len(l.Signals[1]) != 1 || l.Signals[1][0].Name != links.Logs || !strings.Contains(l.Trace, "tempo-uid") {
+		t.Errorf("links = %+v", d.Links)
+	}
 	if _, err := api.Finding(ctx, "nope"); !errors.Is(err, server.ErrNotFound) {
 		t.Errorf("a missing finding: %v, want server.ErrNotFound", err)
 	}
 	settings, ok := api.Settings().(webapi.Settings)
-	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 {
+	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 ||
+		settings.Grafana == nil || settings.Grafana.URL != "https://grafana.example.com" || settings.Grafana.OrgID != 1 {
 		t.Errorf("settings = %+v", settings)
 	}
 	settings.Version = "edge (0123456789ab)" // the real one depends on the build

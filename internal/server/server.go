@@ -31,6 +31,7 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/tracing"
 )
@@ -78,12 +79,14 @@ type Item struct {
 	WouldNotify bool `json:"would_notify"`
 }
 
-// Detail is a finding with the case and candidate behind it, and earlier findings with the same fingerprint.
+// Detail is a finding with the case and candidate behind it, earlier findings with the same fingerprint, and
+// links into Grafana when it's configured.
 type Detail struct {
-	Finding   Item   `json:"finding"`
-	Case      any    `json:"case"`
-	Candidate any    `json:"candidate,omitempty"`
-	Past      []Item `json:"past"`
+	Finding   Item         `json:"finding"`
+	Case      any          `json:"case"`
+	Candidate any          `json:"candidate,omitempty"`
+	Past      []Item       `json:"past"`
+	Links     *links.Links `json:"links,omitempty"`
 }
 
 // ErrNotFound is what API returns for a finding that doesn't exist; ErrInvalid wraps a request it can't take, and

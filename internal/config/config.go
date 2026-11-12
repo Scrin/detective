@@ -100,7 +100,44 @@ type Grafana struct {
 	// DatasourceUIDs maps a source (loki, prometheus, tempo) to its Grafana datasource, for Explore links.
 	// Only needed where Grafana reaches a backend at a different URL than Detective does.
 	DatasourceUIDs map[string]string `yaml:"datasource_uids"`
-	Timeout        model.Duration    `yaml:"timeout"`
+	// Links says where the web UI's links into Grafana open, when that isn't where Detective reaches its API.
+	Links   *GrafanaLinks  `yaml:"links"`
+	Timeout model.Duration `yaml:"timeout"`
+}
+
+// GrafanaLinks is the Grafana that people's browsers open links in. Every field is optional.
+type GrafanaLinks struct {
+	// URL is where browsers reach Grafana; default: the Grafana's url.
+	URL string `yaml:"url"`
+	// OrgID is the org links open in; default: the Grafana's org_id.
+	OrgID int64 `yaml:"org_id"`
+	// DatasourceUIDs maps a source (loki, prometheus, tempo) to its datasource in that org. They're the only way to
+	// name datasources in another org than the API's, whose token can't see them.
+	DatasourceUIDs map[string]string `yaml:"datasource_uids"`
+}
+
+// LinksURL is where browsers reach Grafana.
+func (g *Grafana) LinksURL() string {
+	if g.Links != nil && g.Links.URL != "" {
+		return g.Links.URL
+	}
+	return g.URL
+}
+
+// LinksOrgID is the org that links open in.
+func (g *Grafana) LinksOrgID() int64 {
+	if g.Links != nil && g.Links.OrgID != 0 {
+		return g.Links.OrgID
+	}
+	return g.OrgID
+}
+
+// LinksDatasourceUID is the datasource that links to source open in, when links.datasource_uids names one.
+func (g *Grafana) LinksDatasourceUID(source string) string {
+	if g.Links == nil {
+		return ""
+	}
+	return g.Links.DatasourceUIDs[source]
 }
 
 func (g *Grafana) UnmarshalYAML(unmarshal func(any) error) error {
@@ -578,9 +615,20 @@ func (g *Grafana) validate() error {
 	if g.Timeout <= 0 {
 		return errors.New("timeout must be positive")
 	}
-	for k := range g.DatasourceUIDs {
-		if !slices.Contains([]string{"loki", "prometheus", "tempo"}, k) {
-			return fmt.Errorf("datasource_uids: unknown source %q (want loki, prometheus or tempo)", k)
+	if err := validateDatasourceUIDs(g.DatasourceUIDs); err != nil {
+		return fmt.Errorf("datasource_uids: %w", err)
+	}
+	if l := g.Links; l != nil {
+		if l.URL != "" {
+			if err := validateURL(l.URL); err != nil {
+				return fmt.Errorf("links.%w", err)
+			}
+		}
+		if l.OrgID < 0 {
+			return errors.New("links.org_id must be 1 or greater")
+		}
+		if err := validateDatasourceUIDs(l.DatasourceUIDs); err != nil {
+			return fmt.Errorf("links.datasource_uids: %w", err)
 		}
 	}
 	if err := g.HTTPConfig.Validate(); err != nil {
@@ -589,6 +637,18 @@ func (g *Grafana) validate() error {
 	if g.AnnotationsHTTPConfig != nil {
 		if err := g.AnnotationsHTTPConfig.Validate(); err != nil {
 			return fmt.Errorf("annotations_http_config: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateDatasourceUIDs(uids map[string]string) error {
+	for k, v := range uids {
+		if !slices.Contains([]string{"loki", "prometheus", "tempo"}, k) {
+			return fmt.Errorf("unknown source %q (want loki, prometheus or tempo)", k)
+		}
+		if v == "" {
+			return fmt.Errorf("%s: the UID is empty", k)
 		}
 	}
 	return nil

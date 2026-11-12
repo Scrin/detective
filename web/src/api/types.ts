@@ -142,12 +142,28 @@ export interface Case {
   error?: string
 }
 
+/** A link into Grafana, built by Detective from the configuration and a signal: never from the LLM's text. */
+export interface Link {
+  /** query: the signal's query, narrowed to its series; logs: its entity's log streams. */
+  name: 'query' | 'logs'
+  url: string
+}
+
+export interface Links {
+  /** Each signal's links, in the candidate's order. */
+  signals: Link[][]
+  /** The triage's trace, when there's a Tempo datasource for links. */
+  trace?: string
+}
+
 export interface Detail {
   finding: Finding
   case: Case | null
   candidate?: Candidate
   /** Earlier findings with the same fingerprint, newest first. */
   past: Finding[]
+  /** Missing when Detective has no Grafana configured. */
+  links?: Links
 }
 
 export interface Settings {
@@ -157,6 +173,8 @@ export interface Settings {
   min_severity: Severity
   max_per_day: number
   feedbacks: Feedback[]
+  /** Where links into Grafana open; missing without Grafana. */
+  grafana?: { url: string; org_id: number }
 }
 
 /** Logging levels by name: one for everything and some for single components. */

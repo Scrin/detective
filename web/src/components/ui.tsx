@@ -69,3 +69,44 @@ export function Pair({ children }: { children: ReactNode }) {
     </span>
   )
 }
+
+/**
+ * A link into Grafana, which Detective built from its configuration and a signal. It opens in a new tab, and only an
+ * http or https URL becomes a link: anything else shows as plain text.
+ */
+export function GrafanaLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+  if (!/^https?:\/\//i.test(href)) return <span>{children}</span>
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title}
+      className="inline-flex items-baseline gap-0.5 text-indigo-300 hover:text-indigo-200 hover:underline"
+    >
+      {children}
+      <svg viewBox="0 0 12 12" className="size-2.5 shrink-0 self-center" aria-hidden>
+        <path
+          d="M4.5 2.5h5v5M9.5 2.5l-7 7"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          fill="none"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </a>
+  )
+}
+
+/** Where links into Grafana open, for a link's title: "Opens in Grafana at grafana.example.com, org 2". */
+export function grafanaTitle(grafana?: { url: string; org_id: number }): string | undefined {
+  if (!grafana) return undefined
+  let host = grafana.url
+  try {
+    host = new URL(grafana.url).host
+  } catch {
+    // Not a URL: show it as configured.
+  }
+  return `Opens in Grafana at ${host}, org ${grafana.org_id}`
+}

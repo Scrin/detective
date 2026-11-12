@@ -156,6 +156,20 @@ Detective can serve a web UI for reviewing findings: a list of what's new, each 
 
 It's off by default. `server.web_ui: true` turns it on, at the root of Detective's address: `/metrics` stays the metrics, `/api/` the API, `/healthz` the health check, and every other path is the UI. Serve it at the root of its own host, such as `https://detective.example.com/`; a path prefix isn't supported. A reverse proxy needs no special configuration for it: pass everything to Detective.
 
+**Links into Grafana.** With `sources.grafana` configured, each signal in a finding links to Grafana's Explore, from an hour before it to half an hour after it ended: its query narrowed to the signal's own series, and for a log signal its entity's log streams. The finding's trace ID links to the `tempo` datasource, when Detective's tracing is on; if Detective sends its traces to another Tempo than `sources.tempo`, name that one's datasource in `links.datasource_uids.tempo`. Links open where `sources.grafana.links` says, by default the Grafana and org that Detective's API token uses:
+
+```yaml
+sources:
+  grafana:
+    url: http://grafana:3000             # where Detective reaches Grafana's API
+    links:
+      url: https://grafana.example.com   # where browsers reach it; default: url
+      org_id: 2                          # the org links open in; default: org_id
+      datasource_uids: { prometheus: prom-uid, loki: loki-uid, tempo: tempo-uid }
+```
+
+Each source's datasource comes from `links.datasource_uids`. When links open in the API's org, it can also come from `datasource_uids`, from the datasource the source is proxied through, or from the datasource whose URL is the source's. The token can't see another org's datasources, so links into another org need `links.datasource_uids`. Detective looks them up at start and logs what it found, and `detective check` reports each one. A source without a datasource gets no links.
+
 **Authentication.** The UI has no users, sessions or login of its own: it uses the same `server.auth` and client certificates as the API. Anyone who reaches it can read findings, including the redacted evidence and the LLM's transcripts, and give feedback. Like Loki and Mimir, Detective expects you to put it behind authentication you choose when it's reachable beyond a trusted network.
 
 | `server` setting | The web UI |

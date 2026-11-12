@@ -19,6 +19,15 @@ describe('FindingPage', () => {
     expect(screen.getByText(d.past[0]!.verdict.title)).toBeInTheDocument()
     expect(screen.getByText(d.finding.trace_id!)).toBeInTheDocument()
 
+    // Links into Grafana: each signal's, in a new tab, saying where they go; and the trace.
+    const query = screen.getByRole('link', { name: 'Query in Grafana' })
+    expect(query).toHaveAttribute('href', d.links!.signals[0]![0]!.url)
+    expect(query).toHaveAttribute('target', '_blank')
+    expect(query).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(query).toHaveAttribute('title', 'Opens in Grafana at grafana.example.com, org 1')
+    expect(screen.getByRole('link', { name: 'Logs in Grafana' })).toHaveAttribute('href', d.links!.signals[1]![0]!.url)
+    expect(screen.getByRole('link', { name: 'Trace in Grafana' })).toHaveAttribute('href', d.links!.trace)
+
     // A cause's evidence chip opens that item; redaction placeholders show as they are.
     expect(screen.queryByText(/<ip:3f2a9c>/)).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'E3' }))
@@ -46,6 +55,17 @@ describe('FindingPage', () => {
     expect(post?.url).toBe(`/api/findings/${fixtures.detail.finding.short_id}/feedback`)
     expect(new Headers(post?.init?.headers).get('Content-Type')).toBe('application/json')
     expect(JSON.parse(post?.init?.body as string)).toEqual({ feedback: 'useful', note: 'real regression' })
+  })
+
+  it('shows no links without Grafana, and none that isn’t http', async () => {
+    mockApi({
+      detail: { ...fixtures.detail, links: { signals: [[{ name: 'query', url: 'javascript:alert(1)' }], []] } },
+    })
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    expect(await screen.findByText('Query in Grafana')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Query in Grafana' })).not.toBeInTheDocument()
+    expect(screen.getByText(fixtures.detail.finding.trace_id!)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Trace in Grafana' })).not.toBeInTheDocument()
   })
 
   it('says when a finding doesn’t exist', async () => {

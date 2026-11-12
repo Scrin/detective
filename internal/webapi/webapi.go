@@ -11,7 +11,9 @@ import (
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
@@ -32,6 +34,8 @@ type API struct {
 	Log *slog.Logger
 	// Levels, when set, is what /api/log shows and changes.
 	Levels *logging.Controller
+	// Links, when set, builds the links into Grafana in a finding's detail.
+	Links *links.Resolver
 }
 
 // Settings is what the web UI needs to know about the configuration.
@@ -43,6 +47,14 @@ type Settings struct {
 	MinSeverity string   `json:"min_severity"`
 	MaxPerDay   int      `json:"max_per_day"`
 	Feedbacks   []string `json:"feedbacks"`
+	// Grafana is where links into Grafana open, when it's configured.
+	Grafana *GrafanaSettings `json:"grafana,omitempty"`
+}
+
+// GrafanaSettings says where links into Grafana open: the URL browsers reach it at, and the org.
+type GrafanaSettings struct {
+	URL   string `json:"url"`
+	OrgID int64  `json:"org_id"`
 }
 
 // Findings returns the findings that started within since, newest first. A finding without an end takes its
@@ -94,6 +106,13 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 		return server.Detail{}, err
 	}
 	d.Finding = a.item(f)
+	if b := a.Links.Builder(ctx); b != nil {
+		now := a.Clock.Now()
+		d.Links = &links.Links{Signals: [][]links.Link{}, Trace: b.Trace(f.TraceID, f.Start, now)}
+		if c, ok := d.Candidate.(correlate.Candidate); ok {
+			d.Links.Signals = b.Signals(c.Signals, now)
+		}
+	}
 	past, err := a.Store.PastFindings(ctx, f.Fingerprint, f.Start, pastFindings)
 	if err != nil {
 		return server.Detail{}, err
@@ -177,7 +196,7 @@ func levels(l logging.Levels) server.LogLevels {
 // Settings returns what the web UI needs to know about the configuration.
 func (a *API) Settings() any {
 	n := a.Config.Notify
-	return Settings{
+	s := Settings{
 		Version:     version.String(),
 		Timezone:    a.Config.Location.String(),
 		Shadow:      n.Shadow,
@@ -185,6 +204,10 @@ func (a *API) Settings() any {
 		MaxPerDay:   n.Alertmanager.MaxPerDay,
 		Feedbacks:   finding.Feedbacks,
 	}
+	if g := a.Config.Sources.Grafana; g != nil {
+		s.Grafana = &GrafanaSettings{URL: g.LinksURL(), OrgID: g.LinksOrgID()}
+	}
+	return s
 }
 
 func (a *API) item(f finding.Finding) server.Item {

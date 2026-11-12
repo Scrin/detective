@@ -1,0 +1,75 @@
+package links
+
+import "testing"
+
+func TestNarrowPromQL(t *testing.T) {
+	by := "host, compose_project, job, container_name"
+	for _, tc := range []struct {
+		name, query string
+		labels      map[string]string
+		want        string
+	}{
+		{
+			"metric without braces",
+			"max by (" + by + ", instance) (up) == 0",
+			map[string]string{"host": "web1.example.com", "job": "node", "instance": "web1:9100"},
+			`max by (` + by + `, instance) (up{host="web1.example.com", instance="web1:9100", job="node"}) == 0`,
+		},
+		{
+			"braces and a range",
+			`sum by (` + by + `) (rate(container_cpu_usage_seconds_total{container!="POD"}[4m]))`,
+			map[string]string{"host": "web1.example.com", "container_name": "api"},
+			`sum by (` + by + `) (rate(container_cpu_usage_seconds_total{container!="POD", container_name="api", host="web1.example.com"}[4m]))`,
+		},
+		{
+			"every selector, numbers and keywords left alone",
+			`histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket{span_kind=~"SPAN_KIND_SERVER"}[4m]))) and sum by (service) (rate(traces_spanmetrics_calls_total[4m] offset 1m)) > 1e-1`,
+			map[string]string{"service": "checkout"},
+			`histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket{span_kind=~"SPAN_KIND_SERVER", service="checkout"}[4m]))) and sum by (service) (rate(traces_spanmetrics_calls_total{service="checkout"}[4m] offset 1m)) > 1e-1`,
+		},
+		{
+			"a bare selector, a matcher it has already, and a string with braces",
+			`sum by (exporter) (rate({__name__=~"otelcol_.+", exporter = "otlp"}[4m])) or label_value_absent("{x}")`,
+			map[string]string{"exporter": "otlp"},
+			`sum by (exporter) (rate({__name__=~"otelcol_.+", exporter = "otlp"}[4m])) or label_value_absent("{x}")`,
+		},
+		{
+			"a join takes labels from one side: filtered after instead",
+			"max by (host) (\n  a[4m]\n  - ignoring (remote_name, url) group_right\n  b[4m]\n) > 120",
+			map[string]string{"host": "web1.example.com", "remote_name": "mimir"},
+			"(\nmax by (host) (\n  a[4m]\n  - ignoring (remote_name, url) group_right\n  b[4m]\n) > 120\n) and on (host, remote_name) " +
+				`label_replace(label_replace(vector(1), "host", "web1.example.com", "", ""), "remote_name", "mimir", "", "")`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := narrowPromQL(tc.query, tc.labels)
+			if !ok || got != tc.want {
+				t.Errorf("got %v\n%s\nwant\n%s", ok, got, tc.want)
+			}
+		})
+	}
+	for _, q := range []string{`up{job="x"`, `up{job="x}`, "sum(up)"} {
+		labels := map[string]string{"job": "x"}
+		if q == "sum(up)" {
+			labels = map[string]string{"bad.name": "x"}
+		}
+		if got, ok := narrowPromQL(q, labels); ok || got != q {
+			t.Errorf("%q: got %q, %v; want it unchanged", q, got, ok)
+		}
+	}
+}
+
+func TestNarrowLogQL(t *testing.T) {
+	q := `sum by (host, container_name) (rate({compose_project=~"web|db", level!="INFO"} |= "{" | json [5m]))`
+	got, ok := narrowLogQL(q, map[string]string{"host": "web1.example.com", "container_name": "api"})
+	want := `sum by (host, container_name) (rate({compose_project=~"web|db", level!="INFO", container_name="api", host="web1.example.com"} |= "{" | json [5m]))`
+	if !ok || got != want {
+		t.Errorf("got %v\n%s\nwant\n%s", ok, got, want)
+	}
+	if got, ok := narrowLogQL("vector(1)", map[string]string{"host": "x"}); ok || got != "vector(1)" {
+		t.Errorf("without a stream selector: %q, %v", got, ok)
+	}
+	if sel, ok := streamSelector(map[string]string{"host": "web1.example.com", "unit": `a"b`}); !ok || sel != `{host="web1.example.com", unit="a\"b"}` {
+		t.Errorf("stream selector = %s", sel)
+	}
+}

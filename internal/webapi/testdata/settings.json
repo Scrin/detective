@@ -8,5 +8,9 @@
     "useful",
     "noise",
     "wrong-cause"
-  ]
+  ],
+  "grafana": {
+    "url": "https://grafana.example.com",
+    "org_id": 1
+  }
 }

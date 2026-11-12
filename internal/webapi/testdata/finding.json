@@ -266,5 +266,22 @@
       "short_id": "613e33fb",
       "would_notify": false
     }
-  ]
+  ],
+  "links": {
+    "signals": [
+      [
+        {
+          "name": "query",
+          "url": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22mimir-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22prometheus%22%2C%22uid%22%3A%22mimir-uid%22%7D%2C%22expr%22%3A%22histogram_quantile%280.95%2C+sum+by+%28service%2C+le%29+%28rate%28traces_spanmetrics_latency_bucket%7Bservice%3D%5C%22checkout%5C%22%7D%5B4m%5D%29%29%29%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954100000%22%2C%22to%22%3A%221793961000000%22%7D%7D%7D\u0026schemaVersion=1"
+        }
+      ],
+      [
+        {
+          "name": "logs",
+          "url": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki-uid%22%7D%2C%22expr%22%3A%22%7Bcontainer_name%3D%5C%22postgres%5C%22%2C+host%3D%5C%22db1.example.com%5C%22%7D%22%2C%22queryType%22%3A%22range%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954220000%22%2C%22to%22%3A%221793960700000%22%7D%7D%7D\u0026schemaVersion=1"
+        }
+      ]
+    ],
+    "trace": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo-uid%22%7D%2C%22query%22%3A%224bf92f3577b34da6a3ce929d0e0e4736%22%2C%22queryType%22%3A%22traceql%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954100000%22%2C%22to%22%3A%221793968500000%22%7D%7D%7D\u0026schemaVersion=1"
+  }
 }

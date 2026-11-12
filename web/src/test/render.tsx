@@ -36,14 +36,14 @@ export interface Call {
   init?: RequestInit
 }
 
-/** Answers the UI's API requests with the fixtures, and records them. */
-export function mockApi(): Call[] {
+/** Answers the UI's API requests with the fixtures, or the responses given instead, and records them. */
+export function mockApi(instead: { detail?: Detail; settings?: Settings } = {}): Call[] {
   const calls: Call[] = []
   const short = fixtures.detail.finding.short_id
   const bodies: Record<string, unknown> = {
     '/api/findings': fixtures.findings,
-    [`/api/findings/${short}`]: fixtures.detail,
-    '/api/settings': fixtures.settings,
+    [`/api/findings/${short}`]: instead.detail ?? fixtures.detail,
+    '/api/settings': instead.settings ?? fixtures.settings,
     '/api/log': fixtures.log,
     '/api/status': fixtures.status,
   }

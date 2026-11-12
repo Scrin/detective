@@ -59,6 +59,10 @@ sources:
     annotations_http_config: # an Editor token for writing annotations; omit to use the one above
       authorization: { credentials_file: /run/secrets/grafana_annotations_token }
     datasource_uids: { loki: loki-uid } # only where Grafana reaches a backend at another URL than Detective
+    # links: # where the web UI's links into Grafana open; default: the url and org_id above
+    #   url: https://grafana.example.com # where browsers reach Grafana, if not at url
+    #   org_id: 2
+    #   datasource_uids: { prometheus: prom-uid, loki: loki-uid, tempo: tempo-uid } # needed for another org
   # To reach a backend through Grafana instead:
   # loki: { grafana_datasource_uid: loki-uid }
 

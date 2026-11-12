@@ -23,6 +23,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
@@ -47,6 +48,9 @@ const (
 	saveBaselinesEvery = 6 * time.Hour
 	// selfLoadKept is how long Detective keeps the record of its own requests that triage gets.
 	selfLoadKept = 26 * time.Hour
+	// linksLookup bounds finding the datasources for links into Grafana at start, so a slow Grafana doesn't hold
+	// the start up.
+	linksLookup = 10 * time.Second
 )
 
 // Runner holds the live loop's state.
@@ -64,6 +68,7 @@ type Runner struct {
 	corr     *correlate.Correlator
 	ann      *finding.Annotator
 	grafana  *grafana.Client
+	links    *links.Resolver
 	work     *worker
 	notifier *finding.Notifier
 	sources  detect.Sources
@@ -250,8 +255,11 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
 	// 0 would make "time since the last evaluation" decades and fire stall alerts.
 	r.m.lastEvaluation.Set(float64(r.clk.Now().Unix()))
+	if r.links, err = links.NewResolver(cfg, r.clk, r.logs.server); err != nil {
+		return err
+	}
 	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, &webapi.API{
-		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels,
+		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels, Links: r.links,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
 	}, webui.Handler(), r.logs.server)
 	if err != nil {
@@ -396,6 +404,10 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.corr.Remember(starts)
 
 	if eps.Grafana != nil {
+		// Find where links into Grafana open now, to log it; a failure is tried again when links are needed.
+		lctx, cancel := context.WithTimeout(ctx, linksLookup)
+		r.links.Builder(lctx)
+		cancel()
 		r.grafana = grafana.New(eps.Grafana)
 		ep := eps.GrafanaAnnotations
 		if ep == nil {
