@@ -26,6 +26,13 @@ describe('FindingsPage', () => {
     expect(within(other).getByText('Noise')).toBeInTheDocument()
   })
 
+  it('shows only the findings that would notify, on request', async () => {
+    renderAt('/?all=1&notify=1')
+    expect(await screen.findByText(fixtures.findings[0]!.verdict.title)).toBeInTheDocument()
+    expect(screen.queryByText(fixtures.findings[1]!.verdict.title)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Would notify' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('searches titles and entities', async () => {
     renderAt('/?all=1&q=nightly')
     expect(await screen.findByText(fixtures.findings[1]!.verdict.title)).toBeInTheDocument()

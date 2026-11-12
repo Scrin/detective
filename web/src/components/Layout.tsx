@@ -38,6 +38,9 @@ export default function Layout() {
             <NavLink to="/" end className={navLink}>
               Findings
             </NavLink>
+            <NavLink to="/overview" className={navLink}>
+              Overview
+            </NavLink>
             <NavLink to="/status" className={navLink}>
               Status
             </NavLink>
@@ -51,7 +54,7 @@ export default function Layout() {
                 Shadow mode
               </span>
             )}
-            {settings.data && <span className="font-mono">{settings.data.version}</span>}
+            {settings.data && <span className="hidden font-mono md:inline">{settings.data.version}</span>}
           </div>
         </div>
       </header>

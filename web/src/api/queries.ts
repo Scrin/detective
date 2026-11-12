@@ -10,6 +10,10 @@ const since: Record<Range, string> = { '24h': '24h', '7d': '168h', '30d': '720h'
 export const useFindings = (range: Range) =>
   useQuery({ queryKey: ['findings', range], queryFn: () => api.findings(since[range]), refetchInterval: 60_000 })
 
+/** Every finding of the last year, for the overview: a shadow run's worth is a few hundred. */
+export const useAllFindings = () =>
+  useQuery({ queryKey: ['findings', 'all'], queryFn: () => api.findings('8760h'), refetchInterval: 60_000 })
+
 export const useFinding = (id: string) => useQuery({ queryKey: ['finding', id], queryFn: () => api.finding(id) })
 
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })

@@ -22,6 +22,7 @@ function useFilters() {
   const filters = {
     range,
     all: params.get('all') === '1',
+    notify: params.get('notify') === '1',
     verdict: params.get('verdict') ?? '',
     severity: params.get('severity') ?? '',
     q: params.get('q') ?? '',
@@ -43,6 +44,7 @@ function useFilters() {
 
 function matches(f: Finding, filters: ReturnType<typeof useFilters>['filters']): boolean {
   if (!filters.all && f.feedback) return false
+  if (filters.notify && !(f.would_notify || f.notified)) return false
   if (filters.verdict && f.verdict.verdict !== filters.verdict) return false
   if (filters.severity && f.verdict.severity !== filters.severity) return false
   if (filters.q) {
@@ -119,6 +121,17 @@ export default function FindingsPage() {
           }`}
         >
           Unreviewed only
+        </button>
+        <button
+          onClick={() => set('notify', !filters.notify)}
+          aria-pressed={filters.notify}
+          className={`rounded-md px-2.5 py-1 text-xs font-medium ring-1 ${
+            filters.notify
+              ? 'bg-violet-500/15 text-violet-200 ring-violet-500/40'
+              : 'text-zinc-400 ring-zinc-800 hover:text-zinc-200'
+          }`}
+        >
+          Would notify
         </button>
         <Select value={filters.verdict} onChange={(v) => set('verdict', v)} all="Any verdict" options={verdicts} />
         <Select value={filters.severity} onChange={(v) => set('severity', v)} all="Any severity" options={severities} />

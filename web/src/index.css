@@ -2,6 +2,14 @@
 
 :root {
   color-scheme: dark;
+  /* Chart roles: the data-viz palette's dark steps, validated for colour blindness and contrast on the panels
+     (#121215). The verdicts take the first three categorical slots, in this order; "would notify" takes violet. */
+  --chart-anomaly: #3987e5;
+  --chart-expected: #d95926;
+  --chart-inconclusive: #199e70;
+  --chart-notify: #9085e9;
+  --status-good: #0ca30c;
+  --status-critical: #d03b3b;
   scrollbar-color: var(--color-zinc-700) transparent;
 }
 
