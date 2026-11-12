@@ -60,10 +60,14 @@ func NewBuilder(base *url.URL, org int64, found []Datasource) *Builder {
 	return b
 }
 
-// Signals returns the links for each signal, in order, as of now.
-func (b *Builder) Signals(ss []detect.Signal, now time.Time) [][]Link {
+// Signals returns the links for each of a candidate's signals, in order, as of now. A signal without an end in a
+// candidate that ended takes the candidate's end.
+func (b *Builder) Signals(ss []detect.Signal, candidateEnd, now time.Time) [][]Link {
 	out := make([][]Link, len(ss))
 	for i, s := range ss {
+		if s.End.IsZero() {
+			s.End = candidateEnd
+		}
 		out[i] = b.Signal(s, now)
 	}
 	return out
@@ -91,7 +95,12 @@ func (b *Builder) Signal(s detect.Signal, now time.Time) []Link {
 		if !ok {
 			break
 		}
-		streams := entityLabels(s.Entity)
+		streams := s.Entity.Labels()
+		for k, v := range streams {
+			if v == "" {
+				delete(streams, k) // a label the entity lacks: no matcher
+			}
+		}
 		if s.Query != "" {
 			q, _ := narrowLogQL(s.Query, streams)
 			out = append(out, Link{Query, b.explore(ds, map[string]any{"expr": q, "queryType": "range"}, from, to)})
@@ -147,14 +156,3 @@ func (b *Builder) explore(ds Datasource, query map[string]any, from, to time.Tim
 }
 
 func ms(t time.Time) string { return strconv.FormatInt(t.UnixMilli(), 10) }
-
-// entityLabels are an entity's labels and values, such as host and container_name.
-func entityLabels(e inventory.Entity) map[string]string {
-	out := map[string]string{}
-	for _, r := range []inventory.Ref{e.Scope, e.Group, e.Workload} {
-		if r.Label != "" && r.Value != "" {
-			out[r.Label] = r.Value
-		}
-	}
-	return out
-}

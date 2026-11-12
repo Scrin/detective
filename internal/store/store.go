@@ -156,9 +156,44 @@ func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) ([]Can
 		LEFT JOIN findings f ON f.id = c.id WHERE f.id IS NULL AND c.start_ms >= ? ORDER BY c.start_ms`, since.UnixMilli()))
 }
 
-// Candidate returns the candidate with id.
+// Candidate returns the candidate with id, or the one whose short ID it is.
 func (s *Store) Candidate(ctx context.Context, id string) (Candidate, error) {
 	cs, err := s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates WHERE id = ?`, id))
+	if err != nil || len(cs) > 0 {
+		return first(cs, err)
+	}
+	// A short ID is a hash, so it can't be looked up; candidates are few enough to scan their IDs.
+	full, err := s.candidateID(ctx, id)
+	if err != nil {
+		return Candidate{}, err
+	}
+	return first(s.candidates(s.db.QueryContext(ctx, `SELECT data, COALESCE(annotation_id, 0) FROM candidates WHERE id = ?`, full)))
+}
+
+// candidateID is the ID of the candidate whose short ID is short. The rows are closed before it returns, as the
+// store has one connection.
+func (s *Store) candidateID(ctx context.Context, short string) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM candidates ORDER BY start_ms DESC`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		if correlate.ShortID(id) == short {
+			return id, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return "", ErrNotFound
+}
+
+func first(cs []Candidate, err error) (Candidate, error) {
 	if err != nil {
 		return Candidate{}, err
 	}
@@ -384,6 +419,18 @@ var ErrNotFound = errors.New("not found")
 func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) ([]finding.Finding, error) {
 	return s.findings(s.db.QueryContext(ctx, `SELECT data, '', feedback, feedback_note, feedback_ms FROM findings
 		WHERE start_ms >= ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, from.UnixMilli(), to.UnixMilli(), limit))
+}
+
+// FindingOf returns the finding of the candidate with id, without its case.
+func (s *Store) FindingOf(ctx context.Context, id string) (finding.Finding, error) {
+	fs, err := s.findings(s.db.QueryContext(ctx, `SELECT data, '', feedback, feedback_note, feedback_ms FROM findings WHERE id = ?`, id))
+	if err != nil {
+		return finding.Finding{}, err
+	}
+	if len(fs) == 0 {
+		return finding.Finding{}, ErrNotFound
+	}
+	return fs[0], nil
 }
 
 // PastFindings returns the findings with a fingerprint that started before `before`, newest first, at most limit.

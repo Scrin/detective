@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,8 +115,28 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Candidates without a finding: one young enough to be waiting for triage, one too old, never triaged.
+	waiting := correlate.Candidate{
+		ID: "health/container_stopped/host=db1.example.com/container_name=backup@1793968500", Fingerprint: "health/container_stopped/host=db1.example.com/container_name=backup",
+		Start: t0.Add(2*time.Hour + 55*time.Minute), LastActive: t0.Add(3 * time.Hour), Title: "backup on db1.example.com stopped",
+		Signals: []detect.Signal{{
+			ID: "health/container_stopped/host=db1.example.com/container_name=backup", Detector: "health", Name: "container_stopped",
+			Entity: inventory.Entity{Scope: db.Scope, Workload: inventory.Ref{Label: "container_name", Value: "backup"}},
+			Labels: map[string]string{"host": "db1.example.com", "container_name": "backup"}, Start: t0.Add(2*time.Hour + 55*time.Minute),
+			Value: 1, Score: 1, Source: "metrics", Summary: "a container that has stopped (host=db1.example.com/container_name=backup) is 1",
+			Query: `max by (host, container_name) (container_info{container_state=~"exited|dead"})`,
+		}},
+	}
+	missed := waiting
+	missed.ID, missed.Start, missed.End, missed.LastActive = "health/container_stopped/host=db1.example.com/container_name=backup@1793925000", t0.Add(-10*time.Hour), t0.Add(-9*time.Hour), t0.Add(-9*time.Hour)
+	for _, c := range []correlate.Candidate{waiting, missed} {
+		if err := st.SaveCandidate(ctx, c, 0, c.Start); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	loc, _ := time.LoadLocation("Europe/Helsinki")
-	cfg := &config.Config{Location: loc, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
+	cfg := &config.Config{Location: loc, LLM: &config.LLM{}, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
 	// Links name every datasource, so finding them needs no request to Grafana.
 	cfg.Sources.Grafana = &config.Grafana{URL: "http://grafana:3000", OrgID: 1, Links: &config.GrafanaLinks{
 		URL: "https://grafana.example.com", DatasourceUIDs: map[string]string{"prometheus": "mimir-uid", "loki": "loki-uid", "tempo": "tempo-uid"},
@@ -170,6 +192,42 @@ func TestAPI(t *testing.T) {
 	golden(t, "findings.json", items)
 	golden(t, "finding.json", d)
 	golden(t, "settings.json", settings)
+
+	// Candidates, newest first: waiting for triage, the finding's, missed; the earlier one with its finding.
+	cands, err := api.Candidates(ctx, 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states []string
+	for _, c := range cands {
+		states = append(states, c.ShortID+" "+c.Triage)
+	}
+	if want := []string{
+		waiting.Short() + " waiting", c.Short() + " done", missed.Short() + " missed", earlier.Short() + " done",
+	}; !slices.Equal(states, want) {
+		t.Errorf("candidates = %q, want %q", states, want)
+	}
+	if got := cands[1]; got.Finding == nil || got.Finding.ShortID != f.Short() || got.Signals != 2 || !slices.Equal(got.Detectors, []string{"shift", "template"}) ||
+		!maps.Equal(got.Entity, f.Entity) || !got.Finding.End.Equal(c.End) {
+		t.Errorf("the finding's candidate = %+v", got)
+	}
+	cd, err := api.Candidate(ctx, c.Short())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cd.Triage != server.TriageDone || cd.Finding == nil || cd.Links == nil || len(cd.Links.Signals) != 2 || cd.Links.Trace == "" {
+		t.Errorf("candidate detail = %+v", cd)
+	}
+	if _, err := api.Candidate(ctx, "nope"); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a missing candidate: %v, want server.ErrNotFound", err)
+	}
+	golden(t, "candidates.json", cands)
+	golden(t, "candidate.json", cd)
+	cfg.LLM = nil
+	if cands, _ := api.Candidates(ctx, 7*24*time.Hour); cands[0].Triage != server.TriageOff || cands[1].Triage != server.TriageDone {
+		t.Errorf("without an LLM: %s, %s", cands[0].Triage, cands[1].Triage)
+	}
+	cfg.LLM = &config.LLM{}
 
 	if err := api.Feedback(ctx, f.Short(), finding.Useful, "real regression", "web UI"); err != nil {
 		t.Fatal(err)

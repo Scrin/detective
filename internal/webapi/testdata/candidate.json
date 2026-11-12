@@ -1,0 +1,147 @@
+{
+  "candidate": {
+    "id": "shift/span_latency/service=checkout@1793957700",
+    "fingerprint": "shift/span_latency/service=checkout",
+    "start": "2026-11-06T09:35:00Z",
+    "end": "2026-11-06T10:00:00Z",
+    "last_active": "2026-11-06T10:00:00Z",
+    "signals": [
+      {
+        "id": "shift/span_latency/service=checkout",
+        "detector": "shift",
+        "name": "span_latency",
+        "entity": {
+          "scope": {},
+          "group": {},
+          "workload": {
+            "label": "service",
+            "value": "checkout"
+          }
+        },
+        "labels": {
+          "service": "checkout"
+        },
+        "start": "2026-11-06T09:35:00Z",
+        "end": "2026-11-06T10:00:00Z",
+        "value": 0.972,
+        "baseline": 0.049,
+        "score": 22.1,
+        "summary": "95th percentile duration of a service's requests (service=checkout) rose to 972 ms from 49 ms over the last half hour and stayed there",
+        "query": "histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket[4m])))",
+        "source": "metrics"
+      },
+      {
+        "id": "template/rate/41/host=db1.example.com/container_name=postgres",
+        "detector": "template",
+        "name": "rate",
+        "entity": {
+          "scope": {
+            "label": "host",
+            "value": "db1.example.com"
+          },
+          "group": {},
+          "workload": {
+            "label": "container_name",
+            "value": "postgres"
+          }
+        },
+        "labels": null,
+        "start": "2026-11-06T09:37:00Z",
+        "end": "2026-11-06T09:55:00Z",
+        "value": 120,
+        "baseline": 2,
+        "score": 9.4,
+        "summary": "postgres on db1.example.com logs \"canceling statement due to statement timeout\" 120 times an hour, usually 2",
+        "source": "loki",
+        "examples": [
+          "2026-11-06 09:37:12 UTC [812] ERROR:  canceling statement due to statement timeout"
+        ]
+      }
+    ],
+    "changes": [
+      {
+        "at": "2026-11-06T09:15:00Z",
+        "kind": "version",
+        "name": "image",
+        "entity": {
+          "scope": {},
+          "group": {},
+          "workload": {
+            "label": "service",
+            "value": "checkout"
+          }
+        },
+        "labels": null,
+        "detail": "checkout changed from 1.41.0 to 1.42.0"
+      }
+    ],
+    "recurrence": [
+      "2026-11-03T09:35:00Z"
+    ],
+    "title": "p95 latency of checkout rose (+1 related)"
+  },
+  "short_id": "868c954e",
+  "entity": {
+    "container_name": "postgres",
+    "host": "db1.example.com"
+  },
+  "triage": "done",
+  "finding": {
+    "id": "shift/span_latency/service=checkout@1793957700",
+    "fingerprint": "shift/span_latency/service=checkout",
+    "start": "2026-11-06T09:35:00Z",
+    "end": "2026-11-06T10:00:00Z",
+    "entity": {
+      "container_name": "postgres",
+      "host": "db1.example.com"
+    },
+    "verdict": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "medium",
+      "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+      "summary": "Checkout's 95th percentile latency rose twentyfold after version 1.42.0 and postgres started cancelling statements.",
+      "causes": [
+        {
+          "text": "The 1.42.0 deploy made checkout's queries slower, so postgres times them out.",
+          "evidence": [
+            "E1",
+            "E2",
+            "E3"
+          ],
+          "quotes": [
+            "statement timeout"
+          ]
+        }
+      ],
+      "next_checks": [
+        "Compare checkout's slowest queries before and after 1.42.0."
+      ]
+    },
+    "model": "example-model",
+    "prompt": "triage/2",
+    "problems": [
+      "cause 2 dropped: the number 95 isn't in E1"
+    ],
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "short_id": "868c954e",
+    "would_notify": true
+  },
+  "links": {
+    "signals": [
+      [
+        {
+          "name": "query",
+          "url": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22mimir-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22prometheus%22%2C%22uid%22%3A%22mimir-uid%22%7D%2C%22expr%22%3A%22histogram_quantile%280.95%2C+sum+by+%28service%2C+le%29+%28rate%28traces_spanmetrics_latency_bucket%7Bservice%3D%5C%22checkout%5C%22%7D%5B4m%5D%29%29%29%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954100000%22%2C%22to%22%3A%221793961000000%22%7D%7D%7D\u0026schemaVersion=1"
+        }
+      ],
+      [
+        {
+          "name": "logs",
+          "url": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki-uid%22%7D%2C%22expr%22%3A%22%7Bcontainer_name%3D%5C%22postgres%5C%22%2C+host%3D%5C%22db1.example.com%5C%22%7D%22%2C%22queryType%22%3A%22range%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954220000%22%2C%22to%22%3A%221793960700000%22%7D%7D%7D\u0026schemaVersion=1"
+        }
+      ]
+    ],
+    "trace": "https://grafana.example.com/explore?orgId=1\u0026panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo-uid%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo-uid%22%7D%2C%22query%22%3A%224bf92f3577b34da6a3ce929d0e0e4736%22%2C%22queryType%22%3A%22traceql%22%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%221793954100000%22%2C%22to%22%3A%221793968500000%22%7D%7D%7D\u0026schemaVersion=1"
+  }
+}

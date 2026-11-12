@@ -39,6 +39,17 @@ func (*fakeAPI) Finding(_ context.Context, id string) (server.Detail, error) {
 	return server.Detail{Finding: server.Item{Finding: finding.Finding{ID: id}}, Case: map[string]int{"tool_calls": 1}}, nil
 }
 
+func (*fakeAPI) Candidates(context.Context, time.Duration) ([]server.CandidateItem, error) {
+	return []server.CandidateItem{{ID: "c@1", Triage: server.TriageWaiting}}, nil
+}
+
+func (*fakeAPI) Candidate(_ context.Context, id string) (server.CandidateDetail, error) {
+	if id != "c@1" {
+		return server.CandidateDetail{}, server.ErrNotFound
+	}
+	return server.CandidateDetail{ShortID: "1234abcd", Triage: server.TriageWaiting}, nil
+}
+
 func (*fakeAPI) Settings() any { return map[string]string{"timezone": "UTC"} }
 
 func (f *fakeAPI) Feedback(_ context.Context, id, fb, _, via string) error {
@@ -143,6 +154,12 @@ func TestBearerAuthAndAPI(t *testing.T) {
 		{"GET", "/api/findings", "s3cret", "", 200},
 		{"GET", "/api/findings/c@1", "s3cret", "", 200},
 		{"GET", "/api/findings/nope", "s3cret", "", 404},
+		{"GET", "/api/findings?since=yesterday", "s3cret", "", 400},
+		{"GET", "/api/candidates?since=24h", "s3cret", "", 200},
+		{"GET", "/api/candidates?since=-1h", "s3cret", "", 400},
+		{"GET", "/api/candidates", "", "", 401},
+		{"GET", "/api/candidates/c@1", "s3cret", "", 200},
+		{"GET", "/api/candidates/nope", "s3cret", "", 404},
 		{"POST", "/api/findings/c@1/feedback", "s3cret", `{"feedback": "maybe"}`, 400},
 		{"POST", "/api/findings/c@1/feedback", "s3cret", `{"feedback": "noise", "note": "nightly job"}`, 204},
 		{"POST", "/api/findings/nope/feedback", "s3cret", `{"feedback": "noise"}`, 404},

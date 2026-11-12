@@ -432,7 +432,7 @@ func (r *Runner) setup(ctx context.Context) error {
 			return fmt.Errorf("llm: %w", err)
 		}
 		// Triage waiting when Detective stopped lives in memory; take it up again for candidates young enough.
-		waiting, err := r.st.UntriagedCandidates(ctx, now.Add(-untriagedAfter))
+		waiting, err := r.st.UntriagedCandidates(ctx, now.Add(-finding.TriageWindow))
 		if err != nil {
 			return err
 		}

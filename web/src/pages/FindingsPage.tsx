@@ -1,17 +1,12 @@
 import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { useFindings, useSettings, type Range } from '../api/queries'
+import { ranges, useFindings, useSettings, type Range } from '../api/queries'
 import type { Finding, Severity, VerdictName } from '../api/types'
 import { ConfidenceMeter, FeedbackBadge, NotifyMark, SeverityBadge, VerdictBadge } from '../components/badges'
 import { ErrorBox, Kbd, Loading } from '../components/ui'
 import { entityPairs, formatDuration, formatFull, formatShort } from '../lib/format'
 import { useHotkeys, useNow, useTimezone } from '../lib/hooks'
 
-const ranges: { value: Range; label: string }[] = [
-  { value: '24h', label: '24 h' },
-  { value: '7d', label: '7 d' },
-  { value: '30d', label: '30 d' },
-]
 const verdicts: VerdictName[] = ['anomaly', 'expected', 'inconclusive', 'untriaged']
 const severities: Severity[] = ['critical', 'warning', 'info']
 

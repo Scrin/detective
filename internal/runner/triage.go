@@ -28,8 +28,6 @@ const (
 	settleFor = 3 * time.Minute
 	// retryTriage is how long a failed triage waits before it's tried again.
 	retryTriage = 5 * time.Minute
-	// untriagedAfter is when a candidate the LLM couldn't triage is given up on, as untriaged.
-	untriagedAfter = 6 * time.Hour
 )
 
 // pendingTriage is a candidate waiting for triage.
@@ -192,7 +190,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	}
 	r.m.llmUsage("triage", usage, t.err)
 	if t.err != nil {
-		if now.Sub(p.first) < untriagedAfter {
+		if now.Sub(p.first) < finding.TriageWindow {
 			p.due = now.Add(retryTriage)
 			r.logs.triage.WarnContext(ctx, "triage", "candidate", id, "attempt", p.attempts, "err", t.err, "retry", p.due.UTC())
 			return

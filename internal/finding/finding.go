@@ -4,8 +4,6 @@ package finding
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,6 +26,11 @@ const (
 
 // Feedbacks lists the feedback a finding can get.
 var Feedbacks = []string{Useful, Noise, WrongCause}
+
+// TriageWindow is how long after a candidate starts Detective keeps trying to triage it. When the LLM can't be
+// reached for that long, the candidate gets an untriaged finding; a candidate older than this without a finding was
+// never triaged.
+const TriageWindow = 6 * time.Hour
 
 // Finding is a triaged candidate.
 type Finding struct {
@@ -53,17 +56,8 @@ type Finding struct {
 
 // New makes the finding for candidate c from a verified verdict.
 func New(c correlate.Candidate, cs *agent.Case) Finding {
-	p := c.Primary()
-	entity := map[string]string{}
-	for _, r := range []struct{ label, value string }{
-		{p.Entity.Scope.Label, p.Entity.Scope.Value}, {p.Entity.Group.Label, p.Entity.Group.Value}, {p.Entity.Workload.Label, p.Entity.Workload.Value},
-	} {
-		if r.label != "" {
-			entity[r.label] = r.value
-		}
-	}
 	return Finding{
-		ID: c.ID, Fingerprint: c.Fingerprint, Start: c.Start, End: c.End, Entity: entity,
+		ID: c.ID, Fingerprint: c.Fingerprint, Start: c.Start, End: c.End, Entity: c.Primary().Entity.Labels(),
 		Verdict: *cs.Verdict, Model: cs.Model, Prompt: cs.Prompt, Problems: cs.Problems,
 	}
 }
@@ -80,10 +74,7 @@ func atLeast(s, min config.Severity) bool {
 }
 
 // Short is a short, stable identifier for f, for alert labels and the CLI.
-func (f Finding) Short() string {
-	h := sha256.Sum256([]byte(f.ID))
-	return hex.EncodeToString(h[:4])
-}
+func (f Finding) Short() string { return correlate.ShortID(f.ID) }
 
 // Notifier sends findings to every configured Alertmanager, as Prometheus does.
 type Notifier struct {

@@ -1,4 +1,14 @@
-import type { Detail, Feedback, Finding, LogLevels, LogState, Settings, Status } from './types'
+import type {
+  CandidateDetail,
+  CandidateItem,
+  Detail,
+  Feedback,
+  Finding,
+  LogLevels,
+  LogState,
+  Settings,
+  Status,
+} from './types'
 
 /** An API response that wasn't a success, with the server's own explanation. */
 export class ApiError extends Error {
@@ -30,6 +40,8 @@ async function get<T>(path: string): Promise<T> {
 export const api = {
   findings: (since: string) => get<Finding[]>(`/api/findings?since=${encodeURIComponent(since)}`),
   finding: (id: string) => get<Detail>(`/api/findings/${encodeURIComponent(id)}`),
+  candidates: (since: string) => get<CandidateItem[]>(`/api/candidates?since=${encodeURIComponent(since)}`),
+  candidate: (id: string) => get<CandidateDetail>(`/api/candidates/${encodeURIComponent(id)}`),
   settings: () => get<Settings>('/api/settings'),
   status: () => get<Status>('/api/status'),
   log: () => get<LogState>('/api/log'),

@@ -148,8 +148,17 @@ func TestFindings(t *testing.T) {
 	if err != nil || got.ID != "c@1" || !got.End.Equal(f.End) || gotCase.ToolCalls != 2 {
 		t.Fatalf("finding %+v, case %+v, %v: want it by its short ID, with the case kept through the update", got, gotCase, err)
 	}
+	if c, err := s.Candidate(ctx, correlate.ShortID("c@1")); err != nil || c.ID != "c@1" {
+		t.Errorf("by short ID: %+v, %v", c, err)
+	}
 	if c, err := s.Candidate(ctx, "c@1"); err != nil || c.ID != "c@1" || c.AnnotationID != 77 {
 		t.Errorf("candidate = %+v, %v", c, err)
+	}
+	if f, err := s.FindingOf(ctx, "c@1"); err != nil || f.ID != "c@1" {
+		t.Errorf("finding of c@1: %+v, %v", f, err)
+	}
+	if _, err := s.FindingOf(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("finding of a missing candidate: %v", err)
 	}
 	if _, err := s.Candidate(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a missing candidate: %v, want ErrNotFound", err)

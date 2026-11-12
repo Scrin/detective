@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/Scrin/detective/internal/clock"
@@ -110,7 +111,7 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 		now := a.Clock.Now()
 		d.Links = &links.Links{Signals: [][]links.Link{}, Trace: b.Trace(f.TraceID, f.Start, now)}
 		if c, ok := d.Candidate.(correlate.Candidate); ok {
-			d.Links.Signals = b.Signals(c.Signals, now)
+			d.Links.Signals = b.Signals(c.Signals, c.End, now)
 		}
 	}
 	past, err := a.Store.PastFindings(ctx, f.Fingerprint, f.Start, pastFindings)
@@ -121,6 +122,91 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 		d.Past = append(d.Past, a.item(p))
 	}
 	return d, nil
+}
+
+// Candidates returns the candidates that started within since, newest first, each with its finding if it has one.
+func (a *API) Candidates(ctx context.Context, since time.Duration) ([]server.CandidateItem, error) {
+	now := a.Clock.Now()
+	from, to := now.Add(-since), now.Add(time.Minute)
+	cs, err := a.Store.Candidates(ctx, from, to, 1000)
+	if err != nil {
+		return nil, err
+	}
+	fs, err := a.Store.Findings(ctx, from, to, 1000)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]finding.Finding, len(fs))
+	for _, f := range fs {
+		byID[f.ID] = f
+	}
+	items := make([]server.CandidateItem, 0, len(cs))
+	for _, c := range cs {
+		var f *finding.Finding
+		if found, ok := byID[c.ID]; ok {
+			f = &found
+		}
+		items = append(items, a.candidateItem(c.Candidate, f, now))
+	}
+	return items, nil
+}
+
+// Candidate returns a candidate by its ID or short ID, with its finding and links into Grafana.
+func (a *API) Candidate(ctx context.Context, id string) (server.CandidateDetail, error) {
+	c, err := a.Store.Candidate(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return server.CandidateDetail{}, server.ErrNotFound
+	}
+	if err != nil {
+		return server.CandidateDetail{}, err
+	}
+	var f *finding.Finding
+	switch found, err := a.Store.FindingOf(ctx, c.ID); {
+	case err == nil:
+		f = &found
+	case !errors.Is(err, store.ErrNotFound):
+		return server.CandidateDetail{}, err
+	}
+	now := a.Clock.Now()
+	it := a.candidateItem(c.Candidate, f, now)
+	d := server.CandidateDetail{Candidate: c.Candidate, ShortID: it.ShortID, Entity: it.Entity, Triage: it.Triage, Finding: it.Finding}
+	if b := a.Links.Builder(ctx); b != nil {
+		d.Links = &links.Links{Signals: b.Signals(c.Signals, c.End, now)}
+		if f != nil {
+			d.Links.Trace = b.Trace(f.TraceID, f.Start, now)
+		}
+	}
+	return d, nil
+}
+
+func (a *API) candidateItem(c correlate.Candidate, f *finding.Finding, now time.Time) server.CandidateItem {
+	it := server.CandidateItem{
+		ID: c.ID, ShortID: c.Short(), Fingerprint: c.Fingerprint, Start: c.Start, End: c.End, LastActive: c.LastActive,
+		Title: c.Title, Critical: c.Critical, Entity: map[string]string{}, Signals: len(c.Signals), Detectors: []string{},
+	}
+	if len(c.Signals) > 0 {
+		it.Entity = c.Primary().Entity.Labels()
+	}
+	for _, s := range c.Signals {
+		if !slices.Contains(it.Detectors, s.Detector) {
+			it.Detectors = append(it.Detectors, s.Detector)
+		}
+	}
+	switch {
+	case f != nil:
+		if f.End.IsZero() {
+			f.End = c.End
+		}
+		item := a.item(*f)
+		it.Triage, it.Finding = server.TriageDone, &item
+	case a.Config.LLM == nil:
+		it.Triage = server.TriageOff
+	case now.Sub(c.Start) < finding.TriageWindow:
+		it.Triage = server.TriageWaiting
+	default:
+		it.Triage = server.TriageMissed
+	}
+	return it
 }
 
 // Feedback records feedback on a finding, given by its ID or short ID. via says where it came from, for the log;

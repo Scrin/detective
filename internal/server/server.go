@@ -44,6 +44,11 @@ type API interface {
 	Finding(ctx context.Context, id string) (Detail, error)
 	// Feedback records feedback; via says where it came from, such as the web UI, for the log.
 	Feedback(ctx context.Context, id, feedback, note, via string) error
+	// Candidates returns the candidates that started within since, newest first, each with its finding if it has
+	// one.
+	Candidates(ctx context.Context, since time.Duration) ([]CandidateItem, error)
+	// Candidate returns a candidate by its ID or short ID, with its finding and links.
+	Candidate(ctx context.Context, id string) (CandidateDetail, error)
 	Settings() any
 	LogLevels() (LogState, error)
 	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
@@ -87,6 +92,50 @@ type Detail struct {
 	Candidate any          `json:"candidate,omitempty"`
 	Past      []Item       `json:"past"`
 	Links     *links.Links `json:"links,omitempty"`
+}
+
+// Triage states of a candidate.
+const (
+	// TriageDone: the candidate has a finding, which may say the LLM couldn't be reached.
+	TriageDone = "done"
+	// TriageWaiting: it's young enough that triage may still come.
+	TriageWaiting = "waiting"
+	// TriageMissed: it's older than triage is tried for and has no finding, as when Detective wasn't running.
+	TriageMissed = "missed"
+	// TriageOff: Detective has no LLM configured.
+	TriageOff = "off"
+)
+
+// CandidateItem is a candidate as lists show it.
+type CandidateItem struct {
+	ID          string    `json:"id"`
+	ShortID     string    `json:"short_id"`
+	Fingerprint string    `json:"fingerprint"`
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end,omitzero"`
+	LastActive  time.Time `json:"last_active"`
+	Title       string    `json:"title"`
+	Critical    bool      `json:"critical,omitempty"`
+	// Entity holds the primary signal's entity labels.
+	Entity map[string]string `json:"entity"`
+	// Signals counts the signals, and Detectors names their detectors, each once, in the candidate's order.
+	Signals   int      `json:"signals"`
+	Detectors []string `json:"detectors"`
+	// Triage is TriageDone, TriageWaiting, TriageMissed or TriageOff; Finding is set when it's done.
+	Triage  string `json:"triage"`
+	Finding *Item  `json:"finding,omitempty"`
+}
+
+// CandidateDetail is a candidate with its signals, changes and recurrence, its finding, and links into Grafana when
+// it's configured.
+type CandidateDetail struct {
+	Candidate any    `json:"candidate"`
+	ShortID   string `json:"short_id"`
+	// Entity holds the primary signal's entity labels.
+	Entity  map[string]string `json:"entity"`
+	Triage  string            `json:"triage"`
+	Finding *Item             `json:"finding,omitempty"`
+	Links   *links.Links      `json:"links,omitempty"`
 }
 
 // ErrNotFound is what API returns for a finding that doesn't exist; ErrInvalid wraps a request it can't take, and
@@ -137,14 +186,9 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 	}
 	if api != nil {
 		mux.Handle("GET /api/findings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			since := 7 * 24 * time.Hour
-			if v := r.URL.Query().Get("since"); v != "" {
-				d, err := time.ParseDuration(v)
-				if err != nil {
-					http.Error(w, "since: want a duration such as 24h", http.StatusBadRequest)
-					return
-				}
-				since = d
+			since, ok := sinceParam(w, r)
+			if !ok {
+				return
 			}
 			fs, err := api.Findings(r.Context(), since)
 			if err != nil {
@@ -153,9 +197,28 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			writeJSON(w, fs)
 		})))
+		mux.Handle("GET /api/candidates", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			since, ok := sinceParam(w, r)
+			if !ok {
+				return
+			}
+			cs, err := api.Candidates(r.Context(), since)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, cs)
+		})))
+		mux.Handle("GET /api/candidates/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			d, err := api.Candidate(r.Context(), r.PathValue("id"))
+			if !found(w, err, "candidate") {
+				return
+			}
+			writeJSON(w, d)
+		})))
 		mux.Handle("GET /api/findings/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d, err := api.Finding(r.Context(), r.PathValue("id"))
-			if !found(w, err) {
+			if !found(w, err, "finding") {
 				return
 			}
 			writeJSON(w, d)
@@ -177,7 +240,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			trace.SpanFromContext(r.Context()).SetAttributes(tracing.Finding.String(r.PathValue("id")), tracing.Feedback.String(body.Feedback),
 				tracing.Via.String(via(r)))
-			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r))) {
+			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r)), "finding") {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -364,16 +427,31 @@ func headers(next http.Handler) http.Handler {
 	})
 }
 
-func found(w http.ResponseWriter, err error) bool {
+// found answers a failed lookup of what, such as a finding: 404 when there's none, 500 when it failed.
+func found(w http.ResponseWriter, err error, what string) bool {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		http.Error(w, "no such finding", http.StatusNotFound)
+		http.Error(w, "no such "+what, http.StatusNotFound)
 		return false
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return false
 	}
 	return true
+}
+
+// sinceParam is the request's since, such as 24h; 7 days without one. It answers a bad one with 400.
+func sinceParam(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := r.URL.Query().Get("since")
+	if v == "" {
+		return 7 * 24 * time.Hour, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		http.Error(w, "since: want a positive duration such as 24h", http.StatusBadRequest)
+		return 0, false
+	}
+	return d, true
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -152,7 +152,7 @@ Bulk reads are the exception: the baselines' history at start, counting each sig
 
 ## Web UI
 
-Detective can serve a web UI for reviewing findings: a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier changed, the signals and the model's tool calls, and buttons for feedback. Keyboard shortcuts cover the whole review.
+Detective can serve a web UI for reviewing findings: a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier changed, the signals and the model's tool calls, and buttons for feedback. Keyboard shortcuts cover the whole review. The candidates list shows what detection found before triage, including the candidates without a finding: those waiting for triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured. The overview shows what shadow mode is for: how many of the findings that would notify were useful, and how many a day would notify, to decide when to turn notifications on.
 
 It's off by default. `server.web_ui: true` turns it on, at the root of Detective's address: `/metrics` stays the metrics, `/api/` the API, `/healthz` the health check, and every other path is the UI. Serve it at the root of its own host, such as `https://detective.example.com/`; a path prefix isn't supported. A reverse proxy needs no special configuration for it: pass everything to Detective.
 

@@ -244,8 +244,17 @@ func TestSignalLinks(t *testing.T) {
 	if b.Trace("4bf92f3577b34da6a3ce929d0e0e4736", start, now) != "" {
 		t.Error("a trace link without a Tempo datasource")
 	}
+	// A signal left without an end in a candidate that ended stops where the candidate did.
+	unended := metric
+	unended.End = time.Time{}
+	if ls := b.Signals([]detect.Signal{unended}, start.Add(40*time.Minute), now); len(ls) != 1 {
+		t.Errorf("signals = %+v", ls)
+	} else if _, p := pane(t, ls[0][0].URL); p.Range.To != ms(start.Add(70*time.Minute)) {
+		t.Errorf("range = %+v: want half an hour after the candidate's end", p.Range)
+	}
+
 	var none *Builder
-	if ls := none.Signals([]detect.Signal{metric}, now); len(ls) != 1 || ls[0] == nil || len(ls[0]) != 0 || none.Trace("x", start, now) != "" {
+	if ls := none.Signals([]detect.Signal{metric}, time.Time{}, now); len(ls) != 1 || ls[0] == nil || len(ls[0]) != 0 || none.Trace("x", start, now) != "" {
 		t.Errorf("nil builder: %+v", ls)
 	}
 }

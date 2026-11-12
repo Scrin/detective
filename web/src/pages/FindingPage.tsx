@@ -1,16 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type {
-  Candidate,
-  Case,
-  Detail,
-  Evidence,
-  Feedback,
-  Finding,
-  Link as GrafanaLinkData,
-  Message,
-} from '../api/types'
+import type { Case, Detail, Evidence, Feedback, Finding, Message } from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -19,6 +10,7 @@ import {
   VerdictBadge,
   feedbackLabels,
 } from '../components/badges'
+import { Signals } from '../components/Signals'
 import { ErrorBox, GrafanaLink, Kbd, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
 import {
   entityPairs,
@@ -27,7 +19,6 @@ import {
   formatDay,
   formatDuration,
   formatFull,
-  formatNumber,
   formatRange,
   formatShort,
 } from '../lib/format'
@@ -219,6 +210,16 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
               <dd className="font-mono break-all text-zinc-300">{f.model || '—'}</dd>
               <dt className="text-zinc-500">Prompt</dt>
               <dd className="font-mono text-zinc-300">{f.prompt || '—'}</dd>
+              {detail.candidate && (
+                <>
+                  <dt className="text-zinc-500">Candidate</dt>
+                  <dd>
+                    <Link to={`/candidates/${f.short_id}`} className="text-indigo-300 hover:text-indigo-200">
+                      What detection found
+                    </Link>
+                  </dd>
+                </>
+              )}
               {f.trace_id && (
                 <>
                   <dt className="text-zinc-500">Trace</dt>
@@ -423,80 +424,6 @@ function FeedbackPanel({
       </div>
       {f.feedback_at && <p className="mt-1 text-[11px] text-zinc-600">{formatFull(f.feedback_at, tz)}</p>}
     </section>
-  )
-}
-
-const linkLabels: Record<GrafanaLinkData['name'], string> = { query: 'Query in Grafana', logs: 'Logs in Grafana' }
-
-function Signals({
-  candidate: c,
-  links,
-  where,
-  tz,
-}: {
-  candidate: Candidate
-  /** Each signal's links into Grafana, in order. */
-  links?: GrafanaLinkData[][]
-  where?: string
-  tz: string
-}) {
-  return (
-    <Panel title={`Signals (${c.signals.length})`}>
-      <ul className="divide-y divide-zinc-800">
-        {c.signals.map((s, i) => (
-          <li key={`${s.id}@${s.start}`} className="py-2 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded bg-indigo-500/10 px-1.5 py-px font-medium text-indigo-300 ring-1 ring-indigo-500/25 ring-inset">
-                {s.detector}
-              </span>
-              <span className="font-mono text-zinc-400">{s.name}</span>
-              {s.critical && <SeverityBadge severity="critical" />}
-              <span className="ml-auto text-zinc-500">{formatRange(s.start, s.end, tz)}</span>
-            </div>
-            <p className="mt-1 text-zinc-200">{s.summary}</p>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              value <span className="font-mono text-zinc-300">{formatNumber(s.value)}</span>, usually{' '}
-              <span className="font-mono text-zinc-300">{formatNumber(s.baseline)}</span>
-              {s.source && <> · from {s.source}</>}
-              {links?.[i]?.map((l) => (
-                <span key={l.name}>
-                  {' · '}
-                  <GrafanaLink href={l.url} title={where}>
-                    {linkLabels[l.name] ?? l.name}
-                  </GrafanaLink>
-                </span>
-              ))}
-            </p>
-            {s.query && (
-              <pre className="mt-1 overflow-x-auto rounded bg-zinc-950/70 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                {s.query}
-              </pre>
-            )}
-            {s.examples?.map((ex) => (
-              <pre
-                key={ex}
-                className="mt-1 overflow-x-auto rounded bg-zinc-950/70 px-2 py-1 font-mono text-[11px] text-zinc-400"
-              >
-                {ex}
-              </pre>
-            ))}
-          </li>
-        ))}
-      </ul>
-      {c.changes && c.changes.length > 0 && (
-        <div className="mt-3 border-t border-zinc-800 pt-3">
-          <h3 className="text-xs font-medium text-zinc-500">Changes before it</h3>
-          <ul className="mt-1 space-y-0.5 text-zinc-300">
-            {c.changes.map((ch) => (
-              <li key={`${ch.at}${ch.detail}`}>
-                <span className="mr-2 font-mono text-xs text-zinc-500">{formatShort(ch.at, tz)}</span>
-                {ch.detail}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </Panel>
   )
 }
 

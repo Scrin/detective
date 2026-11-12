@@ -1,4 +1,4 @@
-import type { Confidence, Feedback, Severity, VerdictName } from '../api/types'
+import type { Confidence, Feedback, Finding, Severity, TriageState, VerdictName } from '../api/types'
 
 const base =
   'inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-medium whitespace-nowrap ring-1 ring-inset'
@@ -75,6 +75,31 @@ export function NotifyMark({
       title={shadow ? 'Shadow mode: this would have gone to Alertmanager' : 'Qualified, but held back by the daily cap'}
     >
       would notify
+    </span>
+  )
+}
+
+const triageTitles: Record<Exclude<TriageState, 'done'>, [string, string]> = {
+  waiting: ['waiting for triage', 'Triage comes a few minutes after a candidate starts, and is retried for 6 hours.'],
+  missed: ['never triaged', 'Older than 6 hours without a finding: Detective wasn’t running to triage it.'],
+  off: ['not triaged', 'Detective has no LLM configured, so candidates aren’t triaged.'],
+}
+
+/** A candidate's triage: its finding's verdict and severity once it's done, otherwise why there's no finding. */
+export function TriageMark({ triage, finding }: { triage: TriageState; finding?: Finding }) {
+  if (triage === 'done' && finding) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <VerdictBadge verdict={finding.verdict.verdict} />
+        <SeverityBadge severity={finding.verdict.severity} />
+      </span>
+    )
+  }
+  const [label, title] = triageTitles[triage as Exclude<TriageState, 'done'>] ?? triageTitles.missed
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400" title={title}>
+      {triage === 'waiting' && <span className="size-1.5 animate-pulse rounded-full bg-violet-400" />}
+      {label}
     </span>
   )
 }

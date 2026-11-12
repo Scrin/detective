@@ -166,6 +166,44 @@ export interface Detail {
   links?: Links
 }
 
+/**
+ * Whether a candidate was triaged: done (it has a finding), waiting (young enough that triage may still come),
+ * missed (older than triage is tried for, without a finding) or off (no LLM configured).
+ */
+export type TriageState = 'done' | 'waiting' | 'missed' | 'off'
+
+/** A candidate as lists show it. */
+export interface CandidateItem {
+  id: string
+  short_id: string
+  fingerprint: string
+  start: string
+  /** Missing while the candidate is open. */
+  end?: string
+  last_active: string
+  title: string
+  critical?: boolean
+  /** The primary signal's entity labels. */
+  entity: Record<string, string>
+  signals: number
+  /** The signals' detectors, each once. */
+  detectors: string[]
+  triage: TriageState
+  /** Set when triage is done. */
+  finding?: Finding
+}
+
+export interface CandidateDetail {
+  candidate: Candidate
+  short_id: string
+  /** The primary signal's entity labels. */
+  entity: Record<string, string>
+  triage: TriageState
+  finding?: Finding
+  /** Missing when Detective has no Grafana configured. */
+  links?: Links
+}
+
 export interface Settings {
   version: string
   timezone: string

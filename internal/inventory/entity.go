@@ -117,6 +117,17 @@ func first(names []string, labels map[string]string) Ref {
 }
 
 // String renders the entity as label=value pairs, such as host=web1/compose_project=shop/container_name=api.
+// Labels are the entity's labels and their values, such as host and container_name, for the levels it has.
+func (e Entity) Labels() map[string]string {
+	out := map[string]string{}
+	for _, r := range []Ref{e.Scope, e.Group, e.Workload} {
+		if r.Label != "" {
+			out[r.Label] = r.Value
+		}
+	}
+	return out
+}
+
 func (e Entity) String() string {
 	var parts []string
 	for _, r := range []Ref{e.Scope, e.Group, e.Workload} {

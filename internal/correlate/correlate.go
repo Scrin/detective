@@ -3,6 +3,8 @@
 package correlate
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"sort"
@@ -54,6 +56,15 @@ type Candidate struct {
 
 // Open reports whether the candidate hasn't ended.
 func (c *Candidate) Open() bool { return c.End.IsZero() }
+
+// Short is the ID people use, in the CLI and the web UI's URLs. Its finding has the same one.
+func (c *Candidate) Short() string { return ShortID(c.ID) }
+
+// ShortID is the short form of a candidate's or finding's ID: the first 4 bytes of its SHA-256, in hex.
+func ShortID(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(h[:4])
+}
 
 // Active reports whether a signal of the candidate is still active.
 func (c *Candidate) Active() bool {

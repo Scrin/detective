@@ -2,10 +2,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type { Feedback, LogLevels } from './types'
 
-/** How far back the findings list reaches. */
+/** How far back a list reaches. */
 export type Range = '24h' | '7d' | '30d'
 
 const since: Record<Range, string> = { '24h': '24h', '7d': '168h', '30d': '720h' }
+
+/** The ranges a list offers, with their labels. */
+export const ranges: { value: Range; label: string }[] = [
+  { value: '24h', label: '24 h' },
+  { value: '7d', label: '7 d' },
+  { value: '30d', label: '30 d' },
+]
 
 export const useFindings = (range: Range) =>
   useQuery({ queryKey: ['findings', range], queryFn: () => api.findings(since[range]), refetchInterval: 60_000 })
@@ -15,6 +22,12 @@ export const useAllFindings = () =>
   useQuery({ queryKey: ['findings', 'all'], queryFn: () => api.findings('8760h'), refetchInterval: 60_000 })
 
 export const useFinding = (id: string) => useQuery({ queryKey: ['finding', id], queryFn: () => api.finding(id) })
+
+export const useCandidates = (range: Range) =>
+  useQuery({ queryKey: ['candidates', range], queryFn: () => api.candidates(since[range]), refetchInterval: 60_000 })
+
+export const useCandidate = (id: string) =>
+  useQuery({ queryKey: ['candidate', id], queryFn: () => api.candidate(id), refetchInterval: 60_000 })
 
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })
 
