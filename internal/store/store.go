@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -34,9 +35,16 @@ type Store struct {
 	applied []string
 }
 
-// Open opens or creates the database at path and brings its schema up to date.
+// Open opens or creates the database at path and brings its schema up to date. The database and its WAL are
+// readable by Detective's user alone: they hold evidence, transcripts and people's notes.
 func Open(ctx context.Context, path string) (*Store, error) {
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	if err := private(path); err != nil {
+		return nil, fmt.Errorf("store %s: %w", path, err)
+	}
+	// Temporary tables and indices stay in memory, so nothing is written outside the data directory, which may be
+	// the only writable place, as with a read-only root filesystem.
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)" +
+		"&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -49,6 +57,24 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("store %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// private creates the database file readable by its owner alone, or makes an existing one so, with its WAL and
+// shared memory, which SQLite creates with the database's mode.
+func private(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the database.

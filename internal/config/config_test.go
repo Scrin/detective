@@ -146,6 +146,8 @@ func TestParseErrors(t *testing.T) {
 		{"mask pattern named ip", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { ip: 'x+' } }]\n", "not ip, email or url"},
 		{"mask pattern named url", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { url: 'x+' } }]\n", "not ip, email or url"},
 		{"unknown mask", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask: [phone] }]\n", "want ip, email or url"},
+		{"unknown redact mask", "redact: { mask: [phone] }\n", `redact: mask: unknown "phone"`},
+		{"redact pattern matching nothing", "redact: { mask_patterns: { user: 'x*' } }\n", "redact: mask_patterns.user"},
 		{"signal with both queries", "custom_signals: [{ name: x, promql: up, logql: 'rate({a=\"b\"}[1m])' }]\n", "either promql or logql"},
 		{"unknown detector", "custom_signals: [{ name: x, promql: up, detectors: [magic] }]\n", `unknown "magic"`},
 	} {
@@ -301,7 +303,7 @@ tracing:
 		t.Fatal(err)
 	}
 	tr := cfg.Tracing
-	if tr.Sampling != 1 || tr.EvaluationSampling != 0.1 || !tr.Propagate || !tr.CaptureLLMContent || time.Duration(tr.Timeout) != config.DefaultTracingTimeout {
+	if tr.Sampling != 1 || tr.EvaluationSampling != 0.1 || !tr.Propagate || tr.CaptureLLMContent || time.Duration(tr.Timeout) != config.DefaultTracingTimeout {
 		t.Errorf("tracing defaults = %+v", tr)
 	}
 	if got := tr.HTTPConfig.BasicAuth.PasswordFile; got != filepath.FromSlash("/etc/detective/otlp_password") {
@@ -351,6 +353,13 @@ func TestScopeMasks(t *testing.T) {
 	}
 	if got := cfg.Scopes[0].Mask; len(got) != 3 || got[2] != "url" {
 		t.Errorf("mask = %q", got)
+	}
+	cfg, err = config.Parse([]byte("redact: { mask: [ip, email], mask_patterns: { ticket: 'TCK-[0-9]+' } }\n"), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := cfg.Redact; len(r.Mask) != 2 || r.MaskPatterns["ticket"] != "TCK-[0-9]+" {
+		t.Errorf("redact = %+v", r)
 	}
 }
 

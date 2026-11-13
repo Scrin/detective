@@ -106,7 +106,7 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) (err e
 			tools.Alertmanagers = append(tools.Alertmanagers, alertmanager.New(ep))
 		}
 	}
-	red, err := redact.ForScopes(cfg.Scopes)
+	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return err
 	}

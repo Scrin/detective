@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	pconfig "github.com/prometheus/common/config"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -238,7 +240,7 @@ func (r *Runner) startTracing(ctx context.Context) (*otlp.Provider, error) {
 // start opens the store, starts the server and sets up everything the loop needs, in the start span.
 func (r *Runner) start(ctx context.Context) (err error) {
 	cfg := r.cfg
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data_dir: %w", err)
 	}
 	path := filepath.Join(cfg.DataDir, "detective.db")
@@ -310,6 +312,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	if eps.Prometheus == nil {
 		return errors.New("the config has no sources.prometheus, which the detectors read")
 	}
+	r.warnPlainCredentials(eps)
 	pc, err := prom.New(eps.Prometheus)
 	if err != nil {
 		return err
@@ -630,6 +633,38 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		sspan.End()
 	}
 	r.maybeSummarise(r.clk.Now())
+}
+
+// warnPlainCredentials logs, once at start, each credential configured to go over plain HTTP to a host that may be
+// beyond a private network.
+func (r *Runner) warnPlainCredentials(eps *conn.Endpoints) {
+	type target struct {
+		name string
+		u    *url.URL
+		hc   pconfig.HTTPClientConfig
+	}
+	var ts []target
+	for _, ep := range eps.All() {
+		if ep.Via == "" {
+			ts = append(ts, target{ep.Name, ep.Base, ep.HTTPConfig})
+		}
+	}
+	if l := r.cfg.LLM; l != nil {
+		if u, err := url.Parse(l.BaseURL); err == nil {
+			ts = append(ts, target{conn.LLM, u, l.HTTPConfig})
+		}
+	}
+	if t := r.cfg.Tracing; t != nil {
+		if u, err := url.Parse(t.Endpoint); err == nil {
+			ts = append(ts, target{"tracing", u, t.HTTPConfig})
+		}
+	}
+	for _, t := range ts {
+		if conn.PlainCredential(t.u, t.hc) {
+			r.log.Warn("credential over plain HTTP", "endpoint", t.name, "host", t.u.Host,
+				"hint", "use an https:// URL, or reach it over a private network")
+		}
+	}
 }
 
 // storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.

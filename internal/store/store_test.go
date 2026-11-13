@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -218,4 +219,43 @@ func TestSnapshots(t *testing.T) {
 	if err := s.SaveSnapshots(ctx, detect.BaselinePrefix, []detect.Snapshot{snap("intake", "x")}, t0); err == nil {
 		t.Error("saved a snapshot outside its prefix")
 	}
+}
+
+// TestStoreIsPrivate creates the database readable by its owner alone, and makes an existing one so, with its WAL.
+func TestStoreIsPrivate(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	check := func(paths ...string) {
+		t.Helper()
+		for _, p := range paths {
+			fi, err := os.Stat(p)
+			if err != nil {
+				t.Errorf("%s: %v", filepath.Base(p), err)
+				continue
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Errorf("%s: mode %v", filepath.Base(p), fi.Mode().Perm())
+			}
+		}
+	}
+	fresh := filepath.Join(dir, "fresh.db")
+	st, err := store.Open(ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(fresh, fresh+"-wal") // SQLite deletes the WAL at the last close, so it's checked while open
+	st.Close()
+
+	old := filepath.Join(dir, "old.db")
+	for _, p := range []string{old, old + "-wal"} {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = store.Open(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(old, old+"-wal")
+	st.Close()
 }

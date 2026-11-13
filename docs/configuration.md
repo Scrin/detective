@@ -14,7 +14,9 @@ section with comments; this page describes every key.
   [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block:
   `basic_auth`, `authorization`, `oauth2`, `tls_config` (client certificates and CAs), `http_headers`, `proxy_url`
   and the rest, in any combination. Without one, a connection has no credentials and verifies TLS against the
-  system's CAs.
+  system's CAs. A credential sent over plain `http://` to a host that may be beyond your network (anything but a
+  loopback or private address, or a name without dots, such as a Compose service's) gets a warning from
+  `detective check` and a WARN when `run` starts.
 
 Only `sources.prometheus` is required to run. Everything else adds something, and the defaults are what this page
 lists.
@@ -45,6 +47,10 @@ web UI on every other path.
 | `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See the README's [Web UI](../README.md#web-ui) section. |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
 
+`detective_auth_refused_total{reason}` counts the requests refused for their credential: `no credential`, `wrong
+credential` or `no client certificate`. While wrong credentials keep coming, a WARN, `wrong credentials`, says how
+many at most once a minute. Detective doesn't slow down guessing; a reverse proxy in front can.
+
 ## `log`
 
 | Key | Default | What it does |
@@ -68,7 +74,7 @@ variables turn it on. The README's [Tracing](../README.md#tracing) section descr
 | `tracing.sampling` | `1` | The share, from 0 to 1, of the traces Detective starts itself that are kept. A caller's decision, such as a reverse proxy's, is followed. |
 | `tracing.evaluation_sampling` | `1` | The share of the every-interval evaluation traces that are kept: most of the spans. |
 | `tracing.propagate` | `true` | Send W3C trace context with every request, so the backends' own spans join Detective's traces. |
-| `tracing.capture_llm_content` | `true` | Record the messages sent to the LLM, redacted as they were sent, and its replies, on the spans. |
+| `tracing.capture_llm_content` | `false` | Record the messages sent to the LLM, redacted as they were sent, and its replies, on the spans. Anyone who can read the traces can then read the evidence. |
 
 ## `sources`
 
@@ -97,7 +103,7 @@ Explore and, optionally, a way to reach the other backends.
 | `sources.grafana.url` | required | Where Detective reaches Grafana's API. |
 | `sources.grafana.org_id` | `1` | The org Detective works in: its datasources and annotations. |
 | `sources.grafana.http_config` | none | A Viewer credential, such as `authorization: { credentials_file: … }` with a service account token. |
-| `sources.grafana.annotations_http_config` | `http_config` | The credential that writes annotations: an Editor token in Grafana OSS. Without it, `http_config` is used, which then needs the Editor role. A credential that's refused turns annotations off, with an ERROR that says so. |
+| `sources.grafana.annotations_http_config` | `http_config` | The credential that writes annotations: an Editor token in Grafana OSS. Without it, `http_config` is used, which then needs the Editor role. A credential that's refused turns annotations off, with an ERROR that says so. The Editor role can also change every dashboard in the org, so give it a service account of its own; where Grafana's role-based access allows it (Enterprise, Cloud), a role with only the annotation permissions is enough. |
 | `sources.grafana.datasource_uids` | none | The Grafana datasource of a source (`loki`, `prometheus`, `tempo`), for links. Only needed where Grafana reaches a backend at another URL than Detective does. |
 | `sources.grafana.links.url` | `url` | Where people's browsers reach Grafana, when that isn't `url`. |
 | `sources.grafana.links.org_id` | `org_id` | The org links open in. |
@@ -202,11 +208,27 @@ signatures (a full disk, I/O errors, the OOM killer). Its lines are also what tr
 |---|---|---|
 | `scopes[].name` | required | A name of lower-case letters, digits, `-` and `_`. |
 | `scopes[].logs` | required | A LogQL stream selector, such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. |
-| `scopes[].mask` | none | Built-in masks to apply: `ip`, `email` and `url` (whole links, also JSON-escaped or percent-encoded inside another URL). What they match is replaced with a stable placeholder, such as `ip_3fa1`, before anything reaches the LLM. Secrets are always masked. |
-| `scopes[].mask_patterns` | none | Masks of your own, as a placeholder name and a regular expression, such as `customer_id: 'cust-[0-9]{6,}'`. |
+| `scopes[].mask` | none | Built-in masks to add for this scope's sake, as [`redact.mask`](#redact) takes them. |
+| `scopes[].mask_patterns` | none | Masks of your own to add, as [`redact.mask_patterns`](#redact) takes them. |
 
-Every scope's masks apply to all text sent to the LLM, not only to that scope's lines: entity names, tool results and
-the system card included.
+A scope's masks apply to all text sent to the LLM, not only to that scope's lines, so a scope can name what its own
+lines carry and the masks follow those values wherever they turn up.
+
+## `redact`
+
+Everything sent to the LLM is redacted first: the evidence, the log lines triage reads, tool results, entity names
+and the system card. Secrets (tokens, passwords, keys, credentials in URLs) are always masked. Personal data is
+masked only when you say so, here or in a scope; with neither, client addresses, emails and user IDs in metric
+labels, trace attributes and log lines reach the LLM as they are.
+
+| Key | Default | What it does |
+|---|---|---|
+| `redact.mask` | none | Built-in masks: `ip`, `email` and `url` (whole links, also JSON-escaped or percent-encoded inside another URL). What they match is replaced with a stable placeholder, such as `ip_3fa1`, before anything reaches the LLM. `[ip, email]` suits most setups; `url` also hides the upstream addresses in proxy errors, which triage often needs to tell what failed. |
+| `redact.mask_patterns` | none | Masks of your own, as a placeholder name and a regular expression, such as `customer_id: 'cust-[0-9]{6,}'`. A pattern that matches empty text is refused. |
+
+These and every scope's masks apply together. A placeholder is the same for the same value for as long as
+Detective runs, so triage can still see that two lines are about the same address, and it's keyed with a random key,
+so it can't be reversed by hashing guesses.
 
 ## `custom_signals`
 

@@ -47,6 +47,8 @@ type Config struct {
 	Detect        Detect         `yaml:"detect"`
 	CustomSignals []Signal       `yaml:"custom_signals"`
 	Scopes        []Scope        `yaml:"scopes"`
+	// Redact masks what the LLM sees, whatever the scopes; each scope's masks add to it.
+	Redact Redact `yaml:"redact"`
 	// DataDir holds the SQLite database. It must be writable and should outlive the container.
 	DataDir string `yaml:"data_dir"`
 	// SystemCard is an optional Markdown or text file describing the environment for the LLM: services and what
@@ -325,13 +327,14 @@ type Tracing struct {
 	// Propagate sends W3C trace context with every request, so the backends' own spans join Detective's traces.
 	Propagate bool `yaml:"propagate"`
 	// CaptureLLMContent records on spans the messages sent to the LLM, redacted as they were sent, and its replies.
+	// Off by default: anyone who can read the traces could read the evidence.
 	CaptureLLMContent bool `yaml:"capture_llm_content"`
 }
 
 func (t *Tracing) UnmarshalYAML(unmarshal func(any) error) error {
 	*t = Tracing{
 		HTTPConfig: pconfig.DefaultHTTPClientConfig, Timeout: model.Duration(DefaultTracingTimeout),
-		Sampling: 1, EvaluationSampling: 1, Propagate: true, CaptureLLMContent: true,
+		Sampling: 1, EvaluationSampling: 1, Propagate: true,
 	}
 	type plain Tracing
 	return unmarshal((*plain)(t))
@@ -569,6 +572,7 @@ func (c *Config) Validate() error {
 	add("detect", c.Detect.validate())
 	add("custom_signals", validateSignals(c.CustomSignals))
 	add("scopes", validateScopes(c.Scopes))
+	add("redact", errors.Join(validateMasks("", c.Redact.Mask, c.Redact.MaskPatterns)...))
 	if len(c.Scopes) > 0 && c.Sources.Loki == nil {
 		add("scopes", errors.New("scopes need sources.loki"))
 	}

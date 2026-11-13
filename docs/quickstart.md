@@ -42,7 +42,7 @@ Detective only reads, except for writing Grafana annotations and posting alerts.
 | Backend | What it needs |
 |---|---|
 | Metrics store, Loki, Tempo | Read access to their query APIs, with whatever they use: Basic auth, a Bearer token, client certificates, OAuth2 |
-| Grafana | A Viewer service account token. For annotations, an Editor token as well, or one Editor token for both |
+| Grafana | A Viewer service account token. For annotations, an Editor token of a service account of its own: in Grafana OSS, Editor can also change every dashboard in the org. Without annotations (`notify.grafana_annotations.disabled`), Viewer is enough |
 | Alertmanager | Posting alerts, and reading alerts and silences, which triage uses as evidence |
 | LLM | An API key |
 
@@ -75,6 +75,9 @@ services:
   detective:
     image: ghcr.io/scrin/detective:edge # pin a release (v1.2.3) or a build (sha-…) in production
     restart: unless-stopped
+    read_only: true # Detective writes only to /data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - ./detective.yaml:/etc/detective/detective.yaml:ro
       - ./secrets:/run/secrets:ro
@@ -139,11 +142,9 @@ sources:
 scopes:
   - name: platform
     logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
-    mask: [ip, email, url] # replaced with placeholders before anything reaches the LLM
 ```
 
-Secrets are always masked. A scope's `mask` and `mask_patterns` add what else to hide, such as users' addresses and
-the links they share; every scope's masks apply to everything the LLM sees. Run `check` again.
+Run `check` again.
 
 ## 6. Connect the LLM
 
@@ -153,7 +154,14 @@ llm:
   api_key_file: /run/secrets/llm_api_key
   model: example-model
   requests_per_minute: 10 # the provider's limit
+
+redact:
+  mask: [ip, email] # replaced with placeholders before anything reaches the LLM
 ```
+
+Secrets are always masked; `redact` hides people's addresses too, in log lines, metric labels and trace attributes
+alike. Add `url` if your logs carry links people share, and `mask_patterns` for identifiers of your own, such as
+customer numbers.
 
 Then ask the endpoint what it supports:
 

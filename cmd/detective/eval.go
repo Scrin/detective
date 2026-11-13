@@ -237,7 +237,7 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 
 // setUpVariants makes each variant's judge. Asking again needs only the model; a live triage connects to the stack.
 func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live bool) ([]evalVariant, error) {
-	red, err := redact.ForScopes(cfg.Scopes)
+	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}

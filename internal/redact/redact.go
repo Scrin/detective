@@ -107,12 +107,13 @@ func New(builtins []string, patterns map[string]string) (*Redactor, error) {
 	return r, nil
 }
 
-// ForScopes returns a redactor with every scope's masks: what the LLM sees mixes scopes, so a mask declared for one
-// applies to all.
-func ForScopes(scopes []config.Scope) (*Redactor, error) {
-	var builtins []string
+// ForConfig returns a redactor with redact's masks and every scope's: what the LLM sees mixes scopes, so a mask
+// declared for one applies to all.
+func ForConfig(cfg *config.Config) (*Redactor, error) {
+	builtins := slices.Clone(cfg.Redact.Mask)
 	patterns := map[string]string{}
-	for _, sc := range scopes {
+	maps.Copy(patterns, cfg.Redact.MaskPatterns)
+	for _, sc := range cfg.Scopes {
 		for _, m := range sc.Mask {
 			if !slices.Contains(builtins, m) {
 				builtins = append(builtins, m)
@@ -122,6 +123,10 @@ func ForScopes(scopes []config.Scope) (*Redactor, error) {
 	}
 	return New(builtins, patterns)
 }
+
+// Secrets returns s with the secrets replaced, and nothing else: for text kept outside the LLM's path, such as a log
+// signal's examples, which shouldn't carry a secret Detective can recognise.
+func Secrets(s string) string { return (*Redactor)(nil).String(s) }
 
 // String returns s with secrets replaced and personal data masked.
 func (r *Redactor) String(s string) string {

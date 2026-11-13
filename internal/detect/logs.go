@@ -19,6 +19,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/stats"
 	"github.com/Scrin/detective/internal/tracing"
 )
@@ -158,8 +159,8 @@ type deferredNew struct {
 
 // newError opens or extends the signal for an error template seen for the first time in its group.
 func (in *Intake) newError(res *Result, id int, template string, ent inventory.Entity, l query.LogLine) {
-	in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateNew, id), ent, l, logFlags{}, func(n int, example string) string {
-		return fmt.Sprintf("new error message from %s: %q (%d %s, such as %q)", ent, template, n, plural(n, "line"), example)
+	in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateNew, id), ent, l, logFlags{}, func(n int) string {
+		return fmt.Sprintf("new error message from %s: %q (%d %s)", ent, template, n, plural(n, "line"))
 	})
 }
 
@@ -427,8 +428,8 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 		for _, s := range logmine.MatchSignatures(l.Line) {
 			in.Log.Log(context.Background(), logging.LevelTrace, "signature matched", "signature", s.Name, "entity", ent.String(),
 				"line", trimText(l.Line, 500))
-			in.hit(res, DetectorSignature, s.Name, ent, l, logFlags{critical: s.Critical, hostWide: s.HostWide}, func(n int, example string) string {
-				return fmt.Sprintf("%s (%s): %d %s like %q", s.Description, ent, n, plural(n, "line"), example)
+			in.hit(res, DetectorSignature, s.Name, ent, l, logFlags{critical: s.Critical, hostWide: s.HostWide}, func(n int) string {
+				return fmt.Sprintf("%s (%s): %d %s", s.Description, ent, n, plural(n, "line"))
 			})
 		}
 	}
@@ -489,9 +490,9 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 	if len(rec) >= rateMinCount && in.counted(hc, hour) {
 		usual := in.usualRate(hc, hour)
 		if n := float64(len(rec)); n >= rateFactor*usual && n > usualPeak(hc, hour) {
-			in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateRate, c.ID), ent, l, logFlags{}, func(n int, example string) string {
-				return fmt.Sprintf("error message from %s far above its usual rate: %q (%d %s in %s, usually about %.1f; such as %q)",
-					ent, template, len(in.recent[key]), plural(len(in.recent[key]), "line"), formatDuration(rateWindow), usual, example)
+			in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateRate, c.ID), ent, l, logFlags{}, func(int) string {
+				return fmt.Sprintf("error message from %s far above its usual rate: %q (%d %s in %s, usually about %.1f)",
+					ent, template, len(in.recent[key]), plural(len(in.recent[key]), "line"), formatDuration(rateWindow), usual)
 			})
 		}
 	}
@@ -552,8 +553,9 @@ func usualPeak(hc map[int64]int, hour int64) float64 {
 type logFlags struct{ critical, hostWide bool }
 
 // hit records a matching line for a log signal, opening it if it isn't active. summary is nil for a line that only
-// keeps an open signal alive.
-func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l query.LogLine, flags logFlags, summary func(n int, example string) string) {
+// keeps an open signal alive. The raw lines are kept as Examples, with secrets masked, for the evidence and the web
+// UI; the summary, which becomes a candidate's title in the log, annotations and spans, holds none.
+func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l query.LogLine, flags logFlags, summary func(n int) string) {
 	id := det + "/" + name + "/" + ent.String()
 	ls, ok := in.active[id]
 	if !ok {
@@ -572,10 +574,10 @@ func (in *Intake) hit(res *Result, det, name string, ent inventory.Entity, l que
 	s.Value++
 	s.Score = s.Value
 	if len(s.Examples) < maxExamples {
-		s.Examples = append(s.Examples, example(l.Line))
+		s.Examples = append(s.Examples, redact.Secrets(example(l.Line)))
 	}
 	if summary != nil {
-		s.Summary = summary(int(s.Value), s.Examples[0])
+		s.Summary = redact.Secrets(summary(int(s.Value)))
 	}
 }
 

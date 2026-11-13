@@ -67,7 +67,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	}
 	client.Log = r.logs.llm
 	client.Observe = r.m.observeLLM
-	red, err := redact.ForScopes(cfg.Scopes)
+	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/redact"
 )
 
@@ -64,6 +65,34 @@ func TestPersonalData(t *testing.T) {
 	other, _ := redact.New([]string{"ip"}, nil)
 	if other.String("192.0.2.7") == r.String("192.0.2.7") {
 		t.Error("two redactors share placeholders; each must have its own key")
+	}
+}
+
+// TestForConfig checks that redact's masks apply without any scope, and that a scope's masks add to them.
+func TestForConfig(t *testing.T) {
+	cfg := &config.Config{
+		Redact: config.Redact{Mask: []string{"email"}, MaskPatterns: map[string]string{"ticket": `TCK-[0-9]+`}},
+		Scopes: []config.Scope{{Name: "chat", Mask: []string{"ip"}, MaskPatterns: map[string]string{"user": `@[a-z]+:example\.com`}}},
+	}
+	r, err := redact.ForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.String("TCK-1234 from bob@example.org at 192.0.2.7 by @alice:example.com via https://example.com/x")
+	for _, gone := range []string{"TCK-1234", "bob@example.org", "192.0.2.7", "@alice"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q survived: %s", gone, got)
+		}
+	}
+	if !strings.Contains(got, "https://example.com/x") {
+		t.Errorf("the URL was masked, but no mask names url: %s", got)
+	}
+	r, err = redact.ForConfig(&config.Config{Redact: config.Redact{Mask: []string{"ip"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.String("client 192.0.2.7"); strings.Contains(got, "192.0.2.7") {
+		t.Errorf("redact's mask needs no scope: %s", got)
 	}
 }
 

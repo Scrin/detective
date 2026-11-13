@@ -110,6 +110,12 @@ func sourceConfig(cfg *config.Config, name string) *config.Source {
 // connect runs the transport and HTTP steps for ep against probe, and returns the response body when they pass.
 func (c *Checker) connect(ctx context.Context, res *report.Section, ep *conn.Endpoint, probe apiProbe) ([]byte, bool) {
 	cc := &clientCert{}
+	if ep.Via == "" && conn.PlainCredential(ep.Base, ep.HTTPConfig) {
+		res.Add(report.Item{
+			Name: stepAuth, Status: report.Warn, Detail: "the credential goes to " + ep.Base.Host + " over plain HTTP, readable on the way",
+			Hint: "use an https:// URL, or reach it over a private network",
+		})
+	}
 	if ep.Via == "" {
 		steps, tcc, ok := transport(ctx, ep, c.clock.Now())
 		res.Steps = append(res.Steps, steps...)

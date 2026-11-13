@@ -93,7 +93,7 @@ func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, so
 		return nil, err
 	}
 	client.Log = component(logging.LLM)
-	red, err := redact.ForScopes(cfg.Scopes)
+	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}

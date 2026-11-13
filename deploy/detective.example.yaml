@@ -31,7 +31,7 @@ tracing:
   sampling: 1 # share of the traces Detective starts itself; a caller's sampling decision is followed
   evaluation_sampling: 1 # share of the every-minute evaluation traces, the bulk of the spans
   propagate: true # send W3C trace context with every request, so the backends' spans join Detective's traces
-  capture_llm_content: true # the LLM's messages on spans, redacted as sent; Tempo cuts attributes over 2 KB by default
+  capture_llm_content: false # true records the LLM's messages on spans, redacted as sent: anyone who reads traces reads the evidence
   timeout: 10s
 
 sources:
@@ -91,13 +91,18 @@ detect:
   critical_within: 4h # a forecast to exhaustion this close justifies critical on its own
   # disable: [span_requests]   # shipped catalogue signals to skip; `detective backtest` shows what each finds
 
+# Secrets are always masked before anything reaches the LLM. These mask more, replaced with stable placeholders in
+# everything it's sent: evidence, log lines, tool results, entity names. Without them, nothing else is masked.
+redact:
+  mask: [ip, email] # and url, for links people share; triage then can't read upstream addresses in proxy errors
+  # mask_patterns:       # your own, as a placeholder name and a regular expression
+  #   customer_id: 'cust-[0-9]{6,}'
+
 # Logs are analysed only for the scopes listed here; metrics are analysed for everything.
 scopes:
   - name: platform
     logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
-    # mask: [ip, email, url]   # replaced with stable placeholders before anything reaches the LLM
-    # mask_patterns:       # your own, as a placeholder name and a regular expression; every scope's masks apply
-    #   customer_id: 'cust-[0-9]{6,}'   # to all text sent to the LLM
+    # mask: [url]   # masks to add, as redact takes them; they apply to all text sent to the LLM
 
 # Signals of your own, in the shipped catalogue's schema (internal/detect/catalogue.yaml). <by> becomes the entity
 # labels and <window> a rate window; {{by}} and {{window}} work too, but Ansible and Helm would take them for their

@@ -97,7 +97,7 @@ func fromEnv(getenv func(string) string) (*Settings, error) {
 	}
 	s := &Settings{
 		URL: u, HTTPConfig: pconfig.DefaultHTTPClientConfig, Timeout: config.DefaultTracingTimeout, Gzip: true,
-		Sampling: 1, EvaluationSampling: 1, Propagate: true, CaptureLLMContent: true, FromEnv: true,
+		Sampling: 1, EvaluationSampling: 1, Propagate: true, FromEnv: true,
 		Headers: map[string]string{}, Resource: map[string]string{},
 	}
 	for _, name := range []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"} {
@@ -157,8 +157,9 @@ func fromEnv(getenv func(string) string) (*Settings, error) {
 	if strings.EqualFold(first("OTEL_PROPAGATORS"), "none") {
 		s.Propagate = false
 	}
-	if v := first("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"); strings.EqualFold(v, "false") {
-		s.CaptureLLMContent = false
+	// Message content is opt-in, as OpenTelemetry's GenAI conventions have it.
+	if v := first("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"); strings.EqualFold(v, "true") {
+		s.CaptureLLMContent = true
 	}
 	return s, nil
 }

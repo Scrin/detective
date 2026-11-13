@@ -77,7 +77,8 @@ func TestLogSignatures(t *testing.T) {
 		s.Labels["syslog_identifier"] != "" {
 		t.Errorf("signal = %+v", s)
 	}
-	if !s.End.Equal(at.Add(time.Minute)) || len(s.Examples) != 2 || !strings.Contains(s.Summary, "2 lines like") {
+	// The lines are examples; the summary, a candidate's title, holds none of them.
+	if !s.End.Equal(at.Add(time.Minute)) || len(s.Examples) != 2 || !strings.HasSuffix(s.Summary, ": 2 lines") || strings.Contains(s.Summary, "pg_wal") {
 		t.Errorf("end %s, examples %v, summary %q", s.End, s.Examples, s.Summary)
 	}
 }
@@ -96,7 +97,7 @@ func TestNewErrorTemplates(t *testing.T) {
 	src = append(src,
 		query.LogLine{T: at, Labels: appLabels, Line: `level=error msg="cache miss for key 77, refetching failed"`},
 		query.LogLine{T: at, Labels: appLabels, Line: `level=info msg="feature flag beta enabled"`},
-		query.LogLine{T: at.Add(time.Minute), Labels: appLabels, Line: `{"level":"error","msg":"payment provider returned 502 for order 1234"}`},
+		query.LogLine{T: at.Add(time.Minute), Labels: appLabels, Line: `{"level":"error","msg":"payment provider returned 502 for order 1234","token":"s3cr3t-0123456789"}`},
 		query.LogLine{T: at.Add(2 * time.Minute), Labels: appLabels, Line: `{"level":"error","msg":"payment provider returned 503 for order 1240"}`},
 		// The same template from another project is new there too.
 		query.LogLine{T: at.Add(3 * time.Minute), Labels: dbLabels, Line: `{"level":"error","msg":"payment provider returned 502 for order 99"}`},
@@ -113,6 +114,10 @@ func TestNewErrorTemplates(t *testing.T) {
 	}
 	if res.Closed[0].Value != 2 || res.Closed[1].Value != 1 {
 		t.Errorf("counts = %v, %v", res.Closed[0].Value, res.Closed[1].Value)
+	}
+	// The raw line is an example, with its secret masked, and not part of the summary.
+	if ex := res.Closed[0].Examples[0]; strings.Contains(ex, "s3cr3t") || !strings.Contains(ex, `"token":"<redacted>"`) || strings.Contains(res.Closed[0].Summary, "order 1234") {
+		t.Errorf("example %q, summary %q", ex, res.Closed[0].Summary)
 	}
 }
 

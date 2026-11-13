@@ -260,7 +260,7 @@ func TestLogLevels(t *testing.T) {
 }
 
 // TestRequestLog checks that requests are logged at DEBUG, health checks and scrapes only at TRACE, and refused
-// credentials with their reason.
+// credentials with their reason; wrong credentials are counted, and a WARN says so once a minute.
 func TestRequestLog(t *testing.T) {
 	var buf bytes.Buffer
 	levels, _ := logging.ParseLevels("debug", nil)
@@ -271,7 +271,8 @@ func TestRequestLog(t *testing.T) {
 	dir := t.TempDir()
 	token := testutil.WriteFile(t, dir, "token", []byte("s3cret\n"))
 	cfg := config.Server{Listen: "127.0.0.1:0", Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: new(false)}
-	s, err := server.New(cfg, prometheus.NewRegistry(), func() error { return nil }, func() any { return nil }, &fakeAPI{}, nil, log)
+	reg := prometheus.NewRegistry()
+	s, err := server.New(cfg, reg, func() error { return nil }, func() any { return nil }, &fakeAPI{}, nil, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,6 +285,27 @@ func TestRequestLog(t *testing.T) {
 	status(t, http.DefaultClient, "GET", base+"/metrics", "", "")
 	status(t, http.DefaultClient, "GET", base+"/api/findings", "s3cret", "")
 	status(t, http.DefaultClient, "GET", base+"/api/findings", "wrong", "")
+	buf2 := buf.Len()
+	status(t, http.DefaultClient, "GET", base+"/api/status", "wrong", "")
+	if strings.Contains(buf.String()[buf2:], "wrong credentials") {
+		t.Error("a second WARN within the minute")
+	}
+	buf.Truncate(buf2)
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := 0.0
+	for _, mf := range mfs {
+		if mf.GetName() == "detective_auth_refused_total" {
+			for _, m := range mf.GetMetric() {
+				refused += m.GetCounter().GetValue()
+			}
+		}
+	}
+	if refused != 2 {
+		t.Errorf("detective_auth_refused_total = %v, want 2", refused)
+	}
 	var got []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 		var m map[string]any
@@ -292,7 +314,10 @@ func TestRequestLog(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%s %v %v %v", m["msg"], m["path"], m["status"], m["reason"]))
 	}
-	want := []string{"request /api/findings 200 <nil>", "auth refused /api/findings <nil> wrong credential", "request /api/findings 401 <nil>"}
+	want := []string{
+		"request /api/findings 200 <nil>", "auth refused /api/findings <nil> wrong credential", "wrong credentials <nil> <nil> <nil>",
+		"request /api/findings 401 <nil>",
+	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %v, want %v", got, want)
 	}

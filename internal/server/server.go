@@ -154,6 +154,13 @@ type Server struct {
 	ln  net.Listener
 	cfg config.Server
 	log *slog.Logger
+
+	// refused counts requests auth turned away; wrong counts those with a wrong credential since warned, when the
+	// log last said so.
+	refused  *prometheus.CounterVec
+	mu       sync.Mutex
+	wrong    int
+	warnedAt time.Time
 }
 
 // New returns a server for cfg. health returns nil while Detective is healthy; status returns what /api/status
@@ -163,7 +170,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 	if cfg.WebUI && ui == nil {
 		return nil, errors.New("server.web_ui: this build has no web UI; build with -tags embed, or use the image")
 	}
-	s := &Server{cfg: cfg, log: logging.Or(log)}
+	s := &Server{cfg: cfg, log: logging.Or(log), refused: prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "detective_auth_refused_total",
+		Help: "Requests to the API, the web UI or /metrics refused for their credential, by reason: no credential, wrong credential or no client certificate.",
+	}, []string{"reason"})}
+	reg.MustRegister(s.refused)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if err := health(); err != nil {
@@ -473,7 +484,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if certs && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
-			s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", "no client certificate")
+			s.refuse(r, "no client certificate")
 			http.Error(w, "a client certificate is required", http.StatusUnauthorized)
 			return
 		}
@@ -503,12 +514,29 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			if r.Header.Get("Authorization") != "" {
 				reason = "wrong credential"
 			}
-			s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", reason)
+			s.refuse(r, reason)
 			http.Error(w, "unauthorised", http.StatusUnauthorized)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refuse counts and logs a request turned away for its credential. A request without one is how a browser learns to
+// prompt, so only wrong credentials are a WARN: at most once a minute, with how many came since.
+func (s *Server) refuse(r *http.Request, reason string) {
+	s.refused.WithLabelValues(reason).Inc()
+	s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", reason)
+	if reason != "wrong credential" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.wrong++
+	if now := time.Now(); now.Sub(s.warnedAt) >= time.Minute {
+		s.log.Warn("wrong credentials", "refused", s.wrong, "last_remote", r.RemoteAddr, "last_path", r.URL.Path)
+		s.wrong, s.warnedAt = 0, now
+	}
 }
 
 // secret reads a credential file, so rotating it needs no restart.

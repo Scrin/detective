@@ -23,13 +23,13 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8.0.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
       - name: Check formatting
@@ -40,10 +40,10 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Test
@@ -63,15 +63,15 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Install
@@ -97,10 +97,10 @@ jobs:
         image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
         ports: ["3000:3000", "3100:3100", "3200:3200", "4318:4318", "9090:9090"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Build
@@ -146,20 +146,25 @@ jobs:
     permissions:
       contents: read
       packages: write
+    services:
+      # For running the image as the quickstart does, below.
+      lgtm:
+        image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
+        ports: ["3000:3000", "3100:3100", "3200:3200", "4318:4318", "9090:9090"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       # Only to run the arm64 image in the checks below; the build itself cross-compiles.
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -168,7 +173,7 @@ jobs:
             type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -200,6 +205,44 @@ jobs:
             docker run --rm --platform "$platform" "$ref" version
             docker image rm "$ref"
           done
+      # The quickstart's Compose file runs Detective with a read-only root, no capabilities and no privilege
+      # escalation. This runs the image so against the stack: a start, an evaluation, a stop and a restart, all
+      # writing only to the /data volume.
+      - name: Run the image read-only
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          ref="$IMAGE@$DIGEST"
+          for url in http://127.0.0.1:3100/ready http://127.0.0.1:9090/-/ready http://127.0.0.1:3200/ready http://127.0.0.1:3000/api/health; do
+            for _ in $(seq 90); do curl -sf "$url" >/dev/null && break; sleep 2; done
+            curl -sf "$url" >/dev/null || { echo "$url isn't ready"; exit 1; }
+          done
+          trap 'docker logs --tail 100 detective 2>&1 || true' EXIT
+          docker run -d --name detective --platform linux/amd64 --network host \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -v detective-data:/data -v "$PWD/deploy/dev/detective.yaml:/etc/detective/detective.yaml:ro" \
+            "$ref" run --config /etc/detective/detective.yaml --log-level debug
+          # until <count> <event>: wait up to four minutes for the event to have been logged count times.
+          until_logged() {
+            for _ in $(seq 120); do
+              [ "$(docker logs detective 2>&1 | grep -c "\"msg\":\"$2\"")" -ge "$1" ] && return 0
+              docker inspect -f '{{.State.Running}}' detective | grep -q true || { echo "Detective exited"; return 1; }
+              sleep 2
+            done
+            echo "no \"$2\" logged"; return 1
+          }
+          until_logged 1 evaluated
+          docker exec detective /usr/bin/detective healthcheck --config /etc/detective/detective.yaml
+          docker stop -t 30 detective # a stop saves the detectors' state and baselines
+          test "$(docker inspect -f '{{.State.ExitCode}}' detective)" = 0
+          until_logged 1 stopped
+          docker start detective
+          until_logged 2 evaluated
+          docker exec detective /usr/bin/detective healthcheck --config /etc/detective/detective.yaml
+          if docker logs detective 2>&1 | grep -E '"level":"(ERROR|CRITICAL)"'; then
+            echo "Detective logged errors running read-only"; exit 1
+          fi
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

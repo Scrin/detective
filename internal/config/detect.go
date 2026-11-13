@@ -248,7 +248,15 @@ type Scope struct {
 	MaskPatterns map[string]string `yaml:"mask_patterns"`
 }
 
-// BuiltinMasks are the masks a scope can name in mask.
+// Redact masks what's sent to the LLM, whatever the scopes. Secrets are always masked.
+type Redact struct {
+	// Mask lists built-in masks, as a scope's mask does: ip, email, url.
+	Mask []string `yaml:"mask"`
+	// MaskPatterns adds masks of your own, as a placeholder name and a regular expression.
+	MaskPatterns map[string]string `yaml:"mask_patterns"`
+}
+
+// BuiltinMasks are the masks redact and a scope can name in mask.
 var BuiltinMasks = []string{"ip", "email", "url"}
 
 var (
@@ -272,23 +280,30 @@ func validateScopes(scopes []Scope) error {
 		if err := validateSelector(s.Logs); err != nil {
 			errs = append(errs, fmt.Errorf("%s.logs: %w", field, err))
 		}
-		for _, m := range s.Mask {
-			if !slices.Contains(BuiltinMasks, m) {
-				errs = append(errs, fmt.Errorf("%s.mask: unknown %q (want ip, email or url)", field, m))
-			}
-		}
-		for name, pattern := range s.MaskPatterns {
-			switch re, err := regexp.Compile(pattern); {
-			case !maskNameRE.MatchString(name) || slices.Contains(BuiltinMasks, name):
-				errs = append(errs, fmt.Errorf("%s.mask_patterns: name %q must be lower case letters, digits and _, and not ip, email or url", field, name))
-			case err != nil:
-				errs = append(errs, fmt.Errorf("%s.mask_patterns.%s: %w", field, name, err))
-			case re.MatchString(""):
-				errs = append(errs, fmt.Errorf("%s.mask_patterns.%s: %q matches empty text; it must match the thing to hide", field, name, pattern))
-			}
-		}
+		errs = append(errs, validateMasks(field+".", s.Mask, s.MaskPatterns)...)
 	}
 	return errors.Join(errs...)
+}
+
+// validateMasks checks a list of built-in masks and patterns of one's own; prefix goes before each field's name.
+func validateMasks(prefix string, mask []string, patterns map[string]string) []error {
+	var errs []error
+	for _, m := range mask {
+		if !slices.Contains(BuiltinMasks, m) {
+			errs = append(errs, fmt.Errorf("%smask: unknown %q (want ip, email or url)", prefix, m))
+		}
+	}
+	for name, pattern := range patterns {
+		switch re, err := regexp.Compile(pattern); {
+		case !maskNameRE.MatchString(name) || slices.Contains(BuiltinMasks, name):
+			errs = append(errs, fmt.Errorf("%smask_patterns: name %q must be lower case letters, digits and _, and not ip, email or url", prefix, name))
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%smask_patterns.%s: %w", prefix, name, err))
+		case re.MatchString(""):
+			errs = append(errs, fmt.Errorf("%smask_patterns.%s: %q matches empty text; it must match the thing to hide", prefix, name, pattern))
+		}
+	}
+	return errs
 }
 
 // validateSelector accepts a stream selector with at least one matcher that narrows the streams.

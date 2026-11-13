@@ -262,8 +262,13 @@ func TestResolveEnv(t *testing.T) {
 	if s.URL != "https://otlp.example.com/v1/traces" || s.Headers["Authorization"] != "Basic ZGV0ZWN0aXZlOnNlY3JldA==" || s.Headers["X-Scope-OrgID"] != "tenant1" ||
 		s.Resource["service.name"] != "detective-staging" || s.Resource["deployment.environment.name"] != "staging" || s.Sampling != 0.25 ||
 		s.EvaluationSampling != 0.25 || s.Timeout != 2500*time.Millisecond || s.HTTPConfig.TLSConfig.CAFile != "/etc/ssl/ca.pem" || !s.FromEnv ||
-		!s.Propagate || !s.CaptureLLMContent {
+		!s.Propagate || s.CaptureLLMContent {
 		t.Errorf("settings = %+v", s)
+	}
+	if s, _ := otlp.Resolve(none, env(map[string]string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com", "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "true",
+	})); s == nil || !s.CaptureLLMContent {
+		t.Errorf("message content wasn't turned on: %+v", s)
 	}
 	if s, _ := otlp.Resolve(none, env(map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://otlp.example.com/custom/path"})); s.URL != "https://otlp.example.com/custom/path" {
 		t.Errorf("a traces endpoint is used as it is, got %s", s.URL)
