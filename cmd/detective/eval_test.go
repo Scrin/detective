@@ -134,3 +134,49 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// TestEvalCasesJudgedAgain checks that an earlier judgement with feedback is a case of its own, named #n, with the
+// candidate as it saw it, and that the current judgement without feedback isn't.
+func TestEvalCasesJudgedAgain(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Minute)
+	cand := correlate.Candidate{ID: "mem@1", Fingerprint: "mem", Start: t0, Title: "memory high", Signals: []detect.Signal{
+		{ID: "mem", Start: t0, Summary: "memory high"}, {ID: "oom", Start: t0.Add(time.Hour), Summary: "OOM kills"},
+	}}
+	if err := st.SaveCandidate(ctx, cand, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	pack := &agent.Pack{Candidate: cand.ID, Items: []agent.Evidence{{ID: "E1", Kind: "signal", Text: "memory high"}}}
+	first := &agent.Case{Candidate: cand.ID, Pack: pack, Verdict: &agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "high", Title: "usual"}}
+	f := finding.New(cand, first)
+	f.Judgement, f.Signals = 1, []string{"mem"}
+	if err := st.SaveFinding(ctx, f, first, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFeedback(ctx, cand.ID, finding.WrongCause, "", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	again := &agent.Case{Candidate: cand.ID, Pack: pack, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "OOM"}}
+	f2 := finding.New(cand, again)
+	f2.Judgement, f2.Signals = 2, []string{"mem", "oom"}
+	if err := st.Rejudged(ctx, f2, again, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	cases, _, err := evalCases(ctx, st, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != 1 || cases[0].name != f.Short()+"#1" || cases[0].finding.Feedback != finding.WrongCause || len(cases[0].cand.Signals) != 1 ||
+		cases[0].stored.Verdict.Title != "usual" {
+		t.Fatalf("cases = %+v", cases)
+	}
+	named, _, err := evalCases(ctx, st, 0, f.Short())
+	if err != nil || len(named) != 1 || named[0].name != f.Short() || len(named[0].cand.Signals) != 2 {
+		t.Fatalf("named = %+v, %v", named, err)
+	}
+}

@@ -15,9 +15,15 @@ describe('FindingPage', () => {
     expect(await screen.findByRole('heading', { name: d.finding.verdict.title })).toBeInTheDocument()
     expect(screen.getByText(d.case!.verdict!.causes![0]!.text)).toBeInTheDocument()
     expect(screen.getByText(d.finding.problems![0]!)).toBeInTheDocument()
-    expect(screen.getByText(d.candidate!.signals[1]!.summary)).toBeInTheDocument()
+    // Postgres's signal, in the signals and as what joined before the latest judgement.
+    expect(screen.getAllByText(d.candidate!.signals[1]!.summary)).toHaveLength(2)
     expect(screen.getByText(d.past[0]!.verdict.title)).toBeInTheDocument()
     expect(screen.getByText(d.finding.trace_id!)).toBeInTheDocument()
+
+    // It was judged again after postgres's timeouts joined: the first judgement with its feedback, and the signal.
+    expect(screen.getByText(d.earlier[0]!.verdict.title)).toBeInTheDocument()
+    expect(screen.getByText(`“${d.earlier[0]!.feedback_note}”`)).toBeInTheDocument()
+    expect(screen.getByText('joined, judged again')).toBeInTheDocument()
 
     // Links into Grafana: each signal's, in a new tab, saying where they go; and the trace.
     const query = screen.getByRole('link', { name: 'Query in Grafana' })

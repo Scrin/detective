@@ -1,4 +1,4 @@
-import type { Candidate, Link } from '../api/types'
+import type { Candidate, Finding, Link } from '../api/types'
 import { formatNumber, formatRange, formatShort } from '../lib/format'
 import { SeverityBadge } from './badges'
 import { GrafanaLink, Panel } from './ui'
@@ -8,13 +8,24 @@ import { GrafanaLink, Panel } from './ui'
 
 const linkLabels: Record<Link['name'], string> = { query: 'Query in Grafana', logs: 'Logs in Grafana' }
 
+/** Whether the finding's latest judgement saw a signal: one that joined after it is waiting to be judged again. */
+function judgedNote(f: Finding | undefined, id: string): string | undefined {
+  if (!f?.signals?.length) return undefined
+  if (!f.signals.includes(id)) return 'joined after the verdict'
+  if (f.added?.includes(id)) return 'joined, judged again'
+  return undefined
+}
+
 export function Signals({
   candidate: c,
+  finding,
   links,
   where,
   tz,
 }: {
   candidate: Candidate
+  /** The candidate's finding, to mark the signals that joined after a judgement. */
+  finding?: Finding
   /** Each signal's links into Grafana, in order. */
   links?: Link[][]
   where?: string
@@ -31,6 +42,7 @@ export function Signals({
               </span>
               <span className="font-mono text-zinc-400">{s.name}</span>
               {s.critical && <SeverityBadge severity="critical" />}
+              {judgedNote(finding, s.id) && <span className="text-amber-300/90">{judgedNote(finding, s.id)}</span>}
               <span className="ml-auto text-zinc-500">{formatRange(s.start, s.end, tz)}</span>
             </div>
             <p className="mt-1 text-zinc-200">{s.summary}</p>

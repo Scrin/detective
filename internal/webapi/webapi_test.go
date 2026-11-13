@@ -93,13 +93,30 @@ func TestAPI(t *testing.T) {
 		Usage: agent.Usage{Requests: 2, PromptTokens: 9120, CompletionTokens: 640},
 	}
 	cs.Answer = cs.Verdict
+	// It was judged first on the latency alone, which a person marked noise; then postgres's timeouts joined, and the
+	// candidate was judged again.
+	first := c
+	first.Signals = c.Signals[:1]
+	firstCase := &agent.Case{Candidate: c.ID, Model: "example-model", Prompt: "triage/2", Verdict: &agent.Verdict{
+		Verdict: "expected", Severity: "info", Confidence: "medium", Title: "checkout p95 up after the 1.42.0 deploy, settling",
+		Summary: "Latency rose with the deploy and is expected to settle.",
+	}}
+	f1 := finding.New(first, firstCase)
+	f1.Judgement, f1.JudgedAt, f1.Signals = 1, t0.Add(3*time.Minute), finding.SignalIDs(first)
 	f := finding.New(c, cs)
 	f.TraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	f.Judgement, f.JudgedAt, f.Signals, f.Added = 2, t0.Add(8*time.Minute), finding.SignalIDs(c), []string{c.Signals[1].ID}
 	c.End = c.LastActive // the candidate ended later, without its finding: a restart before Detective ended both
 	if err := st.SaveCandidate(ctx, c, 42, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveFinding(ctx, f, cs, t0.Add(5*time.Minute)); err != nil {
+	if err := st.SaveFinding(ctx, f1, firstCase, f1.JudgedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFeedback(ctx, c.ID, finding.Noise, "latency settles after deploys", t0.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Rejudged(ctx, f, cs, f.JudgedAt); err != nil {
 		t.Fatal(err)
 	}
 	earlier := c
@@ -161,8 +178,10 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify || items[1].WouldNotify || items[1].Feedback != finding.Noise {
-		t.Errorf("findings = %+v: want the newest first, its end from its candidate, would notify; the earlier one not, with its feedback", items)
+	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify ||
+		items[0].Feedback != "" || items[0].Judgement != 2 || items[1].WouldNotify || items[1].Feedback != finding.Noise {
+		t.Errorf("findings = %+v: want the newest first, its end from its candidate, would notify, judged again and without the "+
+			"feedback its first judgement got; the earlier one not, with its feedback", items)
 	}
 	d, err := api.Finding(ctx, f.Short())
 	if err != nil {
@@ -171,6 +190,10 @@ func TestAPI(t *testing.T) {
 	got, ok := d.Candidate.(correlate.Candidate)
 	if !ok || len(got.Signals) != 2 || !d.Finding.End.Equal(c.End) || len(d.Past) != 1 || d.Past[0].FeedbackNote != "the nightly batch" {
 		t.Errorf("detail = %+v: want the candidate, the candidate's end and the earlier finding", d)
+	}
+	if len(d.Earlier) != 1 || d.Earlier[0].Verdict.Verdict != "expected" || d.Earlier[0].Feedback != finding.Noise ||
+		d.Earlier[0].FeedbackNote != "latency settles after deploys" || len(d.Earlier[0].Signals) != 1 {
+		t.Errorf("earlier judgements = %+v: want the first, with the feedback it got", d.Earlier)
 	}
 	// Each signal's links in the candidate's order: the latency query narrowed to checkout, postgres's logs; and the
 	// triage's trace.

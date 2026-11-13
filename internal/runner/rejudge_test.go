@@ -1,0 +1,220 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	pconfig "github.com/prometheus/common/config"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/store"
+)
+
+// TestRejudge follows a host's candidate through its judgements, with the worker played by the test: judged
+// harmless; a signal joins and waits for the spacing while another joins, and both are judged together as an
+// anomaly, which notifies; a critical signal is judged at once and raises the alert's severity; a later judgement
+// that wouldn't notify leaves the alert as it was; and the limit holds the next growth back.
+func TestRejudge(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var sent [][]alertmanager.Alert
+	am := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var alerts []alertmanager.Alert
+		_ = json.NewDecoder(r.Body).Decode(&alerts)
+		mu.Lock()
+		sent = append(sent, alerts)
+		mu.Unlock()
+	}))
+	defer am.Close()
+	ep, err := conn.New("alertmanager", am.URL, pconfig.DefaultHTTPClientConfig, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := config.Default()
+	cfg.Location, cfg.Notify.Shadow = time.UTC, false
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	r := &Runner{
+		cfg: &cfg, log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(t0), st: st, m: newMetrics(prometheus.NewRegistry()),
+		work: newWorker(), notifier: finding.NewNotifier([]*alertmanager.Client{alertmanager.New(ep)}, cfg.Notify.Alertmanager),
+		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
+		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{},
+	}
+
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	sig := func(id string, at time.Duration, critical bool) detect.Signal {
+		return detect.Signal{ID: id, Detector: "deviation", Name: id, Entity: host, Start: t0.Add(at), Summary: id + " rose", Critical: critical}
+	}
+	c := correlate.Candidate{ID: "c@1", Fingerprint: "c", Start: t0, LastActive: t0, Title: "memory rose", Signals: []detect.Signal{sig("memory", 0, false)}}
+	if err := st.SaveCandidate(ctx, c, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	grow := func(s detect.Signal) {
+		c.Signals = append(c.Signals, s)
+	}
+	// step runs the loop's triage at now and returns the job it handed the worker, if any.
+	step := func(now time.Duration) *triageJob {
+		t.Helper()
+		r.triage(ctx, t0.Add(now), []correlate.Candidate{c}, nil)
+		select {
+		case job := <-r.work.triage:
+			return &job
+		default:
+			return nil
+		}
+	}
+	answer := func(job *triageJob, verdict, severity string) {
+		t.Helper()
+		r.work.triaged <- triaged{candidate: job.candidate, judgement: job.judgement, cs: &agent.Case{
+			Candidate: c.ID, Verdict: &agent.Verdict{Verdict: verdict, Severity: severity, Confidence: "high", Title: verdict + " " + severity, Summary: "S."},
+		}}
+	}
+	current := func() finding.Finding {
+		t.Helper()
+		f, err := st.FindingOf(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	// The first triage: harmless.
+	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, signals: len(c.Signals)}
+	job := step(3 * time.Minute)
+	if job == nil || job.again != nil {
+		t.Fatalf("first triage: %+v", job)
+	}
+	answer(job, "expected", "info")
+	if job := step(4 * time.Minute); job != nil {
+		t.Fatalf("a job without growth: %+v", job)
+	}
+	if f := current(); f.Judgements() != 1 || !slices.Equal(f.Signals, []string{"memory"}) || f.Notified {
+		t.Fatalf("first finding: %+v", f)
+	}
+	if err := st.SetFeedback(ctx, c.ID, finding.Noise, "memory is always like this", t0.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The disk joins: judged again no sooner than half an hour after the first judgement, with the CPU that joined
+	// while it waited.
+	grow(sig("disk", 10*time.Minute, false))
+	if job := step(10 * time.Minute); job != nil || r.pending[c.ID] == nil || !r.pending[c.ID].due.Equal(t0.Add(4*time.Minute+rejudgeEvery)) {
+		t.Fatalf("growth: job %+v, pending %+v", job, r.pending[c.ID])
+	}
+	grow(sig("cpu", 20*time.Minute, false))
+	if job := step(20 * time.Minute); job != nil {
+		t.Fatalf("judged again before the spacing: %+v", job)
+	}
+	job = step(34 * time.Minute)
+	if job == nil || job.again == nil || job.judgement != 2 || !slices.Equal(job.again.Added, []string{"disk", "cpu"}) ||
+		job.again.Feedback != finding.Noise || !job.again.Since.Equal(t0.Add(4*time.Minute)) {
+		t.Fatalf("judging again: %+v %+v", job, job.again)
+	}
+	answer(job, "anomaly", "warning")
+	step(35 * time.Minute)
+	f := current()
+	if f.Judgements() != 2 || !f.Notified || f.Feedback != "" || !slices.Equal(f.Added, []string{"disk", "cpu"}) || f.Verdict.Verdict != "anomaly" {
+		t.Fatalf("second judgement: %+v", f)
+	}
+	earlier, err := st.Judgements(ctx, c.ID)
+	if err != nil || len(earlier) != 1 || earlier[0].Feedback != finding.Noise || earlier[0].Verdict.Verdict != "expected" || earlier[0].Case == nil {
+		t.Fatalf("earlier judgements: %+v, %v", earlier, err)
+	}
+	if len(sent) != 1 || sent[0][0].Labels["severity"] != "warning" {
+		t.Fatalf("alerts: %+v", sent)
+	}
+
+	// A critical signal is judged at once, though the spacing isn't over; a new severity resolves the old alert.
+	grow(sig("oom", 40*time.Minute, true))
+	job = step(40 * time.Minute)
+	if job == nil || job.judgement != 3 || !slices.Equal(job.again.Added, []string{"oom"}) {
+		t.Fatalf("critical growth: %+v", job)
+	}
+	answer(job, "anomaly", "critical")
+	step(41 * time.Minute)
+	if len(sent) != 2 || len(sent[1]) != 2 || sent[1][0].Labels["severity"] != "warning" || !sent[1][0].EndsAt.Equal(t0.Add(41*time.Minute)) ||
+		sent[1][1].Labels["severity"] != "critical" {
+		t.Fatalf("re-alert: %+v", sent)
+	}
+
+	// A judgement that wouldn't notify leaves the alert as it was.
+	grow(sig("swap", 45*time.Minute, true))
+	job = step(45 * time.Minute)
+	answer(job, "expected", "info")
+	step(46 * time.Minute)
+	f = current()
+	if f.Judgements() != 4 || f.Verdict.Verdict != "expected" || !f.Notified || f.Alerted == nil || f.Alerted.Severity != "critical" || len(sent) != 2 {
+		t.Fatalf("lower judgement: %+v, alerts %d", f, len(sent))
+	}
+	if a := r.notifier.Alert(ctx, *r.findings[c.ID], t0.Add(47*time.Minute)); a.Labels["severity"] != "critical" {
+		t.Errorf("the alert sent again: %+v", a)
+	}
+
+	// The fourth judgement was the last: growth after it is held back, once.
+	grow(sig("io", 50*time.Minute, true))
+	for _, at := range []time.Duration{50, 51} {
+		if job := step(at * time.Minute); job != nil {
+			t.Fatalf("judged past the limit: %+v", job)
+		}
+	}
+	if got := counter(t, r.m.rejudgements.WithLabelValues("capped")); got != 1 {
+		t.Errorf("capped = %v, want 1", got)
+	}
+	if got := counter(t, r.m.rejudgements.WithLabelValues("done")); got != 3 {
+		t.Errorf("done = %v, want 3", got)
+	}
+}
+
+func counter(t *testing.T, c prometheus.Counter) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := c.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
+}
+
+// TestSettle keeps a first triage waiting while signals keep joining, up to settleUpTo after the candidate opened,
+// unless the candidate is critical.
+func TestSettle(t *testing.T) {
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	r := &Runner{}
+	c := correlate.Candidate{Signals: []detect.Signal{{ID: "a"}}}
+	p := &pendingTriage{due: t0.Add(settleFor), first: t0, signals: 1}
+	for i, at := range []time.Duration{2, 5, 8, 11, 14} {
+		c.Signals = append(c.Signals, detect.Signal{ID: string(rune('b' + i))})
+		r.settle(p, c, nil, t0.Add(at*time.Minute))
+	}
+	if !p.due.Equal(t0.Add(settleUpTo)) {
+		t.Errorf("due %v, want %v: the cap", p.due, t0.Add(settleUpTo))
+	}
+	c.Critical = true
+	q := &pendingTriage{due: t0.Add(settleFor), first: t0, signals: 1}
+	r.settle(q, c, nil, t0.Add(2*time.Minute))
+	if !q.due.Equal(t0.Add(settleFor)) {
+		t.Errorf("a critical candidate waited: due %v", q.due)
+	}
+}

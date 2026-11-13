@@ -109,8 +109,35 @@ const (
 // untrustedRE spots text an outsider writes: request lines and user agents.
 var untrustedRE = regexp.MustCompile(`(?i)\b(GET|POST|PUT|DELETE|HEAD|PATCH|OPTIONS) /|\bHTTP/\d|user[- ]?agent|Mozilla/\d`)
 
+// Again is what a candidate judged before brings to its next judgement: when that was, the IDs of the signals that
+// joined it since, and the feedback a person gave that judgement, if any. The earlier verdict itself stays out, so
+// the new judgement stands on the evidence rather than on what the model said before.
+type Again struct {
+	Since    time.Time
+	Added    []string
+	Feedback string
+	Note     string
+}
+
+// feedbackMeaning says what each feedback means, for a judgement that follows one.
+var feedbackMeaning = map[string]string{
+	"useful":      "useful: it was worth someone's attention",
+	"noise":       "noise: it wasn't worth anyone's attention",
+	"wrong-cause": "wrong-cause: the explanation it gave was wrong",
+}
+
 // Build gathers the evidence for candidate c at now. others are the other open candidates, for neighbours.
 func (b *Builder) Build(ctx context.Context, c correlate.Candidate, others []correlate.Candidate, now time.Time) *Pack {
+	return b.build(ctx, c, others, now, nil)
+}
+
+// BuildAgain gathers the evidence for judging candidate c again, after signals joined it: an item first says what
+// joined since the earlier judgement, and the signals that joined come right after the primary one.
+func (b *Builder) BuildAgain(ctx context.Context, c correlate.Candidate, others []correlate.Candidate, now time.Time, again Again) *Pack {
+	return b.build(ctx, c, others, now, &again)
+}
+
+func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []correlate.Candidate, now time.Time, again *Again) *Pack {
 	p := &Pack{Candidate: c.ID}
 	ctx, span := tracing.Start(ctx, "build evidence")
 	defer func() {
@@ -128,12 +155,25 @@ func (b *Builder) Build(ctx context.Context, c correlate.Candidate, others []cor
 	}()
 	sigs := slices.Clone(c.Signals)
 	primary := c.Primary()
+	// The primary signal first, then those that joined since an earlier judgement, then the rest, each by start.
+	rank := func(s detect.Signal) int {
+		switch {
+		case s.ID == primary.ID:
+			return 0
+		case again != nil && slices.Contains(again.Added, s.ID):
+			return 1
+		}
+		return 2
+	}
 	sort.SliceStable(sigs, func(i, j int) bool {
-		if (sigs[i].ID == primary.ID) != (sigs[j].ID == primary.ID) {
-			return sigs[i].ID == primary.ID
+		if ri, rj := rank(sigs[i]), rank(sigs[j]); ri != rj {
+			return ri < rj
 		}
 		return sigs[i].Start.Before(sigs[j].Start)
 	})
+	if again != nil {
+		b.addAgain(p, c, *again)
+	}
 	if len(sigs) > maxPackSignals {
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
 		sigs = sigs[:maxPackSignals]
@@ -372,6 +412,28 @@ func (b *Builder) addNeighbours(p *Pack, c correlate.Candidate, others []correla
 	if len(lines) > 0 {
 		p.Add(b.Redact, "neighbours", "other open candidates on the same hosts", strings.Join(lines[:min(len(lines), 10)], "\n"), false)
 	}
+}
+
+// addAgain says what joined the candidate since its earlier judgement, and the feedback that judgement got.
+func (b *Builder) addAgain(p *Pack, c correlate.Candidate, again Again) {
+	var lines []string
+	seen := map[string]bool{}
+	for _, s := range c.Signals {
+		if seen[s.ID] || !slices.Contains(again.Added, s.ID) {
+			continue
+		}
+		seen[s.ID] = true
+		lines = append(lines, fmt.Sprintf("- %s (%s, from %s)", s.Summary, s.Detector, s.Start.In(b.Location).Format("15:04")))
+	}
+	text := fmt.Sprintf("This candidate was judged at %s. These signals joined it after that:\n%s",
+		again.Since.In(b.Location).Format("2006-01-02 15:04 MST"), strings.Join(lines, "\n"))
+	if m, ok := feedbackMeaning[again.Feedback]; ok {
+		text += "\nA person marked that judgement " + m + "."
+		if again.Note != "" {
+			text += " Their note: " + again.Note
+		}
+	}
+	p.Add(b.Redact, "again", "judged before; signals joined since", text, false)
 }
 
 func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {

@@ -42,6 +42,7 @@ type metrics struct {
 	logEvents        *prometheus.CounterVec
 	unclassified     prometheus.Gauge
 	findings         *prometheus.CounterVec
+	rejudgements     *prometheus.CounterVec
 	notifications    *prometheus.CounterVec
 	feedback         *prometheus.CounterVec
 	pendingTriage    prometheus.Gauge
@@ -75,6 +76,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		logEvents:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_events_total", Help: "Log lines read from the scopes, by entity group, workload and class: error, warning, info, debug, or unknown while unclassified."}, []string{"group", "workload", "class"}),
 		unclassified:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
 		findings:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
+		rejudgements:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_rejudgements_total", Help: "Findings judged again because signals joined their candidate, by result: done; failed, when the LLM couldn't be reached in time; or capped, when the limit held one back."}, []string{"result"}),
 		notifications:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_notifications_total", Help: "Findings sent to Alertmanager, by result."}, []string{"result"}),
 		feedback:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_feedback_total", Help: "Feedback recorded on findings: useful, noise or wrong-cause."}, []string{"feedback"}),
 		pendingTriage:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
@@ -108,6 +110,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.llmDuration)
 	f(m.llmRequests)
 	f(m.llmRetries)
+	f(m.rejudgements)
 	f(m.llmTokens)
 	f(m.logEvents)
 	f(m.unclassified)

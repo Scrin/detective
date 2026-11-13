@@ -165,6 +165,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
           {detail.candidate && (
             <Signals
               candidate={detail.candidate}
+              finding={f}
               links={detail.links?.signals}
               where={grafanaTitle(settings.data?.grafana)}
               tz={tz}
@@ -200,6 +201,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
 
         <aside className="space-y-5 lg:sticky lg:top-16 lg:self-start">
           <FeedbackPanel finding={f} tz={tz} onNext={goNext} hasNext={!!next} shadow={settings.data?.shadow ?? true} />
+          {detail.earlier.length > 0 && <Judgements detail={detail} tz={tz} />}
           <Panel title="Facts">
             <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
               <dt className="text-zinc-500">Started</dt>
@@ -278,6 +280,50 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
         </aside>
       </div>
     </div>
+  )
+}
+
+// The finding's judgements: the earlier ones with the feedback each got, then this one, with the signals that joined
+// before it. Feedback goes to the current judgement only.
+function Judgements({ detail, tz }: { detail: Detail; tz: string }) {
+  const f = detail.finding
+  const summaries = new Map((detail.candidate?.signals ?? []).map((s) => [s.id, s.summary]))
+  return (
+    <Panel title="Judged again">
+      <p className="text-xs text-zinc-400">
+        Signals joined this candidate after its verdict, so it was judged again. Feedback above is for the latest
+        judgement.
+      </p>
+      <ol className="mt-2 space-y-2">
+        {detail.earlier.map((e, i) => (
+          <li key={i}>
+            <span className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+              {i + 1} · {e.judged_at ? formatShort(e.judged_at, tz) : formatShort(e.start, tz)}{' '}
+              <VerdictBadge verdict={e.verdict.verdict} />
+              {e.feedback && <FeedbackBadge feedback={e.feedback} />}
+            </span>
+            <span className="block text-zinc-300">{e.verdict.title}</span>
+            {e.feedback_note && <span className="block text-xs text-zinc-500">“{e.feedback_note}”</span>}
+          </li>
+        ))}
+        <li>
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+            {f.judgement ?? detail.earlier.length + 1} · {f.judged_at ? formatShort(f.judged_at, tz) : '—'}{' '}
+            <VerdictBadge verdict={f.verdict.verdict} /> <span className="text-zinc-400">this one</span>
+          </span>
+          {(f.added?.length ?? 0) > 0 && (
+            <>
+              <span className="block text-xs text-zinc-500">after these joined:</span>
+              <ul className="list-disc pl-4 text-xs text-zinc-300 marker:text-amber-300/70">
+                {f.added!.map((id) => (
+                  <li key={id}>{summaries.get(id) ?? id}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </li>
+      </ol>
+    </Panel>
   )
 }
 

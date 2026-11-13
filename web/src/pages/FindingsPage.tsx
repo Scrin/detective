@@ -255,6 +255,14 @@ function Row({
       </td>
       <td className="px-3 py-2 align-top">
         <p className="truncate font-medium text-zinc-100 group-hover:text-white" title={f.verdict.title}>
+          {(f.judgement ?? 1) > 1 && (
+            <span
+              className="mr-1.5 text-xs font-normal text-amber-300/90"
+              title="Signals joined after its verdict, so it was judged again"
+            >
+              judged {f.judgement}×
+            </span>
+          )}
           {f.verdict.title}
         </p>
         <p className="truncate font-mono text-xs text-zinc-500">{entityPairs(f.entity).join('  ')}</p>

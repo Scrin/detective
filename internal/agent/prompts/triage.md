@@ -26,6 +26,11 @@ a person gave them:
   again without new evidence for it; look for another.
 - useful: it was worth someone's attention.
 
+An item of kind again means this candidate was judged before and has grown since: it lists the signals that joined
+after that judgement, and the feedback a person gave that judgement, if any. Judge the candidate as it is now. The
+signals that joined may be the same problem going on, or a different problem that happened nearby: when one of them
+needs attention on its own, the candidate does, however harmless the rest is.
+
 A signal about many things together, such as a percentile over all of a service's requests or errors counted across
 many sources, can move because the mix changed rather than because anything got worse: more of the requests that are
 always slow, such as long polls, or one source among many. Before blaming a component, look at what the total is made

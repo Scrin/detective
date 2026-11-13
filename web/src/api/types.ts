@@ -44,6 +44,19 @@ export interface Finding {
   would_notify: boolean
   /** The triage's trace, when Detective's tracing is on. */
   trace_id?: string
+  /**
+   * Which judgement of the candidate this is: 1 for its first triage, one more each time it was judged again because
+   * signals joined it. Missing on findings from before judging again existed, which means 1.
+   */
+  judgement?: number
+  /** When this judgement was made; missing on findings from before judging again existed. */
+  judged_at?: string
+  /** The IDs of the signals this judgement saw. */
+  signals?: string[]
+  /** The IDs of those that joined after the judgement before. */
+  added?: string[]
+  /** The verdict the finding's alert carries, when an earlier judgement notified and this one changed it. */
+  alerted?: Verdict
 }
 
 export interface Ref {
@@ -160,6 +173,8 @@ export interface Detail {
   finding: Finding
   case: Case | null
   candidate?: Candidate
+  /** The finding's earlier judgements, oldest first, each with the feedback it got; empty when it was judged once. */
+  earlier: Finding[]
   /** Earlier findings for the same problem (the same signal on the same thing, by any detector), newest first. */
   past: Finding[]
   /** Missing when Detective has no Grafana configured. */

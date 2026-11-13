@@ -72,6 +72,15 @@
         "cause 2 dropped: the number 95 isn't in E1"
       ],
       "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "judgement": 2,
+      "judged_at": "2026-11-06T09:43:00Z",
+      "signals": [
+        "shift/span_latency/service=checkout",
+        "template/rate/41/host=db1.example.com/container_name=postgres"
+      ],
+      "added": [
+        "template/rate/41/host=db1.example.com/container_name=postgres"
+      ],
       "short_id": "868c954e",
       "would_notify": true
     }

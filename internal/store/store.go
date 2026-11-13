@@ -358,6 +358,77 @@ func (s *Store) Templates(ctx context.Context) ([]detect.TemplateState, []string
 
 // SaveFinding inserts or updates a finding. The case is stored when it's given and kept otherwise.
 func (s *Store) SaveFinding(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) error {
+	return saveFinding(ctx, s.db, f, cs, now)
+}
+
+// Rejudged stores f, a later judgement of a stored finding, with its case. The judgement it replaces moves to the
+// finding's earlier judgements, with its case and the feedback it got; the new one starts without feedback.
+func (s *Store) Rejudged(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO judgements (finding, seq, data, case_json, feedback, feedback_note, feedback_ms, replaced_ms)
+		SELECT id, ?, data, case_json, feedback, feedback_note, feedback_ms, ? FROM findings WHERE id = ?`,
+		f.Judgements()-1, now.UnixMilli(), f.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := saveFinding(ctx, tx, f, cs, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET feedback = NULL, feedback_note = NULL, feedback_ms = NULL WHERE id = ?`, f.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Judgement is an earlier judgement of a finding: the finding as it made it, with its case and feedback.
+type Judgement struct {
+	finding.Finding
+	Case *agent.Case
+}
+
+// Judgements returns the earlier judgements of the finding with id, oldest first. The current one is the finding.
+func (s *Store) Judgements(ctx context.Context, id string) ([]Judgement, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT data, case_json, feedback, feedback_note, feedback_ms FROM judgements
+		WHERE finding = ? ORDER BY seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Judgement
+	for rows.Next() {
+		f, caseJSON, err := scanFinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		j := Judgement{Finding: f}
+		if caseJSON != "" {
+			j.Case = &agent.Case{}
+			if err := json.Unmarshal([]byte(caseJSON), j.Case); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func saveFinding(ctx context.Context, db execer, f finding.Finding, cs *agent.Case, now time.Time) error {
 	data, err := json.Marshal(f)
 	if err != nil {
 		return err
@@ -370,7 +441,7 @@ func (s *Store) SaveFinding(ctx context.Context, f finding.Finding, cs *agent.Ca
 		}
 		caseJSON = string(b)
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO findings (id, candidate, fingerprint, start_ms, end_ms, verdict, severity, confidence, title, data, case_json, notified, updated_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET

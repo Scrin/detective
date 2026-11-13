@@ -52,7 +52,22 @@ type Finding struct {
 	FeedbackAt   time.Time `json:"feedback_at,omitzero"`
 	// TraceID is the triage's trace, when Detective's tracing is on.
 	TraceID string `json:"trace_id,omitempty"`
+
+	// Judgement counts the judgements of the candidate: 1 for its first triage, and one more each time it was judged
+	// again because signals joined it. Findings from before judging again existed have 0, which means 1.
+	Judgement int `json:"judgement,omitempty"`
+	// JudgedAt is when this judgement was made; Signals are the IDs of the signals it saw, and Added those of them
+	// that joined after the judgement before.
+	JudgedAt time.Time `json:"judged_at,omitzero"`
+	Signals  []string  `json:"signals,omitempty"`
+	Added    []string  `json:"added,omitempty"`
+	// Alerted is the verdict its alert carries, when an earlier judgement notified: a later judgement that wouldn't
+	// notify leaves the alert as it was until the candidate ends.
+	Alerted *agent.Verdict `json:"alerted,omitempty"`
 }
+
+// Judgements returns how many times the candidate was judged, counting findings from before Judgement as one.
+func (f Finding) Judgements() int { return max(f.Judgement, 1) }
 
 // New makes the finding for candidate c from a verified verdict.
 func New(c correlate.Candidate, cs *agent.Case) Finding {
@@ -60,6 +75,17 @@ func New(c correlate.Candidate, cs *agent.Case) Finding {
 		ID: c.ID, Fingerprint: c.Fingerprint, Start: c.Start, End: c.End, Entity: c.Primary().Entity.Labels(),
 		Verdict: *cs.Verdict, Model: cs.Model, Prompt: cs.Prompt, Problems: cs.Problems,
 	}
+}
+
+// SignalIDs are the IDs of c's signals, each once, in the candidate's order.
+func SignalIDs(c correlate.Candidate) []string {
+	var ids []string
+	for _, s := range c.Signals {
+		if !slices.Contains(ids, s.ID) {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
 }
 
 // Notifiable reports whether f should page or ping someone: an anomaly the model is at least fairly sure of, at
@@ -102,17 +128,22 @@ func NewNotifier(ams []*alertmanager.Client, cfg config.NotifyAlertmanager) *Not
 // well within it.
 const resendFor = 10 * time.Minute
 
-// Alert is f as an alert. Its labels identify f and never change while it's open; what changes goes in annotations,
-// links among them.
+// Alert is f as an alert, from the verdict that notified (Alerted) when there is one. Its labels identify f and
+// change only when a later judgement notifies at another severity; what else changes goes in annotations, links
+// among them.
 func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertmanager.Alert {
-	labels := map[string]string{"alertname": "DetectiveFinding", "severity": n.cfg.SeverityLabel(config.Severity(f.Verdict.Severity)), "finding": f.Short()}
+	v := f.Verdict
+	if f.Alerted != nil {
+		v = *f.Alerted
+	}
+	labels := map[string]string{"alertname": "DetectiveFinding", "severity": n.cfg.SeverityLabel(config.Severity(v.Severity)), "finding": f.Short()}
 	maps.Copy(labels, f.Entity)
 	maps.Copy(labels, n.cfg.ExtraLabels)
 	a := alertmanager.Alert{
 		Labels: labels,
 		Annotations: map[string]string{
-			"summary":     plain(f.Verdict.Title, 200),
-			"description": plain(description(f), 400),
+			"summary":     plain(v.Title, 200),
+			"description": plain(description(v), 400),
 		},
 		StartsAt: f.Start,
 		EndsAt:   now.Add(resendFor),
@@ -134,10 +165,10 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	return a
 }
 
-func description(f Finding) string {
-	d := f.Verdict.Summary
-	if len(f.Verdict.Causes) > 0 {
-		d += " Probable cause: " + f.Verdict.Causes[0].Text
+func description(v agent.Verdict) string {
+	d := v.Summary
+	if len(v.Causes) > 0 {
+		d += " Probable cause: " + v.Causes[0].Text
 	}
 	return d
 }

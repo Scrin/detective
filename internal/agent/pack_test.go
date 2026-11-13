@@ -93,3 +93,45 @@ func TestPastFindings(t *testing.T) {
 		t.Errorf("asked for %q; past item\n%s\nwant\n%s", asked, past, want)
 	}
 }
+
+// TestBuildAgain checks a pack for judging a candidate again: an item first says when it was judged and what
+// joined since, with the feedback that judgement got and nothing of its verdict; the signals that joined come right
+// after the primary one, so the pack's limit never leaves them out.
+func TestBuildAgain(t *testing.T) {
+	t0 := time.Date(2026, 11, 11, 21, 45, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1.example.com"}}
+	c := correlate.Candidate{ID: "c", Start: t0}
+	for i := range 14 {
+		c.Signals = append(c.Signals, detect.Signal{
+			ID: "logs" + string(rune('a'+i)), Detector: "template", Entity: host, Start: t0.Add(time.Duration(i) * time.Minute), Summary: "error line",
+		})
+	}
+	c.Signals[0].Detector, c.Signals[0].Score = "deviation", 9
+	memory := detect.Signal{ID: "memory", Detector: "deviation", Entity: host, Start: t0.Add(time.Hour), Summary: "memory at 90.8%", Score: 5}
+	c.Signals = append(c.Signals, memory)
+	p := b.BuildAgain(t.Context(), c, nil, t0.Add(time.Hour+5*time.Minute), agent.Again{
+		Since: t0.Add(10 * time.Minute), Added: []string{"memory"}, Feedback: "noise", Note: "Detective's own queries",
+	})
+	first, second := p.Items[0], p.Items[1]
+	want := "This candidate was judged at 2026-11-11 21:55 UTC. These signals joined it after that:\n" +
+		"- memory at 90.8% (deviation, from 22:45)\n" +
+		"A person marked that judgement noise: it wasn't worth anyone's attention. Their note: Detective's own queries"
+	if first.Kind != "again" || first.Text != want {
+		t.Errorf("first item %s:\n%s\nwant\n%s", first.Kind, first.Text, want)
+	}
+	var signals []string
+	for _, it := range p.Items {
+		if it.Kind == "signal" {
+			signals = append(signals, it.Title)
+		}
+	}
+	// The pack keeps 12 of the 15 signals: the primary one, a log template's, then the memory that joined last.
+	if second.Kind != "note" || len(signals) != 12 || signals[0] != "error line" || signals[1] != memory.Summary {
+		t.Errorf("signals %v after %s", signals, second.Kind)
+	}
+}

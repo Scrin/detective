@@ -51,12 +51,16 @@ type triageJob struct {
 	candidate correlate.Candidate
 	others    []correlate.Candidate
 	at        time.Time
-	// found links to the evaluation that opened the candidate.
+	// found links to the evaluation that opened the candidate, or where it grew.
 	found trace.Link
+	// again is set for judging a candidate again, the judgement-th time.
+	again     *agent.Again
+	judgement int
 }
 
 type triaged struct {
 	candidate correlate.Candidate
+	judgement int
 	cs        *agent.Case
 	err       error
 	// took is how long the evidence and the LLM took, for the log.
@@ -106,11 +110,17 @@ func (w *worker) doTriage(ctx context.Context, t triageJob) {
 		opts = append(opts, trace.WithLinks(t.found))
 	}
 	ctx, span := w.triager.StartTriage(ctx, t.candidate, opts...)
-	pack := w.builder.Build(ctx, t.candidate, t.others, t.at)
+	var pack *agent.Pack
+	if t.again != nil {
+		span.SetAttributes(attribute.Int("detective.judgement", t.judgement), attribute.Int("detective.signals.added", len(t.again.Added)))
+		pack = w.builder.BuildAgain(ctx, t.candidate, t.others, t.at, *t.again)
+	} else {
+		pack = w.builder.Build(ctx, t.candidate, t.others, t.at)
+	}
 	cs, err := w.triager.Triage(ctx, t.candidate, pack, w.maxLLM)
 	agent.EndTriage(span, cs, err)
 	select {
-	case w.triaged <- triaged{candidate: t.candidate, cs: cs, err: err, took: time.Since(started), span: span.SpanContext()}:
+	case w.triaged <- triaged{candidate: t.candidate, judgement: t.judgement, cs: cs, err: err, took: time.Since(started), span: span.SpanContext()}:
 	case <-ctx.Done():
 	}
 }

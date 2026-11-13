@@ -83,6 +83,9 @@ type Runner struct {
 	lastSeen   map[string]correlate.Candidate
 	annIDs     map[string]int64
 	notifiedOn []time.Time
+	// capped holds the candidates that grew past the judgements' limit, with how many signals joined, so the log
+	// says so once per growth.
+	capped map[string]int
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -135,6 +138,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logg
 	r := &Runner{
 		cfg: cfg, clk: clock.Real{}, annotated: map[string]annotated{}, logs: newLoggers(log), levels: levels,
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{}, annIDs: map[string]int64{},
+		capped: map[string]int{},
 	}
 	r.log = r.logs.runner
 	r.status = Status{Version: version.String(), Started: r.clk.Now(), Phase: "starting", Annotations: "off: no sources.grafana"}
@@ -540,7 +544,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
 		if r.work != nil {
 			link, _ := tracing.LinkTo(ctx)
-			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, found: link}
+			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, found: link, signals: len(c.Signals)}
 			r.logs.triage.DebugContext(ctx, "triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
 		}
 	}

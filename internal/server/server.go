@@ -84,12 +84,14 @@ type Item struct {
 	WouldNotify bool `json:"would_notify"`
 }
 
-// Detail is a finding with the case and candidate behind it, earlier findings for the same problem, and
-// links into Grafana when it's configured.
+// Detail is a finding with the case and candidate behind it, its earlier judgements when signals joined its
+// candidate after it was first judged, earlier findings for the same problem, and links into Grafana when it's
+// configured.
 type Detail struct {
 	Finding   Item         `json:"finding"`
 	Case      any          `json:"case"`
 	Candidate any          `json:"candidate,omitempty"`
+	Earlier   []Item       `json:"earlier"`
 	Past      []Item       `json:"past"`
 	Links     *links.Links `json:"links,omitempty"`
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
@@ -21,23 +22,35 @@ import (
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 const (
-	// settleFor is how long a new candidate waits before triage, so the signals that belong with it can join.
-	settleFor = 3 * time.Minute
+	// settleFor is how long a triage waits after the last signal joined its candidate, so the signals that belong
+	// together are judged together; settleUpTo caps the wait, from when the candidate opened or grew.
+	settleFor  = 3 * time.Minute
+	settleUpTo = 15 * time.Minute
 	// retryTriage is how long a failed triage waits before it's tried again.
 	retryTriage = 5 * time.Minute
+	// rejudgeEvery spaces a candidate's judgements, unless a critical signal joined; maxJudgements caps them: the
+	// first triage and three more.
+	rejudgeEvery  = 30 * time.Minute
+	maxJudgements = 4
 )
 
-// pendingTriage is a candidate waiting for triage.
+// pendingTriage is a candidate waiting for triage, or for judging again after signals joined it.
 type pendingTriage struct {
+	// first is when the candidate opened, or when it grew for a judgement again.
 	due, first time.Time
 	inflight   bool
 	// attempts counts triages started, for the log.
 	attempts int
 	// found links the triage's trace to the evaluation that opened the candidate.
 	found trace.Link
+	// signals is how many signals the candidate had when due was last set, so a join can put it back.
+	signals int
+	// again is set when the candidate has a finding already, and is judged again.
+	again bool
 }
 
 // startWorker sets up the LLM's work: template classification when there are log scopes, and triage.
@@ -150,6 +163,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 			done = true
 		}
 	}
+	r.watchGrowth(ctx, now, open)
 	known := map[string]correlate.Candidate{}
 	for _, c := range append(slices.Clone(open), closed...) {
 		known[c.ID] = c
@@ -162,10 +176,24 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		if !ok || p.inflight || now.Before(p.due) {
 			continue
 		}
+		job := triageJob{candidate: c, others: open, at: now, found: p.found}
+		if p.again {
+			again, n, err := r.again(ctx, c)
+			if err != nil {
+				r.logs.store.WarnContext(ctx, "store", "candidate", id, "err", err)
+				continue
+			}
+			if again == nil {
+				delete(r.pending, id)
+				continue
+			}
+			job.again, job.judgement = again, n
+		}
 		p.inflight = true
 		p.attempts++
-		r.logs.triage.DebugContext(ctx, "triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals))
-		r.work.triage <- triageJob{candidate: c, others: open, at: now, found: p.found}
+		r.logs.triage.DebugContext(ctx, "triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals),
+			"judgement", max(job.judgement, 1))
+		r.work.triage <- job
 	}
 	for _, c := range append(slices.Clone(open), closed...) {
 		r.lastSeen[c.ID] = c
@@ -182,8 +210,119 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 	}
 }
 
+// watchGrowth keeps the triage of a candidate whose signals are still joining waiting, and queues a candidate
+// that has a finding to be judged again when signals it didn't have joined it.
+func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlate.Candidate) {
+	for _, c := range open {
+		f := r.findings[c.ID]
+		if p := r.pending[c.ID]; p != nil {
+			if !p.inflight {
+				r.settle(p, c, f, now)
+			}
+			continue
+		}
+		if f == nil {
+			continue
+		}
+		if len(f.Signals) == 0 {
+			// A finding from before judgements recorded what they saw: take it as having seen what's there now.
+			f.Signals = finding.SignalIDs(c)
+			continue
+		}
+		added := addedSignals(c, f.Signals)
+		if len(added) == 0 {
+			continue
+		}
+		if f.Judgements() >= maxJudgements {
+			if r.capped[c.ID] != len(added) {
+				r.capped[c.ID] = len(added)
+				r.m.rejudgements.WithLabelValues("capped").Inc()
+				r.logs.triage.InfoContext(ctx, "rejudgement capped", "candidate", c.ID, "finding", f.Short(), "judgements", f.Judgements(),
+					"signals_added", len(added))
+			}
+			continue
+		}
+		due := now.Add(settleFor)
+		critical := criticalAmong(c, added)
+		if critical {
+			due = now
+		} else if next := f.JudgedAt.Add(rejudgeEvery); due.Before(next) {
+			due = next
+		}
+		link, _ := tracing.LinkTo(ctx)
+		r.pending[c.ID] = &pendingTriage{due: due, first: now, found: link, signals: len(c.Signals), again: true}
+		r.logs.triage.DebugContext(ctx, "rejudgement queued", "candidate", c.ID, "finding", f.Short(), "signals_added", len(added),
+			"critical", critical, "due", due.UTC())
+	}
+}
+
+// settle puts a waiting triage back while signals keep joining its candidate, up to settleUpTo after it opened or
+// grew. A critical signal doesn't wait: a candidate judged for the first time keeps its due time, and one judged
+// again goes now.
+func (r *Runner) settle(p *pendingTriage, c correlate.Candidate, f *finding.Finding, now time.Time) {
+	if len(c.Signals) == p.signals {
+		return
+	}
+	p.signals = len(c.Signals)
+	switch {
+	case p.again && f != nil && criticalAmong(c, addedSignals(c, f.Signals)):
+		p.due = now
+		return
+	case !p.again && c.Critical:
+		return
+	}
+	want := now.Add(settleFor)
+	if limit := p.first.Add(settleUpTo); want.After(limit) {
+		want = limit
+	}
+	if want.After(p.due) {
+		p.due = want
+	}
+}
+
+// again is what judging candidate c again needs, from its finding as stored, with the feedback given since: the
+// earlier judgement's time and feedback, the signals that joined since, and the number the new judgement gets. It's
+// nil when no signal joined after all.
+func (r *Runner) again(ctx context.Context, c correlate.Candidate) (*agent.Again, int, error) {
+	f, err := r.st.FindingOf(ctx, c.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(f.Signals) == 0 {
+		if mem := r.findings[c.ID]; mem != nil {
+			f.Signals = mem.Signals
+		}
+	}
+	added := addedSignals(c, f.Signals)
+	if len(added) == 0 {
+		return nil, 0, nil
+	}
+	since := f.JudgedAt
+	if since.IsZero() {
+		since = f.Start
+	}
+	return &agent.Again{Since: since, Added: added, Feedback: f.Feedback, Note: f.FeedbackNote}, f.Judgements() + 1, nil
+}
+
+// addedSignals are the IDs of c's signals that aren't among judged, each once.
+func addedSignals(c correlate.Candidate, judged []string) []string {
+	var out []string
+	for _, id := range finding.SignalIDs(c) {
+		if !slices.Contains(judged, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// criticalAmong reports whether any of c's signals with one of ids is critical.
+func criticalAmong(c correlate.Candidate, ids []string) bool {
+	return slices.ContainsFunc(c.Signals, func(s detect.Signal) bool { return s.Critical && slices.Contains(ids, s.ID) })
+}
+
 // applyVerdict turns a triage into a finding: stored, shown on the candidate's annotation and, outside shadow mode,
-// sent to Alertmanager when it's worth it.
+// sent to Alertmanager when it's worth it. A judgement again replaces the finding's verdict and keeps the one before
+// among its earlier judgements.
 func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.Candidate, now time.Time) {
 	id := t.candidate.ID
 	p := r.pending[id]
@@ -196,6 +335,20 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		usage = t.cs.Usage
 	}
 	r.m.llmUsage("triage", usage, t.err)
+	var prev *finding.Finding
+	if p.again {
+		prev = r.findings[id]
+		if prev == nil {
+			// The candidate ended while it was being judged again.
+			stored, err := r.st.FindingOf(ctx, id)
+			if err != nil {
+				r.logs.store.WarnContext(ctx, "store", "candidate", id, "err", err)
+				delete(r.pending, id)
+				return
+			}
+			prev = &stored
+		}
+	}
 	if t.err != nil {
 		if now.Sub(p.first) < finding.TriageWindow {
 			p.due = now.Add(retryTriage)
@@ -203,7 +356,14 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 			return
 		}
 		r.logs.triage.ErrorContext(ctx, "triage given up", "candidate", id, "attempts", p.attempts, "waited", now.Sub(p.first).Round(time.Minute),
-			"err", t.err)
+			"err", t.err, "judgement", max(t.judgement, 1))
+		if prev != nil {
+			// The earlier verdict stands; the signals it missed count as seen, so they aren't queued again at once.
+			delete(r.pending, id)
+			prev.Signals = finding.SignalIDs(t.candidate)
+			r.m.rejudgements.WithLabelValues("failed").Inc()
+			return
+		}
 		t.cs = &agent.Case{Candidate: id, Verdict: &agent.Verdict{
 			Verdict: "untriaged", Severity: "info", Confidence: "low", Title: t.candidate.Title, Summary: "The LLM couldn't be reached: " + t.err.Error(),
 		}}
@@ -219,12 +379,25 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if t.span.IsValid() && t.span.IsSampled() {
 		f.TraceID = t.span.TraceID().String()
 	}
+	f.Judgement, f.JudgedAt, f.Signals = 1, now, finding.SignalIDs(t.candidate)
+	if prev != nil {
+		f.Judgement = prev.Judgements() + 1
+		f.Added = slices.DeleteFunc(slices.Clone(f.Signals), func(s string) bool { return slices.Contains(prev.Signals, s) })
+		f.Notified, f.Alerted = prev.Notified, prev.Alerted
+		if prev.Notified && prev.Alerted == nil {
+			v := prev.Verdict
+			f.Alerted = &v
+		}
+	}
 	notifiable := f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)
-	if notifiable {
+	if notifiable && (prev == nil || !prev.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)) {
 		r.summary.wouldNotify++
 	}
 	switch {
 	case !notifiable || r.cfg.Notify.Shadow:
+		// An alert an earlier judgement sent stays as it was until the candidate ends.
+	case f.Notified:
+		r.realert(ctx, &f, now)
 	case !r.withinDailyLimit(now):
 		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
 			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
@@ -234,31 +407,71 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
 		} else {
 			f.Notified = true
+			if prev != nil {
+				v := f.Verdict
+				f.Alerted = &v
+			}
 			r.notifiedOn = append(r.notifiedOn, now)
 			r.m.notifications.WithLabelValues("ok").Inc()
-			r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title)
+			r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title,
+				"judgement", f.Judgement)
 		}
 	}
-	if err := r.st.SaveFinding(ctx, f, t.cs, now); err != nil {
+	var err error
+	if prev != nil {
+		err = r.st.Rejudged(ctx, f, t.cs, now)
+		r.m.rejudgements.WithLabelValues("done").Inc()
+	} else {
+		err = r.st.SaveFinding(ctx, f, t.cs, now)
+		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
+	}
+	if err != nil {
 		r.logs.store.WarnContext(ctx, "store", "finding", f.Short(), "err", err)
 	}
-	r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
 	// A finding that notifies, or would outside shadow mode, is the significant kind.
 	level := slog.LevelInfo
 	if notifiable {
 		level = logging.LevelNotice
 	}
-	// The finding's log line belongs to its triage's trace.
-	r.logs.triage.Log(trace.ContextWithSpanContext(ctx, t.span), level, "finding", "id", f.Short(), "candidate", id, "verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity,
+	attrs := []any{
+		"id", f.Short(), "candidate", id, "verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity,
 		"confidence", f.Verdict.Confidence, "notified", f.Notified, "would_notify", notifiable, "title", f.Verdict.Title,
 		"tool_calls", t.cs.ToolCalls, "problems", len(f.Problems), "llm_requests", t.cs.Usage.Requests,
-		"tokens", t.cs.Usage.PromptTokens+t.cs.Usage.CompletionTokens, "triage_duration", t.took.Round(time.Second), "attempts", p.attempts)
+		"tokens", t.cs.Usage.PromptTokens + t.cs.Usage.CompletionTokens, "triage_duration", t.took.Round(time.Second), "attempts", p.attempts,
+		"judgement", f.Judgement,
+	}
+	if prev != nil {
+		attrs = append(attrs, "signals_added", len(f.Added), "was_verdict", prev.Verdict.Verdict, "was_severity", prev.Verdict.Severity)
+	}
+	// The finding's log line belongs to its triage's trace.
+	r.logs.triage.Log(trace.ContextWithSpanContext(ctx, t.span), level, "finding", attrs...)
 	if c.Open() {
 		r.findings[id] = &f
 	}
 	if a, ok := r.annIDs[id]; ok {
 		r.annotateWith(ctx, c, a, &f)
 	}
+}
+
+// realert moves the alert of finding f, which an earlier judgement notified, to f's verdict. A new severity is a
+// new label set, so the alert with the old one is resolved first.
+func (r *Runner) realert(ctx context.Context, f *finding.Finding, now time.Time) {
+	was := r.notifier.Alert(ctx, *f, now)
+	v := f.Verdict
+	f.Alerted = &v
+	alert := r.notifier.Alert(ctx, *f, now)
+	alerts := []alertmanager.Alert{alert}
+	if was.Labels["severity"] != alert.Labels["severity"] {
+		was.EndsAt = now
+		alerts = []alertmanager.Alert{was, alert}
+	}
+	if err := r.notifier.Send(ctx, alerts); err != nil {
+		r.m.notifications.WithLabelValues("error").Inc()
+		r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
+		return
+	}
+	r.logs.notify.Log(ctx, logging.LevelNotice, "notification changed", "finding", f.Short(), "severity", f.Verdict.Severity,
+		"was_severity", was.Labels["severity"], "title", f.Verdict.Title, "judgement", f.Judgement)
 }
 
 // withinDailyLimit reports whether another notification fits under max_per_day.
@@ -287,6 +500,7 @@ func (r *Runner) resend(ctx context.Context, now time.Time) {
 
 // endFinding resolves the finding of a candidate that closed or was folded into another.
 func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) {
+	delete(r.capped, id)
 	f := r.findings[id]
 	if f == nil {
 		return

@@ -80,7 +80,13 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
               </p>
             )}
           </Panel>
-          <Signals candidate={c} links={detail.links?.signals} where={grafanaTitle(settings.data?.grafana)} tz={tz} />
+          <Signals
+            candidate={c}
+            finding={detail.finding}
+            links={detail.links?.signals}
+            where={grafanaTitle(settings.data?.grafana)}
+            tz={tz}
+          />
           <RawJSON detail={detail} />
         </div>
 

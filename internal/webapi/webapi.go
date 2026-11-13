@@ -95,7 +95,7 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 	if err != nil {
 		return server.Detail{}, err
 	}
-	d := server.Detail{Case: cs, Past: []server.Item{}}
+	d := server.Detail{Case: cs, Earlier: []server.Item{}, Past: []server.Item{}}
 	c, err := a.Store.Candidate(ctx, f.ID)
 	switch {
 	case err == nil:
@@ -107,6 +107,15 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 		return server.Detail{}, err
 	}
 	d.Finding = a.item(f)
+	if f.Judgements() > 1 {
+		earlier, err := a.Store.Judgements(ctx, f.ID)
+		if err != nil {
+			return server.Detail{}, err
+		}
+		for _, j := range earlier {
+			d.Earlier = append(d.Earlier, a.item(j.Finding))
+		}
+	}
 	if b := a.Links.Builder(ctx); b != nil {
 		now := a.Clock.Now()
 		d.Links = &links.Links{Signals: [][]links.Link{}, Trace: b.Trace(f.TraceID, f.Start, now)}

@@ -33,6 +33,8 @@ import (
 
 // evalCase is a stored finding to judge again: the case behind it and its candidate.
 type evalCase struct {
+	// name is the finding's short ID, with #n for its n-th judgement when it was judged again since.
+	name    string
 	finding finding.Finding
 	stored  *agent.Case
 	cand    correlate.Candidate
@@ -67,7 +69,7 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	variantsPath := fs.String("variants", "", "a file of variants to compare: models, endpoints and prompts (default: the config's llm)")
 	runs := fs.Int("runs", 1, "how many times each variant judges each case; more show how much its answers vary")
 	since := fs.Duration("since", 0, "only cases that started within this, such as 720h (default: all)")
-	only := fs.String("cases", "", "comma-separated finding IDs to judge, labelled or not (default: every labelled finding)")
+	only := fs.String("cases", "", "comma-separated finding IDs to judge, labelled or not, with #n for a finding's n-th judgement when it was judged again (default: every labelled judgement)")
 	live := fs.Bool("live", false, "triage again with today's evidence and tools as of each case's time, which reads the stack as backtest does (default: judge the stored evidence again)")
 	outPath := fs.String("out", "", "also write every answer to this file, as JSON lines")
 	if err := fs.Parse(args); err != nil {
@@ -172,26 +174,56 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 	if only != "" {
 		names = strings.Split(only, ",")
 	}
+	want := func(name string, f finding.Finding) bool {
+		if names != nil {
+			return slices.Contains(names, name) || name == f.Short() && slices.Contains(names, f.ID)
+		}
+		return f.Feedback != ""
+	}
 	var cases []evalCase
+	add := func(name string, f finding.Finding, cs *agent.Case) error {
+		c, err := st.Candidate(ctx, f.ID)
+		if errors.Is(err, store.ErrNotFound) || cs == nil || cs.Pack == nil {
+			fmt.Fprintf(os.Stderr, "eval: skipping %s: its candidate or evidence isn't stored\n", name)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		cand := c.Candidate
+		if len(f.Signals) > 0 {
+			// The candidate as this judgement saw it, without the signals that joined later.
+			cand.Signals = slices.DeleteFunc(slices.Clone(cand.Signals), func(s detect.Signal) bool { return !slices.Contains(f.Signals, s.ID) })
+		}
+		cases = append(cases, evalCase{name: name, finding: f, stored: cs, cand: cand})
+		return nil
+	}
 	for _, f := range found {
-		if names != nil && !slices.Contains(names, f.Short()) && !slices.Contains(names, f.ID) || names == nil && f.Feedback == "" {
+		if f.Judgements() > 1 {
+			earlier, err := st.Judgements(ctx, f.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			for i, j := range earlier {
+				if name := fmt.Sprintf("%s#%d", f.Short(), i+1); want(name, j.Finding) {
+					if err := add(name, j.Finding, j.Case); err != nil {
+						return nil, nil, err
+					}
+				}
+			}
+		}
+		if !want(f.Short(), f) {
 			continue
 		}
 		_, cs, err := st.Finding(ctx, f.ID)
 		if err != nil {
 			return nil, nil, err
 		}
-		c, err := st.Candidate(ctx, f.ID)
-		if errors.Is(err, store.ErrNotFound) || cs == nil || cs.Pack == nil {
-			fmt.Fprintf(os.Stderr, "eval: skipping %s: its candidate or evidence isn't stored\n", f.Short())
-			continue
-		}
-		if err != nil {
+		if err := add(f.Short(), f, cs); err != nil {
 			return nil, nil, err
 		}
-		cases = append(cases, evalCase{finding: f, stored: cs, cand: c.Candidate})
 	}
-	sort.Slice(cases, func(i, j int) bool { return cases[i].finding.Start.Before(cases[j].finding.Start) })
+	sort.SliceStable(cases, func(i, j int) bool { return cases[i].finding.Start.Before(cases[j].finding.Start) })
 	stored, err := st.Candidates(ctx, from.Add(-24*time.Hour), now.Add(time.Minute), 100000)
 	if err != nil {
 		return nil, nil, err
@@ -308,7 +340,7 @@ func connectLive(ctx context.Context, cfg *config.Config) (*liveStack, error) {
 
 // judge asks a variant about one case once.
 func judge(ctx context.Context, v evalVariant, c evalCase, all []correlate.Candidate, run int, minSeverity config.Severity) evalAnswer {
-	a := evalAnswer{Variant: v.Name, Run: run, Finding: c.finding.Short(), Label: c.finding.Feedback}
+	a := evalAnswer{Variant: v.Name, Run: run, Finding: c.name, Label: c.finding.Feedback}
 	cs, took, err := v.judge(ctx, c, all)
 	a.took, a.Took = took, took.Round(time.Millisecond).String()
 	if cs != nil {
@@ -406,11 +438,11 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 			label = "-"
 		}
 		stored := short(f.Verdict.Verdict, f.Verdict.Severity, f.Notified || f.Notifiable(minSeverity))
-		row := fmt.Sprintf("%s\t%s\t%s", f.Short(), label, stored)
+		row := fmt.Sprintf("%s\t%s\t%s", c.name, label, stored)
 		for _, v := range set {
 			var cells []string
 			for _, a := range answers {
-				if a.Variant != v.Name || a.Finding != f.Short() {
+				if a.Variant != v.Name || a.Finding != c.name {
 					continue
 				}
 				if a.Verdict == nil {
