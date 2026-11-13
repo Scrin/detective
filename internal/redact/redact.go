@@ -1,6 +1,6 @@
-// Package redact masks what mustn't reach the LLM. Secrets are always replaced. IPs, emails and patterns of the
+// Package redact masks what mustn't reach the LLM. Secrets are always replaced. IPs, emails, URLs and patterns of the
 // user's own are replaced with stable placeholders such as ip_3fa1, so the model can still tell that two lines name
-// the same client without learning who it is.
+// the same client or link without learning who or what it is.
 package redact
 
 import (
@@ -50,7 +50,15 @@ var (
 	emailRE = regexp.MustCompile(`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`)
 	// ipRE finds candidates; each is checked with net.ParseIP, so times such as 10:30:00 are left alone.
 	ipRE = regexp.MustCompile(`(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:\b[0-9a-f]{1,4}|)(?::[0-9a-f]{0,4}){2,7}(?:\b|$)`)
+	// urlRE finds a URL by its scheme and the slashes after it: written plainly, JSON-escaped as in http:\/\/, or
+	// percent-encoded as a link inside another URL's query, which ends at the query's next &. A URL ends at a space,
+	// a quote or an angle bracket.
+	urlRE = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*(?:://|:\\/\\/)[^\s"'<>` + "`" + `]+|\b[a-z][a-z0-9+.-]*%3a%2f%2f[^\s"'<>&` + "`" + `]+`)
 )
+
+// urlEnd is what ends a URL written in text but isn't part of it: sentence punctuation, and an escape before a
+// closing quote.
+const urlEnd = `.,;:!?\`
 
 // unitTypes are systemd unit suffixes, which look like a domain after an instance name's @.
 var unitTypes = map[string]bool{
@@ -70,9 +78,10 @@ type Redactor struct {
 	masks []Mask
 	ip    bool
 	email bool
+	url   bool
 }
 
-// New returns a redactor that, besides secrets, masks the named built-ins (ip, email) and the patterns given. Its
+// New returns a redactor that, besides secrets, masks the named built-ins (ip, email, url) and the patterns given. Its
 // placeholders are keyed with a random key, so they're stable for the redactor's life and can't be reversed by
 // hashing guesses.
 func New(builtins []string, patterns map[string]string) (*Redactor, error) {
@@ -80,7 +89,9 @@ func New(builtins []string, patterns map[string]string) (*Redactor, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	r := &Redactor{key: key, ip: slices.Contains(builtins, "ip"), email: slices.Contains(builtins, "email")}
+	r := &Redactor{
+		key: key, ip: slices.Contains(builtins, "ip"), email: slices.Contains(builtins, "email"), url: slices.Contains(builtins, "url"),
+	}
 	names := make([]string, 0, len(patterns))
 	for name := range patterns {
 		names = append(names, name)
@@ -124,6 +135,13 @@ func (r *Redactor) String(s string) string {
 	for _, m := range r.masks {
 		s = m.Pattern.ReplaceAllStringFunc(s, func(v string) string { return r.placeholder(m.Name, v) })
 	}
+	// URLs before emails and IPs, so a link holding an address becomes one placeholder.
+	if r.url {
+		s = urlRE.ReplaceAllStringFunc(s, func(v string) string {
+			u, rest := splitURLEnd(v)
+			return r.placeholder("url", u) + rest
+		})
+	}
 	if r.email {
 		s = emailRE.ReplaceAllStringFunc(s, func(v string) string {
 			if unitTypes[v[strings.LastIndex(v, ".")+1:]] {
@@ -150,6 +168,24 @@ func (r *Redactor) Strings(ss []string) []string {
 		out[i] = r.String(s)
 	}
 	return out
+}
+
+// splitURLEnd splits what urlRE matched into the URL and what follows it in the text: trailing punctuation, and
+// closing brackets the URL doesn't open, as in "(see https://example.com/a)".
+func splitURLEnd(v string) (url, rest string) {
+	end := len(v)
+	for end > 0 {
+		c := v[end-1]
+		open, isClose := map[byte]byte{')': '(', ']': '[', '}': '{'}[c]
+		switch {
+		case strings.IndexByte(urlEnd, c) >= 0:
+		case isClose && strings.Count(v[:end], string(open)) < strings.Count(v[:end], string(c)):
+		default:
+			return v[:end], v[end:]
+		}
+		end--
+	}
+	return v[:end], v[end:]
 }
 
 func (r *Redactor) placeholder(name, value string) string {

@@ -13,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
@@ -93,6 +94,9 @@ type Builder struct {
 	// Split, when set, rebuilds a metric signal's query with one more label to group by, for the breakdown of what
 	// its total is made of. detect.Engine.Split is the real one.
 	Split func(name, label string) (string, bool)
+	// Lines and Scopes, when set, read a log signal's lines for its context and fields, through the scopes only.
+	Lines  detect.LineSource
+	Scopes []config.Scope
 }
 
 const (
@@ -134,10 +138,11 @@ func (b *Builder) Build(ctx context.Context, c correlate.Candidate, others []cor
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
 		sigs = sigs[:maxPackSignals]
 	}
-	series, breakdowns := 0, 0
+	series, breakdowns, contexts := 0, 0, 0
 	for _, s := range sigs {
 		b.addSignal(ctx, p, s, now, &series)
 		b.addBreakdown(ctx, p, s, now, &breakdowns)
+		b.addLogContext(ctx, p, s, now, &contexts)
 	}
 	b.addChanges(p, c)
 	b.addSelf(p, c, now)

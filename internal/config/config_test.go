@@ -140,7 +140,9 @@ func TestParseErrors(t *testing.T) {
 		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
 		{"mask pattern matching nothing", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: 'x*' } }]\n", "matches empty text"},
 		{"bad mask pattern", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: '(' } }]\n", "mask_patterns.user"},
-		{"mask pattern named ip", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { ip: 'x+' } }]\n", "not ip or email"},
+		{"mask pattern named ip", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { ip: 'x+' } }]\n", "not ip, email or url"},
+		{"mask pattern named url", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { url: 'x+' } }]\n", "not ip, email or url"},
+		{"unknown mask", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask: [phone] }]\n", "want ip, email or url"},
 		{"signal with both queries", "custom_signals: [{ name: x, promql: up, logql: 'rate({a=\"b\"}[1m])' }]\n", "either promql or logql"},
 		{"unknown detector", "custom_signals: [{ name: x, promql: up, detectors: [magic] }]\n", `unknown "magic"`},
 	} {
@@ -336,5 +338,15 @@ sources:
 	g := cfg.Sources.Grafana
 	if g.LinksURL() != "https://grafana.example.com" || g.LinksOrgID() != 2 || g.LinksDatasourceUID("tempo") != "tempo-uid" {
 		t.Errorf("links = %s, org %d, tempo %q", g.LinksURL(), g.LinksOrgID(), g.LinksDatasourceUID("tempo"))
+	}
+}
+
+func TestScopeMasks(t *testing.T) {
+	cfg, err := config.Parse([]byte("sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask: [ip, email, url] }]\n"), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Scopes[0].Mask; len(got) != 3 || got[2] != "url" {
+		t.Errorf("mask = %q", got)
 	}
 }

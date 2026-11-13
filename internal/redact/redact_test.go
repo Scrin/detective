@@ -66,3 +66,36 @@ func TestPersonalData(t *testing.T) {
 		t.Error("two redactors share placeholders; each must have its own key")
 	}
 }
+
+// TestURLs checks that whole URLs are masked when url is on: plain, JSON-escaped and percent-encoded inside another
+// URL's query, with the punctuation around them left, and an address inside a URL masked with it.
+func TestURLs(t *testing.T) {
+	r, err := redact.New([]string{"ip", "url"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph := regexp.MustCompile(`url_[0-9a-f]{4}`)
+	for _, tc := range []struct{ in, want string }{
+		{`msg="Getting image from https://img.example.com/kf/S1.jpg"`, `msg="Getting image from URL"`},
+		{`queryString="ts=1792855020000&url=https%3A%2F%2Fshop.example.com%2Fitem%2F42.html%3Fspm%3Da&width=14"`, `queryString="ts=1792855020000&url=URL&width=14"`},
+		{`{"url":"https:\/\/shop.example.com\/item\/42"}`, `{"url":"URL"}`},
+		{`see the docs (https://example.com/docs/a_(b)).`, `see the docs (URL).`},
+		{`upstream: "http://192.0.2.10:18081/metrics", host: "f.example.com"`, `upstream: "URL", host: "f.example.com"`},
+		// No scheme, no URL: request paths stay.
+		{`request: "GET /api/v1/media/thumbnail/a HTTP/2.0", path=/api/datasources`, `request: "GET /api/v1/media/thumbnail/a HTTP/2.0", path=/api/datasources`},
+	} {
+		if got := ph.ReplaceAllString(r.String(tc.in), "URL"); got != tc.want {
+			t.Errorf("String(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+	}
+	// The same link gets the same placeholder each time; another link another.
+	a, b := r.String("https://shop.example.com/item/42"), r.String("https://shop.example.com/item/43")
+	if a != r.String("https://shop.example.com/item/42") || a == b {
+		t.Errorf("placeholders %q, %q", a, b)
+	}
+	// Without url, links stay.
+	plain, _ := redact.New([]string{"ip"}, nil)
+	if got := plain.String("https://shop.example.com/item/42"); got != "https://shop.example.com/item/42" {
+		t.Errorf("without url: %q", got)
+	}
+}

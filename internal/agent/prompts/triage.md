@@ -35,6 +35,11 @@ An item of kind breakdown splits a signal's total by a label, such as the host e
 part's median before the signal and during it. A part that moved is where to look. When the total moved but no part
 did, only the mix of parts changed: say so, rather than blame a part.
 
+An item of kind context shows the lines just before and after a log signal's first line, in the same stream: what
+an error belongs to, such as a request, and whether that then succeeded. An item of kind fields counts the values of
+the fields that vary across the signal's lines: when one value makes up most of them, such as one client, one
+address or one name, the problem is with that one thing, not with everything the lines come from.
+
 Query metrics you have seen in the evidence or found with list_metrics; don't guess their names or labels. A metric
 query that finds no series usually means no metric has that name or those labels, not that nothing happened, so
 don't conclude anything from it.

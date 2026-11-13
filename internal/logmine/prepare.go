@@ -3,6 +3,7 @@ package logmine
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -157,4 +158,50 @@ func normaliseLevel(s string) string {
 		return LevelError
 	}
 	return LevelUnknown
+}
+
+// fieldRE is a logfmt field at the start of a line or after a space. Keys may hold hyphens, as dockerd's client-addr
+// does; logfmtRE, which preparing lines uses, is left as it was, as changing it would change templates.
+var fieldRE = regexp.MustCompile(`(?:^|\s)([A-Za-z_][\w.\-]*)=("(?:[^"\\]|\\.)*"|\S*)`)
+
+// Fields returns the fields of a structured line: a JSON object's top-level text, number and boolean values, or a
+// logfmt line's key=value pairs, quoted values unquoted. A line with fewer than two fields has none.
+func Fields(line string) map[string]string {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "{") {
+		var obj map[string]any
+		if json.Unmarshal([]byte(line), &obj) != nil {
+			return nil
+		}
+		out := map[string]string{}
+		for k, v := range obj {
+			switch v := v.(type) {
+			case string:
+				out[k] = v
+			case float64:
+				out[k] = strconv.FormatFloat(v, 'g', -1, 64)
+			case bool:
+				out[k] = strconv.FormatBool(v)
+			}
+		}
+		if len(out) < 2 {
+			return nil
+		}
+		return out
+	}
+	ms := fieldRE.FindAllStringSubmatch(line, -1)
+	if len(ms) < 2 {
+		return nil
+	}
+	out := make(map[string]string, len(ms))
+	for _, m := range ms {
+		v := m[2]
+		if strings.HasPrefix(v, `"`) {
+			if u, err := unquote(v); err == nil {
+				v = u
+			}
+		}
+		out[m[1]] = v
+	}
+	return out
 }

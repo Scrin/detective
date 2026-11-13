@@ -239,12 +239,17 @@ type Scope struct {
 	// Logs is a LogQL stream selector. It must narrow the streams: `{}` and match-anything selectors are refused,
 	// because they would make Detective read everything.
 	Logs string `yaml:"logs"`
-	// Mask lists what's replaced with stable placeholders before anything reaches the LLM: ip, email.
+	// Mask lists what's replaced with stable placeholders before anything reaches the LLM: ip, email, url (whole
+	// URLs, also JSON-escaped or percent-encoded inside another URL).
 	Mask []string `yaml:"mask"`
 	// MaskPatterns adds masks of your own, as a placeholder name and a regular expression, such as
-	// matrix_id: '@[a-z0-9._=/+-]+:[a-z0-9.-]+'. Every scope's masks apply to all text sent to the LLM.
+	// matrix_id: '@[a-z0-9._=/+-]+:[a-z0-9.-]+'. Every scope's masks, these and Mask's, apply to all text sent to
+	// the LLM.
 	MaskPatterns map[string]string `yaml:"mask_patterns"`
 }
+
+// BuiltinMasks are the masks a scope can name in mask.
+var BuiltinMasks = []string{"ip", "email", "url"}
 
 var (
 	scopeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
@@ -268,14 +273,14 @@ func validateScopes(scopes []Scope) error {
 			errs = append(errs, fmt.Errorf("%s.logs: %w", field, err))
 		}
 		for _, m := range s.Mask {
-			if m != "ip" && m != "email" {
-				errs = append(errs, fmt.Errorf("%s.mask: unknown %q (want ip or email)", field, m))
+			if !slices.Contains(BuiltinMasks, m) {
+				errs = append(errs, fmt.Errorf("%s.mask: unknown %q (want ip, email or url)", field, m))
 			}
 		}
 		for name, pattern := range s.MaskPatterns {
 			switch re, err := regexp.Compile(pattern); {
-			case !maskNameRE.MatchString(name) || name == "ip" || name == "email":
-				errs = append(errs, fmt.Errorf("%s.mask_patterns: name %q must be lower case letters, digits and _, and not ip or email", field, name))
+			case !maskNameRE.MatchString(name) || slices.Contains(BuiltinMasks, name):
+				errs = append(errs, fmt.Errorf("%s.mask_patterns: name %q must be lower case letters, digits and _, and not ip, email or url", field, name))
 			case err != nil:
 				errs = append(errs, fmt.Errorf("%s.mask_patterns.%s: %w", field, name, err))
 			case re.MatchString(""):

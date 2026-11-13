@@ -77,7 +77,9 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	}
 	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
 	triager.Log = component(logging.Triage)
-	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split}
+	builder := &agent.Builder{
+		Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
+	}
 	picked := pick(cands, n)
 	var out []replayed
 	for i, c := range picked {

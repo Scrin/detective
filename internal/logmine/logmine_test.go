@@ -2,6 +2,7 @@ package logmine_test
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/Scrin/detective/internal/logmine"
@@ -137,6 +138,32 @@ func TestSignatures(t *testing.T) {
 	} {
 		if got := logmine.MatchSignatures(ok); len(got) > 0 {
 			t.Errorf("%q matched %s", ok, got[0].Name)
+		}
+	}
+}
+
+func TestFields(t *testing.T) {
+	dockerd := `time="2026-11-07T22:19:53Z" level=error msg="[resolver] failed to query external DNS server" client-addr="udp:192.0.2.8:41695" question=";_matrix-fed._tcp.example.org.\tIN\t SRV" spanID=2191ed259b3a0233`
+	got := logmine.Fields(dockerd)
+	want := map[string]string{
+		"time": "2026-11-07T22:19:53Z", "level": "error", "msg": "[resolver] failed to query external DNS server",
+		"client-addr": "udp:192.0.2.8:41695", "question": ";_matrix-fed._tcp.example.org.\tIN\t SRV", "spanID": "2191ed259b3a0233",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("logfmt: got %q\nwant %q", got, want)
+	}
+	// A value with an equals sign in it stays one value.
+	if got := logmine.Fields(`msg=fetch url=http://example.com/?a=b&c=d status=500`); got["url"] != "http://example.com/?a=b&c=d" || got["status"] != "500" || len(got) != 3 {
+		t.Errorf("url: %q", got)
+	}
+	if got := logmine.Fields(`{"level":"warn","msg":"slow","took_ms":1200,"cached":false,"req":{"id":1}}`); !maps.Equal(got, map[string]string{
+		"level": "warn", "msg": "slow", "took_ms": "1200", "cached": "false",
+	}) {
+		t.Errorf("JSON: %q", got)
+	}
+	for _, line := range []string{"plain text, no fields", "one=field", `{"only":"one"}`, `{broken`} {
+		if got := logmine.Fields(line); got != nil {
+			t.Errorf("%q: %q, want none", line, got)
 		}
 	}
 }

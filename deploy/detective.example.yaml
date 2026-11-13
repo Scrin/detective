@@ -94,7 +94,7 @@ detect:
 scopes:
   - name: platform
     logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
-    # mask: [ip, email]   # replaced with stable placeholders before anything reaches the LLM
+    # mask: [ip, email, url]   # replaced with stable placeholders before anything reaches the LLM
     # mask_patterns:       # your own, as a placeholder name and a regular expression; every scope's masks apply
     #   customer_id: 'cust-[0-9]{6,}'   # to all text sent to the LLM
 
