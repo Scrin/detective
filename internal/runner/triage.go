@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
+	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
 )
 
@@ -36,6 +38,9 @@ const (
 	// first triage and three more.
 	rejudgeEvery  = 30 * time.Minute
 	maxJudgements = 4
+	// untriagedAfter is how long a candidate critical on its own evidence waits for its first triage before it
+	// notifies without one.
+	untriagedAfter = 30 * time.Minute
 )
 
 // pendingTriage is a candidate waiting for triage, or for judging again after signals joined it.
@@ -164,6 +169,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		}
 	}
 	r.watchGrowth(ctx, now, open)
+	r.notifyUntriaged(ctx, now, open)
 	known := map[string]correlate.Candidate{}
 	for _, c := range append(slices.Clone(open), closed...) {
 		known[c.ID] = c
@@ -180,7 +186,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		if p.again {
 			again, n, err := r.again(ctx, c)
 			if err != nil {
-				r.logs.store.WarnContext(ctx, "store", "candidate", id, "err", err)
+				r.storeFailed(ctx, "read", err, "candidate", id)
 				continue
 			}
 			if again == nil {
@@ -335,18 +341,20 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		usage = t.cs.Usage
 	}
 	r.m.llmUsage("triage", usage, t.err)
-	var prev *finding.Finding
-	if p.again {
-		prev = r.findings[id]
-		if prev == nil {
-			// The candidate ended while it was being judged again.
-			stored, err := r.st.FindingOf(ctx, id)
-			if err != nil {
-				r.logs.store.WarnContext(ctx, "store", "candidate", id, "err", err)
+	// The finding this judgement follows: an earlier judgement, or one made without the LLM while the candidate
+	// was critical and untriaged. It's in the store when the candidate has ended since.
+	prev := r.findings[id]
+	if prev == nil {
+		stored, err := r.st.FindingOf(ctx, id)
+		switch {
+		case err == nil:
+			prev = &stored
+		case p.again || !errors.Is(err, store.ErrNotFound):
+			r.storeFailed(ctx, "read", err, "candidate", id)
+			if p.again {
 				delete(r.pending, id)
 				return
 			}
-			prev = &stored
 		}
 	}
 	if t.err != nil {
@@ -361,11 +369,13 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 			// The earlier verdict stands; the signals it missed count as seen, so they aren't queued again at once.
 			delete(r.pending, id)
 			prev.Signals = finding.SignalIDs(t.candidate)
-			r.m.rejudgements.WithLabelValues("failed").Inc()
+			if p.again {
+				r.m.rejudgements.WithLabelValues("failed").Inc()
+			}
 			return
 		}
 		t.cs = &agent.Case{Candidate: id, Verdict: &agent.Verdict{
-			Verdict: "untriaged", Severity: "info", Confidence: "low", Title: t.candidate.Title, Summary: "The LLM couldn't be reached: " + t.err.Error(),
+			Verdict: finding.VerdictUntriaged, Severity: "info", Confidence: "low", Title: t.candidate.Title, Summary: "The LLM couldn't be reached: " + t.err.Error(),
 		}}
 	}
 	delete(r.pending, id)
@@ -393,40 +403,20 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if notifiable && (prev == nil || !prev.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)) {
 		r.summary.wouldNotify++
 	}
-	switch {
-	case !notifiable || r.cfg.Notify.Shadow:
-		// An alert an earlier judgement sent stays as it was until the candidate ends.
-	case f.Notified:
-		r.realert(ctx, &f, now)
-	case !r.withinDailyLimit(now):
-		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
-			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
-	default:
-		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, f, now)}); err != nil {
-			r.m.notifications.WithLabelValues("error").Inc()
-			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
-		} else {
-			f.Notified = true
-			if prev != nil {
-				v := f.Verdict
-				f.Alerted = &v
-			}
-			r.notifiedOn = append(r.notifiedOn, now)
-			r.m.notifications.WithLabelValues("ok").Inc()
-			r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title,
-				"judgement", f.Judgement)
-		}
-	}
+	r.notify(ctx, &f, now)
 	var err error
 	if prev != nil {
 		err = r.st.Rejudged(ctx, f, t.cs, now)
-		r.m.rejudgements.WithLabelValues("done").Inc()
 	} else {
 		err = r.st.SaveFinding(ctx, f, t.cs, now)
+	}
+	if p.again {
+		r.m.rejudgements.WithLabelValues("done").Inc()
+	} else {
 		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
 	}
 	if err != nil {
-		r.logs.store.WarnContext(ctx, "store", "finding", f.Short(), "err", err)
+		r.storeFailed(ctx, "finding", err, "finding", f.Short())
 	}
 	// A finding that notifies, or would outside shadow mode, is the significant kind.
 	level := slog.LevelInfo
@@ -450,6 +440,97 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	}
 	if a, ok := r.annIDs[id]; ok {
 		r.annotateWith(ctx, c, a, &f)
+	}
+}
+
+// notify sends finding f to Alertmanager when it qualifies, outside shadow mode: a finding an earlier judgement
+// notified has its alert moved to f's verdict; another is sent within max_per_day. A send that fails is tried again
+// each evaluation (sendUnsent). An alert an earlier judgement sent stays as it was when f doesn't qualify, until the
+// candidate ends.
+func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) {
+	switch {
+	case !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity) || r.cfg.Notify.Shadow:
+	case f.Notified:
+		r.realert(ctx, f, now)
+	case !r.withinDailyLimit(now):
+		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
+			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
+	default:
+		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
+			r.m.notifications.WithLabelValues("error").Inc()
+			r.unsent[f.ID] = true
+			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err, "retry", "each evaluation")
+			return
+		}
+		r.notified(ctx, f, now)
+	}
+}
+
+// notified records that f's alert went out.
+func (r *Runner) notified(ctx context.Context, f *finding.Finding, now time.Time) {
+	f.Notified = true
+	if f.Judgements() > 1 {
+		v := f.Verdict
+		f.Alerted = &v
+	}
+	r.notifiedOn = append(r.notifiedOn, now)
+	r.m.notifications.WithLabelValues("ok").Inc()
+	r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title,
+		"judgement", f.Judgements(), "after", now.Sub(f.JudgedAt).Round(time.Minute))
+}
+
+// sendUnsent tries again to send the findings whose notification failed, until it goes, or the finding ends or no
+// longer qualifies.
+func (r *Runner) sendUnsent(ctx context.Context, now time.Time) {
+	for id := range r.unsent {
+		f := r.findings[id]
+		switch {
+		case f == nil || f.Notified || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity):
+			delete(r.unsent, id)
+			continue
+		case !r.withinDailyLimit(now):
+			delete(r.unsent, id)
+			r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
+				"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
+			continue
+		}
+		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
+			r.m.notifications.WithLabelValues("error").Inc()
+			r.logs.notify.DebugContext(ctx, "notification not sent", "finding", f.Short(), "err", err)
+			continue
+		}
+		delete(r.unsent, id)
+		r.notified(ctx, f, now)
+		if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
+			r.storeFailed(ctx, "finding", err, "finding", f.Short())
+		}
+	}
+}
+
+// notifyUntriaged makes a finding for each open candidate that's critical on its own evidence and has waited
+// untriagedAfter for its first triage, so a critical problem notifies while the LLM can't be reached. Its triage
+// goes on, and its verdict follows this one as a judgement again does.
+func (r *Runner) notifyUntriaged(ctx context.Context, now time.Time, open []correlate.Candidate) {
+	for _, c := range open {
+		p := r.pending[c.ID]
+		if p == nil || p.again || !c.Critical || r.findings[c.ID] != nil || now.Sub(p.first) < untriagedAfter {
+			continue
+		}
+		f := finding.Untriaged(c, now.Sub(p.first))
+		f.Judgement, f.JudgedAt, f.Signals = 1, now, finding.SignalIDs(c)
+		r.summary.wouldNotify++
+		r.notify(ctx, &f, now)
+		if err := r.st.SaveFinding(ctx, f, nil, now); err != nil {
+			r.storeFailed(ctx, "finding", err, "finding", f.Short())
+		}
+		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
+		r.logs.triage.Log(ctx, logging.LevelNotice, "finding", "id", f.Short(), "candidate", c.ID, "verdict", f.Verdict.Verdict,
+			"severity", f.Verdict.Severity, "notified", f.Notified, "would_notify", true, "title", f.Verdict.Title, "judgement", 1,
+			"waited", now.Sub(p.first).Round(time.Minute), "attempts", p.attempts)
+		r.findings[c.ID] = &f
+		if a, ok := r.annIDs[c.ID]; ok {
+			r.annotateWith(ctx, c, a, &f)
+		}
 	}
 }
 
@@ -501,6 +582,7 @@ func (r *Runner) resend(ctx context.Context, now time.Time) {
 // endFinding resolves the finding of a candidate that closed or was folded into another.
 func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) {
 	delete(r.capped, id)
+	delete(r.unsent, id)
 	f := r.findings[id]
 	if f == nil {
 		return
@@ -515,6 +597,6 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 		}
 	}
 	if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "finding", f.Short(), "err", err)
+		r.storeFailed(ctx, "finding", err, "finding", f.Short())
 	}
 }

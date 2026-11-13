@@ -312,10 +312,12 @@ func (b *Builder) addChanges(p *Pack, c correlate.Candidate) {
 func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate) {
 	values := entityValues(c)
 	log := logging.Or(b.Log)
+	var lastErr error
 	for _, am := range b.Alertmanagers {
 		alerts, err := am.Alerts(ctx)
 		if err != nil {
 			log.DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "alerts", "alertmanager", am.Name(), "err", err)
+			lastErr = err
 			continue
 		}
 		silences, serr := am.Silences(ctx)
@@ -355,6 +357,10 @@ func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate)
 		}
 		p.Add(b.Redact, "alerts", "alerts and silences on these entities now", text, false)
 		return
+	}
+	// No Alertmanager answered: say so, rather than leave out the item, which reads as no alerts at all.
+	if lastErr != nil {
+		p.Add(b.Redact, "alerts", "alerts and silences on these entities now", "couldn't be read from any Alertmanager: "+lastErr.Error(), false)
 	}
 }
 

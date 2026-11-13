@@ -187,6 +187,6 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 		rows = append(rows, store.Classification{Template: t, Class: class, Model: r.work.classifier.Model(), Prompt: agent.ClassifyPrompt, At: now})
 	}
 	if err := r.st.SaveClassifications(ctx, rows); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "err", err)
+		r.storeFailed(ctx, "classifications", err)
 	}
 }

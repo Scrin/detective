@@ -194,8 +194,21 @@ type Result struct {
 	Opened  []Signal
 	Closed  []Signal
 	Changes []Change
-	Errors  []error
+	// Errors are the reads that failed, each a *ReadError when it's known which part of the evaluation failed.
+	Errors []error
 }
+
+// ReadError is a failed read for one part of an evaluation: a signal's query, a log scope's lines, or Grafana's
+// annotations. Part names it the same way each time, so a caller can tell when that part starts and stops failing,
+// whatever the error says.
+type ReadError struct {
+	Part string
+	Err  error
+}
+
+func (e *ReadError) Error() string { return e.Part + ": " + e.Err.Error() }
+
+func (e *ReadError) Unwrap() error { return e.Err }
 
 // Evaluate runs every detector at each step after from, up to and including to. Calls must move forward in time;
 // the live loop calls it every interval and a backtest calls it a day at a time.
@@ -217,7 +230,7 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 			ctx, span := tracing.Start(ctx, "detect "+w.sig.Name, trace.WithAttributes(tracing.Signal.String(w.sig.Name)))
 			err := w.evaluate(ctx, w.src, first, last, &r)
 			if err != nil {
-				r.Errors = append(r.Errors, fmt.Errorf("%s: %w", w.sig.Name, err))
+				r.Errors = append(r.Errors, &ReadError{Part: w.sig.Name, Err: err})
 			}
 			endDetect(span, len(w.series), r, err)
 			mu.Lock()

@@ -135,3 +135,32 @@ func TestBuildAgain(t *testing.T) {
 		t.Errorf("signals %v after %s", signals, second.Kind)
 	}
 }
+
+// TestAlertsUnreadable says so when no Alertmanager answered, rather than leave the alerts out, which reads as none.
+func TestAlertsUnreadable(t *testing.T) {
+	t0 := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	ep, err := conn.New("alertmanager[0]", srv.URL, pconfig.DefaultHTTPClientConfig, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Alertmanagers: []*alertmanager.Client{alertmanager.New(ep)}, Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1.example.com"}}
+	c := correlate.Candidate{ID: "c", Start: t0, Signals: []detect.Signal{{ID: "s", Entity: host, Start: t0, Summary: "disk filling"}}}
+	var alerts string
+	for _, it := range b.Build(t.Context(), c, nil, t0).Items {
+		if it.Kind == "alerts" {
+			alerts = it.Text
+		}
+	}
+	if !strings.HasPrefix(alerts, "couldn't be read from any Alertmanager: ") {
+		t.Errorf("alerts item = %q", alerts)
+	}
+}

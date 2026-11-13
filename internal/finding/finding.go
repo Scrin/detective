@@ -89,9 +89,26 @@ func SignalIDs(c correlate.Candidate) []string {
 }
 
 // Notifiable reports whether f should page or ping someone: an anomaly the model is at least fairly sure of, at
-// min or above.
+// min or above; or a candidate critical on its own evidence that the LLM hasn't judged yet (see Untriaged).
 func (f Finding) Notifiable(min config.Severity) bool {
+	if f.Verdict.Verdict == VerdictUntriaged && f.Verdict.Severity == string(config.SeverityCritical) {
+		return true
+	}
 	return f.Verdict.Verdict == "anomaly" && f.Verdict.Confidence != "low" && atLeast(config.Severity(f.Verdict.Severity), min)
+}
+
+// VerdictUntriaged is the verdict of a finding the LLM didn't judge: one it couldn't reach in time.
+const VerdictUntriaged = "untriaged"
+
+// Untriaged makes the finding for candidate c, critical on its own evidence, while the LLM hasn't judged it for
+// waited: critical, so it notifies, with its title and a summary that say why. Its triage goes on, and replaces it.
+func Untriaged(c correlate.Candidate, waited time.Duration) Finding {
+	v := agent.Verdict{
+		Verdict: VerdictUntriaged, Severity: string(config.SeverityCritical), Confidence: "high", Title: c.Title,
+		Summary: fmt.Sprintf("Not triaged yet: the LLM hasn't judged it for %s, and a signal is critical on its own evidence. "+
+			"Its triage goes on.", waited.Round(time.Minute)),
+	}
+	return New(c, &agent.Case{Candidate: c.ID, Verdict: &v})
 }
 
 func atLeast(s, min config.Severity) bool {
@@ -124,9 +141,10 @@ func NewNotifier(ams []*alertmanager.Client, cfg config.NotifyAlertmanager) *Not
 	return &Notifier{ams: ams, cfg: cfg}
 }
 
-// resendFor is how long Alertmanager keeps an alert firing after it was last sent; open findings are sent again
-// well within it.
-const resendFor = 10 * time.Minute
+// resendFor is how long Alertmanager keeps an alert firing after it was last sent. Open findings are sent again each
+// evaluation, so it only matters when Detective stops: an hour rides out a restart or a slow deploy without a false
+// "resolved" and a second "firing". A finding that ends is resolved at once.
+const resendFor = time.Hour
 
 // Alert is f as an alert, from the verdict that notified (Alerted) when there is one. Its labels identify f and
 // change only when a later judgement notifies at another severity; what else changes goes in annotations, links

@@ -1,0 +1,208 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	pconfig "github.com/prometheus/common/config"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/store"
+)
+
+// alertSink is an Alertmanager that refuses alerts while down, and records those it takes.
+type alertSink struct {
+	mu   sync.Mutex
+	down bool
+	got  [][]alertmanager.Alert
+}
+
+func (a *alertSink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.down {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var alerts []alertmanager.Alert
+	_ = json.NewDecoder(r.Body).Decode(&alerts)
+	a.got = append(a.got, alerts)
+}
+
+func (a *alertSink) set(down bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.down = down
+}
+
+func (a *alertSink) received() [][]alertmanager.Alert {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.got
+}
+
+func notifyRunner(t *testing.T, sink http.Handler, t0 time.Time) *Runner {
+	t.Helper()
+	srv := httptest.NewServer(sink)
+	t.Cleanup(srv.Close)
+	ep, err := conn.New("alertmanager", srv.URL, pconfig.DefaultHTTPClientConfig, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfg := config.Default()
+	cfg.Location, cfg.Notify.Shadow = time.UTC, false
+	return &Runner{
+		cfg: &cfg, log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(t0), st: st, m: newMetrics(prometheus.NewRegistry()),
+		work: newWorker(), notifier: finding.NewNotifier([]*alertmanager.Client{alertmanager.New(ep)}, cfg.Notify.Alertmanager),
+		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
+		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{}, failing: map[string]readFailure{},
+		unsent: map[string]bool{},
+	}
+}
+
+// TestNotifyRetries sends a finding whose first notification failed once Alertmanager takes alerts again, and drops
+// one whose candidate ended first.
+func TestNotifyRetries(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	sink := &alertSink{down: true}
+	r := notifyRunner(t, sink, t0)
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+	c := correlate.Candidate{ID: "disk@1", Fingerprint: "disk", Start: t0, Title: "disk filling", Signals: []detect.Signal{{ID: "disk", Entity: host, Start: t0}}}
+	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, signals: 1}
+	r.triage(ctx, t0.Add(3*time.Minute), []correlate.Candidate{c}, nil)
+	job := <-r.work.triage
+	r.work.triaged <- triaged{candidate: job.candidate, cs: &agent.Case{Candidate: c.ID, Verdict: &agent.Verdict{
+		Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "disk full by noon", Summary: "S.",
+	}}}
+	r.triage(ctx, t0.Add(4*time.Minute), []correlate.Candidate{c}, nil)
+	if !r.unsent[c.ID] || r.findings[c.ID].Notified {
+		t.Fatalf("after a failed send: unsent %v, finding %+v", r.unsent, r.findings[c.ID])
+	}
+	r.sendUnsent(ctx, t0.Add(5*time.Minute))
+	if !r.unsent[c.ID] || len(sink.received()) != 0 {
+		t.Fatalf("sent while Alertmanager was down: %v", sink.received())
+	}
+	sink.set(false)
+	r.sendUnsent(ctx, t0.Add(6*time.Minute))
+	stored, err := r.st.FindingOf(ctx, c.ID)
+	if err != nil || r.unsent[c.ID] || !stored.Notified || len(sink.received()) != 1 || sink.received()[0][0].Labels["severity"] != "warning" {
+		t.Fatalf("after Alertmanager came back: unsent %v, stored %+v, %v, alerts %v", r.unsent, stored, err, sink.received())
+	}
+
+	// A finding whose candidate ends before it could be sent isn't sent.
+	r.unsent["gone@1"] = true
+	r.sendUnsent(ctx, t0.Add(7*time.Minute))
+	if r.unsent["gone@1"] || len(sink.received()) != 1 {
+		t.Errorf("a finding no longer open: unsent %v, alerts %d", r.unsent, len(sink.received()))
+	}
+}
+
+// TestNotifyUntriaged notifies a critical candidate the LLM hasn't judged after half an hour, as untriaged and
+// critical; the triage that comes later follows it as a judgement again, and leaves the alert as it was.
+func TestNotifyUntriaged(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	sink := &alertSink{}
+	r := notifyRunner(t, sink, t0)
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+	c := correlate.Candidate{
+		ID: "oom@1", Fingerprint: "oom", Start: t0, Critical: true, Title: "the OOM killer ran on db1",
+		Signals: []detect.Signal{{ID: "oom", Entity: host, Start: t0, Critical: true}},
+	}
+	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, signals: 1}
+	r.triage(ctx, t0.Add(3*time.Minute), []correlate.Candidate{c}, nil)
+	job := <-r.work.triage // the LLM doesn't answer for now
+	r.triage(ctx, t0.Add(29*time.Minute), []correlate.Candidate{c}, nil)
+	if r.findings[c.ID] != nil {
+		t.Fatalf("notified before half an hour: %+v", r.findings[c.ID])
+	}
+	r.triage(ctx, t0.Add(30*time.Minute), []correlate.Candidate{c}, nil)
+	f := r.findings[c.ID]
+	if f == nil || f.Verdict.Verdict != finding.VerdictUntriaged || f.Verdict.Severity != "critical" || !f.Notified ||
+		len(sink.received()) != 1 || sink.received()[0][0].Labels["severity"] != "critical" {
+		t.Fatalf("after half an hour: finding %+v, alerts %v", f, sink.received())
+	}
+
+	// The LLM answers: harmless. The finding has its verdict now, and the alert stays as it was.
+	r.work.triaged <- triaged{candidate: job.candidate, cs: &agent.Case{Candidate: c.ID, Verdict: &agent.Verdict{
+		Verdict: "expected", Severity: "info", Confidence: "high", Title: "a batch job hit its own limit", Summary: "S.",
+	}}}
+	r.triage(ctx, t0.Add(31*time.Minute), []correlate.Candidate{c}, nil)
+	f = r.findings[c.ID]
+	earlier, err := r.st.Judgements(ctx, c.ID)
+	if f.Judgements() != 2 || f.Verdict.Verdict != "expected" || !f.Notified || f.Alerted == nil || f.Alerted.Severity != "critical" ||
+		err != nil || len(earlier) != 1 || earlier[0].Verdict.Verdict != finding.VerdictUntriaged || len(sink.received()) != 1 {
+		t.Fatalf("after the triage: finding %+v, earlier %+v %v, alerts %d", f, earlier, err, len(sink.received()))
+	}
+	if a := r.notifier.Alert(ctx, *f, t0.Add(32*time.Minute)); a.Labels["severity"] != "critical" || !a.EndsAt.Equal(t0.Add(32*time.Minute+time.Hour)) {
+		t.Errorf("the alert sent again: %+v", a)
+	}
+}
+
+// TestReadErrorsLogged logs a part's failing reads when they start and when they recover, not every evaluation.
+func TestReadErrorsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{logs: newLoggers(log), failing: map[string]readFailure{}}
+	r.log = r.logs.runner
+	t0 := time.Date(2026, 11, 9, 14, 50, 0, 0, time.UTC)
+	refused := &detect.ReadError{Part: "node_cpu", Err: errors.New("client error: 401")}
+	for i := range 3 {
+		r.logReadErrors(context.Background(), t0.Add(time.Duration(i)*time.Minute), []error{refused})
+	}
+	r.logReadErrors(context.Background(), t0.Add(3*time.Minute), nil)
+	var msgs []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+		msgs = append(msgs, line["level"].(string)+" "+line["msg"].(string)+" "+line["part"].(string))
+		if line["msg"] == "reads recovered" && line["failed_for"] != "3m0s" {
+			t.Errorf("failed_for = %v", line["failed_for"])
+		}
+	}
+	if strings.Join(msgs, "; ") != "WARN reads failing node_cpu; NOTICE reads recovered node_cpu" {
+		t.Errorf("logged %v", msgs)
+	}
+}
+
+// TestStoreErrorsCounted counts a store write that failed, by what it was about.
+func TestStoreErrorsCounted(t *testing.T) {
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	r := notifyRunner(t, &alertSink{}, t0)
+	r.st.Close()
+	r.save(context.Background(), correlate.Candidate{ID: "c@1", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}})
+	if got := counter(t, r.m.storeErrors.WithLabelValues("candidate")); got != 1 {
+		t.Errorf("store errors = %v, want 1", got)
+	}
+}

@@ -86,6 +86,10 @@ type Runner struct {
 	// capped holds the candidates that grew past the judgements' limit, with how many signals joined, so the log
 	// says so once per growth.
 	capped map[string]int
+	// failing holds the parts of an evaluation whose reads are failing: since when, and the first error.
+	failing map[string]readFailure
+	// unsent holds the open findings whose notification failed to send, to try again each evaluation.
+	unsent map[string]bool
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -107,6 +111,11 @@ type Runner struct {
 	mu        sync.Mutex
 	status    Status
 	unhealthy bool
+}
+
+type readFailure struct {
+	since time.Time
+	err   string
 }
 
 type annotated struct {
@@ -138,7 +147,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logg
 	r := &Runner{
 		cfg: cfg, clk: clock.Real{}, annotated: map[string]annotated{}, logs: newLoggers(log), levels: levels,
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{}, annIDs: map[string]int64{},
-		capped: map[string]int{},
+		capped: map[string]int{}, failing: map[string]readFailure{}, unsent: map[string]bool{},
 	}
 	r.log = r.logs.runner
 	r.status = Status{Version: version.String(), Started: r.clk.Now(), Phase: "starting", Annotations: "off: no sources.grafana"}
@@ -490,7 +499,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.grafana != nil {
 		as, err := r.grafana.Annotations(ctx, from, to, 100)
 		if err != nil {
-			res.Errors = append(res.Errors, fmt.Errorf("grafana annotations: %w", err))
+			res.Errors = append(res.Errors, &detect.ReadError{Part: "grafana annotations", Err: err})
 		}
 		res.Changes = append(res.Changes, detect.AnnotationChanges(as, r.cfg.Notify.GrafanaAnnotations.Tags)...)
 	}
@@ -526,7 +535,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			delete(r.annotated, m.ID)
 		}
 		if err := r.st.DeleteCandidate(ctx, m.ID); err != nil {
-			r.logs.store.WarnContext(ctx, "store", "candidate", m.ID, "err", err)
+			r.storeFailed(ctx, "candidate", err, "candidate", m.ID)
 		}
 		delete(r.pending, m.ID)
 		r.endFinding(ctx, m.ID, to, to)
@@ -569,14 +578,15 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	r.triage(ctx, to, r.corr.Open(), closed)
 	r.m.pendingTriage.Set(float64(len(r.pending)))
 	if r.notifier != nil && !r.cfg.Notify.Shadow {
+		r.sendUnsent(ctx, to)
 		r.resend(ctx, to)
 	}
 
 	var errs []string
 	for _, err := range res.Errors {
-		r.log.WarnContext(ctx, "evaluation", "err", err)
 		errs = append(errs, err.Error())
 	}
+	r.logReadErrors(ctx, to, res.Errors)
 	took := time.Since(started)
 	r.evaluations++
 	r.summary.slowest = max(r.summary.slowest, took)
@@ -606,7 +616,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 	})
 	if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "err", err)
+		r.storeFailed(ctx, "cursor", err)
 	}
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
 		sctx, sspan := tracing.Start(ctx, "save state")
@@ -620,6 +630,39 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		sspan.End()
 	}
 	r.maybeSummarise(r.clk.Now())
+}
+
+// storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.
+func (r *Runner) storeFailed(ctx context.Context, op string, err error, attrs ...any) {
+	r.m.storeErrors.WithLabelValues(op).Inc()
+	r.logs.store.WarnContext(ctx, "store", append([]any{"op", op, "err", err}, attrs...)...)
+}
+
+// logReadErrors logs the parts of the evaluation at now whose reads failed: once when a part starts failing, with
+// its error, and once when it reads again, with how long it failed. The status page and the metrics have the
+// errors of every evaluation.
+func (r *Runner) logReadErrors(ctx context.Context, now time.Time, errs []error) {
+	failed := map[string]bool{}
+	for _, err := range errs {
+		part := err.Error()
+		var re *detect.ReadError
+		if errors.As(err, &re) {
+			part = re.Part
+		}
+		failed[part] = true
+		if _, ok := r.failing[part]; ok {
+			continue
+		}
+		r.failing[part] = readFailure{since: now, err: err.Error()}
+		r.log.WarnContext(ctx, "reads failing", "part", part, "err", err)
+	}
+	for part, f := range r.failing {
+		if !failed[part] {
+			delete(r.failing, part)
+			r.log.Log(ctx, logging.LevelNotice, "reads recovered", "part", part, "failed_for", now.Sub(f.since).Round(time.Minute),
+				"first_err", f.err)
+		}
+	}
 }
 
 // resumeLeftOpen puts the candidates an earlier run left open back in the correlator, with their annotations and
@@ -702,7 +745,7 @@ func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) 
 
 func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
 	if err := r.st.SaveCandidate(ctx, c, r.annotated[c.ID].id, r.clk.Now()); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
+		r.storeFailed(ctx, "candidate", err, "candidate", c.ID)
 	}
 }
 
@@ -735,7 +778,7 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 		r.annotated[c.ID] = annotated{id: id, signals: len(c.Signals)}
 	}
 	if err := r.st.SaveCandidate(ctx, c, id, r.clk.Now()); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
+		r.storeFailed(ctx, "candidate", err, "candidate", c.ID)
 	}
 }
 
@@ -747,7 +790,7 @@ func (r *Runner) saveState(ctx context.Context) {
 	started := time.Now()
 	templates, known := r.intake.State()
 	if err := r.st.SaveTemplates(ctx, templates, known); err != nil {
-		r.logs.store.WarnContext(ctx, "store", "err", err)
+		r.storeFailed(ctx, "templates", err)
 		return
 	}
 	// The rates go with the templates they count, so the two always match.
@@ -756,7 +799,7 @@ func (r *Runner) saveState(ctx context.Context) {
 		err = r.st.SaveSnapshots(ctx, detect.IntakeSnapshot, []detect.Snapshot{snap}, r.clk.Now())
 	}
 	if err != nil {
-		r.logs.store.WarnContext(ctx, "store", "err", err)
+		r.storeFailed(ctx, "templates", err)
 		return
 	}
 	r.logs.store.DebugContext(ctx, "state saved", "templates", len(templates), "known", len(known), "rates_bytes", len(snap.Data),
@@ -793,6 +836,7 @@ func (r *Runner) saveBaselines(ctx context.Context) {
 		err = r.st.SaveSnapshots(ctx, detect.BaselinePrefix, snaps, r.clk.Now())
 	}
 	if err != nil {
+		r.m.storeErrors.WithLabelValues("baselines").Inc()
 		r.logs.store.WarnContext(ctx, "baselines not saved", "err", err)
 		return
 	}

@@ -381,7 +381,7 @@ func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, sig
 			if err != nil {
 				tracing.Fail(span, err)
 				span.End()
-				return fmt.Errorf("logs of scope %s: %w", sc.Name, err)
+				return &ReadError{Part: "logs of scope " + sc.Name, Err: err}
 			}
 			span.SetAttributes(tracing.Lines.Int(len(lines)), attribute.Bool("detective.truncated", truncated))
 			in.Lines += len(lines)
