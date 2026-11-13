@@ -151,7 +151,7 @@ Bulk reads are the exception: the baselines' history at start, counting each sig
 **Linking:**
 
 - Log lines written inside a sampled trace carry `trace_id` and `span_id`. A Loki derived field on `"trace_id":"(\w+)"` turns them into links.
-- A finding records its triage's trace: in the API and web UI, at the end of its Grafana annotation, and as the `trace_id` annotation of its alert.
+- A finding records its triage's trace: in the API and web UI, and as the `trace_id` annotation of its alert.
 - `detective_query_duration_seconds` and `detective_llm_request_duration_seconds` carry the trace as an exemplar. While tracing is on, `/metrics` serves the OpenMetrics format, which exemplars need; the scraper must keep them, such as Prometheus with `--enable-feature=exemplar-storage` and `send_exemplars: true` on remote write.
 
 **Volume.** On a stack of about 30 signals, an evaluation is about 100 to 150 of Detective's own spans, and the backends' spans join it: with Mimir tracing its queries, an evaluation's trace is about 1,200 spans and 1 MB. A triage is about 20 spans. LLM messages add a few megabytes a day at 25 triages and 100 classification batches. `evaluation_sampling` and `propagate` are the knobs, and `detective_spans_total` and `detective_spans_exported_total{result}` count what's recorded and sent. Export never holds up detection: spans queue, are sent in batches, and are dropped when the endpoint stays down, with a WARN at most once a minute.

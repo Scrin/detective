@@ -372,7 +372,7 @@ type Server struct {
 	// Browsers prompt for Basic auth and offer client certificates, but can't send a Bearer token.
 	WebUI bool `yaml:"web_ui"`
 	// ExternalURL is where people reach the web UI, such as https://detective.example.com, for links to findings in
-	// notifications. It needs web_ui, and no path: the UI is served at the root of its host.
+	// notifications and Grafana annotations. It needs web_ui, and no path: the UI is served at the root of its host.
 	ExternalURL string `yaml:"external_url"`
 }
 

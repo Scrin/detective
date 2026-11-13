@@ -84,7 +84,7 @@ func TestEndLeftOpen(t *testing.T) {
 
 	r := &Runner{
 		log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(evaluated.Add(30 * time.Minute)), st: st,
-		m: newMetrics(prometheus.NewRegistry()), ann: finding.NewAnnotator(ep, []string{"detective"}, time.UTC),
+		m: newMetrics(prometheus.NewRegistry()), ann: finding.NewAnnotator(ep, []string{"detective"}, ""),
 		annotated: map[string]annotated{}, annIDs: map[string]int64{},
 	}
 	if err := r.endLeftOpen(ctx); err != nil {

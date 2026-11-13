@@ -416,7 +416,7 @@ func (r *Runner) setup(ctx context.Context) error {
 		if cfg.Notify.GrafanaAnnotations.Disabled {
 			r.update(func(s *Status) { s.Annotations = "off: notify.grafana_annotations.disabled" })
 		} else {
-			r.ann = finding.NewAnnotator(ep, cfg.Notify.GrafanaAnnotations.Tags, cfg.Location)
+			r.ann = finding.NewAnnotator(ep, cfg.Notify.GrafanaAnnotations.Tags, cfg.Server.ExternalURL)
 			r.update(func(s *Status) { s.Annotations = "on" })
 		}
 	}

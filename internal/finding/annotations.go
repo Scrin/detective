@@ -3,29 +3,30 @@ package finding
 
 import (
 	"context"
-	"fmt"
+	"html"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 )
 
-// maxText caps an annotation's text; Grafana shows it in a tooltip.
-const maxText = 2000
+// maxTitle caps an annotation's title; Grafana shows it in a tooltip.
+const maxTitle = 300
 
 // Annotator shows candidates as Grafana annotations: a point when one opens, a region once it ends.
 type Annotator struct {
-	ep   *conn.Endpoint
-	tags []string
-	loc  *time.Location
+	ep    *conn.Endpoint
+	tags  []string
+	webUI string
 }
 
-// NewAnnotator writes annotations through ep, which needs a credential that may create them, tagged with tags.
-func NewAnnotator(ep *conn.Endpoint, tags []string, loc *time.Location) *Annotator {
-	return &Annotator{ep: ep, tags: tags, loc: loc}
+// NewAnnotator writes annotations through ep, which needs a credential that may create them, tagged with tags. webUI
+// is where people reach the web UI, such as https://detective.example.com; when it's set, each annotation links to
+// its finding or candidate there.
+func NewAnnotator(ep *conn.Endpoint, tags []string, webUI string) *Annotator {
+	return &Annotator{ep: ep, tags: tags, webUI: strings.TrimSuffix(webUI, "/")}
 }
 
 type annotation struct {
@@ -77,58 +78,19 @@ func (a *Annotator) Tags(c correlate.Candidate, f *Finding) []string {
 	return tags
 }
 
-// Text is the annotation's plain text: the title, each signal, the changes before it and whether it recurs.
-// Markup characters are removed rather than escaped, so no renderer shows them double-escaped.
+// Text is the annotation's text: the finding's title, as the web UI lists it, or the candidate's before triage, and a
+// link to it in the web UI. Grafana renders the text as sanitised HTML, so the title is escaped: it's shown as text,
+// and the only link is the one made here.
 func (a *Annotator) Text(c correlate.Candidate, f *Finding) string {
-	var b strings.Builder
+	title, page := c.Title, "/candidates/"+c.Short()
 	if f != nil {
-		v := f.Verdict
-		fmt.Fprintf(&b, "%s (%s, %s, %s confidence)\n%s", v.Title, v.Verdict, v.Severity, v.Confidence, v.Summary)
-		if len(v.Causes) > 0 {
-			b.WriteString("\n\nProbable causes:")
-			for _, cause := range v.Causes {
-				fmt.Fprintf(&b, "\n- %s", cause.Text)
-			}
-		}
-		if len(v.NextChecks) > 0 {
-			b.WriteString("\n\nNext checks:")
-			for _, n := range v.NextChecks {
-				fmt.Fprintf(&b, "\n- %s", n)
-			}
-		}
-		b.WriteString("\n\nDetected: ")
+		title, page = f.Verdict.Title, "/findings/"+f.Short()
 	}
-	b.WriteString(c.Title)
-	if len(c.Signals) > 1 {
-		b.WriteString("\n\nSignals:")
-		for _, s := range c.Signals {
-			fmt.Fprintf(&b, "\n- %s (%s, from %s)", s.Summary, s.Detector, s.Start.In(a.loc).Format("15:04"))
-		}
+	text := html.EscapeString(truncate(title, maxTitle))
+	if a.webUI != "" {
+		text += `<br><a href="` + html.EscapeString(a.webUI+page) + `" target="_blank">Open in Detective</a>`
 	}
-	if len(c.Changes) > 0 {
-		b.WriteString("\n\nChanges before it:")
-		for _, ch := range c.Changes {
-			fmt.Fprintf(&b, "\n- %s %s", ch.At.In(a.loc).Format("15:04"), ch.Detail)
-		}
-	}
-	if n := len(c.Recurrence); n > 0 {
-		fmt.Fprintf(&b, "\n\nSeen at about this time on %d of the last %d days.", n, correlate.RecurrenceDays)
-	}
-	// The triage's trace goes last, with room kept for it, so cutting the text never loses it.
-	trace := ""
-	if f != nil && f.TraceID != "" {
-		trace = "\n\nTriage trace: " + f.TraceID
-	}
-	return truncate(stripMarkup(b.String()), maxText-len(trace)) + trace
-}
-
-func stripMarkup(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '<' || r == '>' || r == '&' {
-			return -1
-		}
-		return r
-	}, s)
+	return text
 }
 
 func truncate(s string, n int) string {

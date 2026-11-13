@@ -11,6 +11,7 @@ import (
 
 	pconfig "github.com/prometheus/common/config"
 
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -33,7 +34,7 @@ func TestAnnotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := finding.NewAnnotator(ep, []string{"detective"}, time.UTC)
+	a := finding.NewAnnotator(ep, []string{"detective"}, "")
 	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}}
 	c := correlate.Candidate{
@@ -59,11 +60,8 @@ func TestAnnotations(t *testing.T) {
 	if strings.Join(methods, ",") != "POST /api/annotations,PATCH /api/annotations/7,DELETE /api/annotations/7" {
 		t.Errorf("requests = %v", methods)
 	}
-	text, _ := got[0]["text"].(string)
-	for _, want := range []string{"disk /data filling  soon full", "Signals:", "- I/O busy (deviation, from 10:00)", "Changes before it:\n- 09:00 backup started", "on 1 of the last 7 days"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("text lacks %q:\n%s", want, text)
-		}
+	if text := got[0]["text"]; text != "disk &lt;/data&gt; filling &amp; soon full (+1 related)" {
+		t.Errorf("text = %q", text)
 	}
 	tags, _ := json.Marshal(got[0]["tags"])
 	if string(tags) != `["detective","candidate","entity:host=web1","severity:critical"]` {
@@ -71,5 +69,34 @@ func TestAnnotations(t *testing.T) {
 	}
 	if got[0]["timeEnd"] != nil || got[1]["timeEnd"] != float64(c.End.UnixMilli()) {
 		t.Errorf("timeEnd: open %v, closed %v", got[0]["timeEnd"], got[1]["timeEnd"])
+	}
+}
+
+func TestAnnotationText(t *testing.T) {
+	c := correlate.Candidate{ID: "web@1", Title: "nginx p95 above its usual level"}
+	f := &finding.Finding{ID: c.ID, Verdict: agent.Verdict{
+		Title: `Matrix <img src=x onerror="alert(1)"> media errors & retries`, Summary: "A long summary.",
+		Causes: []agent.Cause{{Text: "Visit https://example.com/fix"}},
+	}}
+	linked := finding.NewAnnotator(nil, nil, "https://detective.example.com/")
+	for _, tc := range []struct {
+		name string
+		a    *finding.Annotator
+		f    *finding.Finding
+		want string
+	}{
+		{"candidate, no web UI", finding.NewAnnotator(nil, nil, ""), nil, "nginx p95 above its usual level"},
+		{"candidate", linked, nil, `nginx p95 above its usual level<br><a href="https://detective.example.com/candidates/` + c.Short() +
+			`" target="_blank">Open in Detective</a>`},
+		// The LLM's title is text, escaped; nothing else from the finding is shown or linked.
+		{"finding", linked, f, `Matrix &lt;img src=x onerror=&#34;alert(1)&#34;&gt; media errors &amp; retries<br>` +
+			`<a href="https://detective.example.com/findings/` + f.Short() + `" target="_blank">Open in Detective</a>`},
+	} {
+		if got := tc.a.Text(c, tc.f); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
+		}
+	}
+	if long := finding.NewAnnotator(nil, nil, "").Text(correlate.Candidate{Title: strings.Repeat("é", 400)}, nil); len(long) > 304 {
+		t.Errorf("a long title isn't cut: %d bytes", len(long))
 	}
 }

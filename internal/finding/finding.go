@@ -163,3 +163,13 @@ func (n *Notifier) Send(ctx context.Context, alerts []alertmanager.Alert) error 
 func plain(s string, n int) string {
 	return truncate(strings.Join(strings.Fields(stripMarkup(s)), " "), n)
 }
+
+// stripMarkup removes markup characters rather than escaping them, so no receiver shows them double-escaped.
+func stripMarkup(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '<' || r == '>' || r == '&' {
+			return -1
+		}
+		return r
+	}, s)
+}
