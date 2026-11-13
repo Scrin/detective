@@ -21,7 +21,7 @@ import (
 	"github.com/Scrin/detective/internal/version"
 )
 
-// pastFindings is how many earlier findings with the same fingerprint a finding's detail lists.
+// pastFindings is how many earlier findings for the same problem a finding's detail lists.
 const pastFindings = 10
 
 // API implements server.API over a store.
@@ -85,8 +85,8 @@ func (a *API) Findings(ctx context.Context, since time.Duration) ([]server.Item,
 	return items, nil
 }
 
-// Finding returns a finding by its ID or short ID, with its case, its candidate and the earlier findings with the
-// same fingerprint.
+// Finding returns a finding by its ID or short ID, with its case, its candidate and the earlier findings for the
+// same problem: the same signal on the same thing, by any detector.
 func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 	f, cs, err := a.Store.Finding(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -114,7 +114,7 @@ func (a *API) Finding(ctx context.Context, id string) (server.Detail, error) {
 			d.Links.Signals = b.Signals(c.Signals, c.End, now)
 		}
 	}
-	past, err := a.Store.PastFindings(ctx, f.Fingerprint, f.Start, pastFindings)
+	past, err := a.Store.PastFindings(ctx, correlate.Related(f.Fingerprint), f.Start, pastFindings)
 	if err != nil {
 		return server.Detail{}, err
 	}

@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,5 +62,34 @@ func TestAlertsWithoutSilences(t *testing.T) {
 	silences = http.StatusOK
 	if got := alerts(); strings.Contains(got, "silences couldn't") {
 		t.Errorf("with silences read: %q", got)
+	}
+}
+
+// TestPastFindings checks that earlier findings come with the detector that found them and their feedback.
+func TestPastFindings(t *testing.T) {
+	t0 := time.Date(2026, 11, 9, 7, 10, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	b := &agent.Builder{Redact: red, Location: time.UTC, Past: func(_ context.Context, fp string, _ int) ([]agent.Past, error) {
+		asked = fp
+		return []agent.Past{{
+			Start: t0.Add(-11 * time.Hour), Detector: "shift", Verdict: "anomaly", Severity: "warning", Title: "checkout p95 at 1 s",
+			Feedback: "noise",
+		}}, nil
+	}}
+	c := correlate.Candidate{ID: "c", Fingerprint: "deviation/span_latency/service=checkout", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}}
+	var past string
+	for _, it := range b.Build(t.Context(), c, nil, t0).Items {
+		if it.Kind == "past" {
+			past = it.Title + "\n" + it.Text
+		}
+	}
+	want := "earlier findings for the same signal on the same thing, by any detector\n" +
+		"2026-11-08 20:10, shift: anomaly, warning: checkout p95 at 1 s (feedback: noise)"
+	if asked != c.Fingerprint || past != want {
+		t.Errorf("asked for %q; past item\n%s\nwant\n%s", asked, past, want)
 	}
 }

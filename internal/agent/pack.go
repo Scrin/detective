@@ -64,16 +64,17 @@ func (p *Pack) String() string {
 	return b.String()
 }
 
-// Past is an earlier finding for the same problem, with the feedback it got.
+// Past is an earlier finding for the same problem, with the detector that found it and the feedback it got.
 type Past struct {
 	Start    time.Time
+	Detector string
 	Verdict  string
 	Severity string
 	Title    string
 	Feedback string
 }
 
-// PastFindings returns earlier findings with a fingerprint, newest first.
+// PastFindings returns earlier findings for the same problem as a fingerprint, newest first.
 type PastFindings func(ctx context.Context, fingerprint string, limit int) ([]Past, error)
 
 // Builder gathers evidence packs.
@@ -377,11 +378,11 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 	}
 	var lines []string
 	for _, f := range past {
-		line := fmt.Sprintf("%s: %s, %s: %s", f.Start.In(b.Location).Format("2006-01-02 15:04"), f.Verdict, f.Severity, f.Title)
+		line := fmt.Sprintf("%s, %s: %s, %s: %s", f.Start.In(b.Location).Format("2006-01-02 15:04"), f.Detector, f.Verdict, f.Severity, f.Title)
 		if f.Feedback != "" {
 			line += " (feedback: " + f.Feedback + ")"
 		}
 		lines = append(lines, line)
 	}
-	p.Add(b.Redact, "past", "earlier findings for the same problem", strings.Join(lines, "\n"), false)
+	p.Add(b.Redact, "past", "earlier findings for the same signal on the same thing, by any detector", strings.Join(lines, "\n"), false)
 }

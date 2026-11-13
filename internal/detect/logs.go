@@ -27,6 +27,10 @@ import (
 const (
 	DetectorSignature = "signature"
 	DetectorTemplate  = "template"
+	// TemplateNew and TemplateRate start a template signal's name: an error message never seen before, and one far
+	// above its usual rate. The template's ID follows, as in new/42.
+	TemplateNew  = "new"
+	TemplateRate = "rate"
 )
 
 // Log intake tuning.
@@ -154,7 +158,7 @@ type deferredNew struct {
 
 // newError opens or extends the signal for an error template seen for the first time in its group.
 func (in *Intake) newError(res *Result, id int, template string, ent inventory.Entity, l query.LogLine) {
-	in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", id), ent, l, logFlags{}, func(n int, example string) string {
+	in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateNew, id), ent, l, logFlags{}, func(n int, example string) string {
 		return fmt.Sprintf("new error message from %s: %q (%d %s, such as %q)", ent, template, n, plural(n, "line"), example)
 	})
 }
@@ -479,13 +483,13 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 		return
 	}
 	if _, ok := in.active[DetectorTemplate+"/new/"+fmt.Sprint(c.ID)+"/"+ent.String()]; ok {
-		in.hit(res, DetectorTemplate, fmt.Sprintf("new/%d", c.ID), ent, l, logFlags{}, nil)
+		in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateNew, c.ID), ent, l, logFlags{}, nil)
 		return
 	}
 	if len(rec) >= rateMinCount && in.counted(hc, hour) {
 		usual := in.usualRate(hc, hour)
 		if n := float64(len(rec)); n >= rateFactor*usual && n > usualPeak(hc, hour) {
-			in.hit(res, DetectorTemplate, fmt.Sprintf("rate/%d", c.ID), ent, l, logFlags{}, func(n int, example string) string {
+			in.hit(res, DetectorTemplate, fmt.Sprintf("%s/%d", TemplateRate, c.ID), ent, l, logFlags{}, func(n int, example string) string {
 				return fmt.Sprintf("error message from %s far above its usual rate: %q (%d %s in %s, usually about %.1f; such as %q)",
 					ent, template, len(in.recent[key]), plural(len(in.recent[key]), "line"), formatDuration(rateWindow), usual, example)
 			})

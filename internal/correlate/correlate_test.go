@@ -1,6 +1,7 @@
 package correlate_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -209,5 +210,32 @@ func TestMergeIsReported(t *testing.T) {
 	opened, _, merged = c.Update(detect.Result{Opened: []detect.Signal{y, disk}}, t0.Add(5*time.Minute))
 	if len(opened) != 0 || len(merged) != 0 || len(c.Open()) != 1 || len(c.Open()[0].Signals) != 3 {
 		t.Errorf("opened %+v, merged %+v, open %+v; want one candidate with all three, reported as neither", opened, merged, c.Open())
+	}
+}
+
+// TestRelated checks which fingerprints count as the same problem: the same signal on the same series by any
+// detector, and the same log template whether new or above its usual rate; never another signal or series.
+func TestRelated(t *testing.T) {
+	for _, tc := range []struct {
+		fp   string
+		want []string
+	}{
+		{"shift/span_latency/service=checkout", []string{
+			"shift/span_latency/service=checkout", "deviation/span_latency/service=checkout", "saturation/span_latency/service=checkout",
+			"absence/span_latency/service=checkout", "restart/span_latency/service=checkout", "health/span_latency/service=checkout",
+		}},
+		{"template/rate/41/host=db1.example.com/container_name=postgres", []string{
+			"template/rate/41/host=db1.example.com/container_name=postgres", "template/new/41/host=db1.example.com/container_name=postgres",
+		}},
+		{"signature/oom_kill/host=db1.example.com", []string{"signature/oom_kill/host=db1.example.com"}},
+		{"template/odd/41/host=db1.example.com", []string{"template/odd/41/host=db1.example.com"}},
+		{"custom", []string{"custom"}},
+	} {
+		if got := correlate.Related(tc.fp); !slices.Equal(got, tc.want) {
+			t.Errorf("Related(%q) = %q, want %q", tc.fp, got, tc.want)
+		}
+	}
+	if d := correlate.Detector("shift/span_latency/service=checkout"); d != "shift" {
+		t.Errorf("Detector = %q", d)
 	}
 }

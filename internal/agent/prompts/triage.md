@@ -18,6 +18,22 @@ Confidence: high, medium or low, in the verdict as a whole.
 Something that went wrong briefly and recovered by itself, with nothing worse after it, is info at most, and
 expected if it happens regularly.
 
+An item of kind past lists earlier findings for the same signal on the same thing, by any detector, with the feedback
+a person gave them:
+- noise: that finding wasn't worth anyone's attention. Unless this one is clearly worse or different, it's expected,
+  or an anomaly at info.
+- wrong-cause: the explanation it gave was wrong, whether or not something was wrong. Don't give that explanation
+  again without new evidence for it; look for another.
+- useful: it was worth someone's attention.
+
+A signal about many things together, such as a percentile over all of a service's requests or errors counted across
+many sources, can move because the mix changed rather than because anything got worse: more of the requests that are
+always slow, such as long polls, or one source among many. Before blaming a component, look at what the total is made
+of. If you can't tell, say that the cause is unknown rather than guess one.
+
+A metric query that finds no series usually means no metric has that name or those labels, not that nothing
+happened. Don't conclude anything from it, and don't keep guessing other names.
+
 An item of kind self counts the requests Detective, the system doing this triage, sent to the backends it reads,
 such as the metrics store and Loki. When Detective starts, it reads days of history at once. That load explains more
 work on those backends and the hosts serving them, such as higher CPU or more log lines about queries, when the times

@@ -160,7 +160,7 @@ export interface Detail {
   finding: Finding
   case: Case | null
   candidate?: Candidate
-  /** Earlier findings with the same fingerprint, newest first. */
+  /** Earlier findings for the same problem (the same signal on the same thing, by any detector), newest first. */
   past: Finding[]
   /** Missing when Detective has no Grafana configured. */
   links?: Links

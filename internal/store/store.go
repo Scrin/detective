@@ -433,10 +433,20 @@ func (s *Store) FindingOf(ctx context.Context, id string) (finding.Finding, erro
 	return fs[0], nil
 }
 
-// PastFindings returns the findings with a fingerprint that started before `before`, newest first, at most limit.
-func (s *Store) PastFindings(ctx context.Context, fingerprint string, before time.Time, limit int) ([]finding.Finding, error) {
+// PastFindings returns the findings with any of fingerprints that started before `before`, newest first, at most
+// limit.
+func (s *Store) PastFindings(ctx context.Context, fingerprints []string, before time.Time, limit int) ([]finding.Finding, error) {
+	if len(fingerprints) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(fingerprints)+2)
+	for _, fp := range fingerprints {
+		args = append(args, fp)
+	}
+	args = append(args, before.UnixMilli(), limit)
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(fingerprints)), ", ")
 	return s.findings(s.db.QueryContext(ctx, `SELECT data, '', feedback, feedback_note, feedback_ms FROM findings
-		WHERE fingerprint = ? AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, fingerprint, before.UnixMilli(), limit))
+		WHERE fingerprint IN (`+marks+`) AND start_ms < ? ORDER BY start_ms DESC LIMIT ?`, args...))
 }
 
 func (s *Store) findings(rows *sql.Rows, err error) ([]finding.Finding, error) {

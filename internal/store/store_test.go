@@ -166,7 +166,7 @@ func TestFindings(t *testing.T) {
 	if err := s.SetFeedback(ctx, "c@1", "noise", "a nightly job", t0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	past, err := s.PastFindings(ctx, "fp", t0.Add(24*time.Hour), 5)
+	past, err := s.PastFindings(ctx, []string{"other", "fp"}, t0.Add(24*time.Hour), 5)
 	if err != nil || len(past) != 1 || past[0].Feedback != "noise" || past[0].FeedbackNote != "a nightly job" {
 		t.Errorf("past = %+v, %v", past, err)
 	}

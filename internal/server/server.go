@@ -84,7 +84,7 @@ type Item struct {
 	WouldNotify bool `json:"would_notify"`
 }
 
-// Detail is a finding with the case and candidate behind it, earlier findings with the same fingerprint, and
+// Detail is a finding with the case and candidate behind it, earlier findings for the same problem, and
 // links into Grafana when it's configured.
 type Detail struct {
 	Finding   Item         `json:"finding"`

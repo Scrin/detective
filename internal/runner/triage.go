@@ -119,13 +119,16 @@ func host(raw string) string {
 
 // past gives the evidence pack the earlier findings for a problem.
 func (r *Runner) past(ctx context.Context, fingerprint string, limit int) ([]agent.Past, error) {
-	fs, err := r.st.PastFindings(ctx, fingerprint, r.clk.Now(), limit)
+	fs, err := r.st.PastFindings(ctx, correlate.Related(fingerprint), r.clk.Now(), limit)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]agent.Past, 0, len(fs))
 	for _, f := range fs {
-		out = append(out, agent.Past{Start: f.Start, Verdict: f.Verdict.Verdict, Severity: f.Verdict.Severity, Title: f.Verdict.Title, Feedback: f.Feedback})
+		out = append(out, agent.Past{
+			Start: f.Start, Detector: correlate.Detector(f.Fingerprint), Verdict: f.Verdict.Verdict, Severity: f.Verdict.Severity,
+			Title: f.Verdict.Title, Feedback: f.Feedback,
+		})
 	}
 	return out, nil
 }

@@ -377,6 +377,49 @@ func (c *Correlator) recurrence(fp string, start time.Time) []time.Time {
 	return out
 }
 
+// seriesDetectors raise signals about a series; config.Detectors' others record changes.
+var seriesDetectors = []string{
+	config.DetectorDeviation, config.DetectorShift, config.DetectorSaturation, config.DetectorAbsence, config.DetectorRestart,
+	config.DetectorHealth,
+}
+
+// Related returns the fingerprints of the same problem as fingerprint, which comes first: the same signal on the same
+// series, whichever detector found it, and the same log template on the same stream, whether it was new or above its
+// usual rate.
+func Related(fingerprint string) []string {
+	out := []string{fingerprint}
+	det, rest, ok := strings.Cut(fingerprint, "/")
+	if !ok {
+		return out
+	}
+	switch {
+	case det == detect.DetectorTemplate:
+		kind, tail, ok := strings.Cut(rest, "/")
+		kinds := []string{detect.TemplateNew, detect.TemplateRate}
+		if !ok || !slices.Contains(kinds, kind) {
+			return out
+		}
+		for _, k := range kinds {
+			if k != kind {
+				out = append(out, det+"/"+k+"/"+tail)
+			}
+		}
+	case slices.Contains(seriesDetectors, det):
+		for _, d := range seriesDetectors {
+			if d != det {
+				out = append(out, d+"/"+rest)
+			}
+		}
+	}
+	return out
+}
+
+// Detector is the detector that a fingerprint's signal came from.
+func Detector(fingerprint string) string {
+	det, _, _ := strings.Cut(fingerprint, "/")
+	return det
+}
+
 func fingerprint(s detect.Signal) string {
 	return s.Detector + "/" + s.Name + "/" + s.Entity.String() + keptLabels(s)
 }

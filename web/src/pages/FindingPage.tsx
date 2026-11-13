@@ -256,7 +256,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
           )}
           <Panel title="Earlier occurrences">
             {detail.past.length === 0 ? (
-              <p className="text-xs text-zinc-500">None with the same fingerprint.</p>
+              <p className="text-xs text-zinc-500">None for the same problem.</p>
             ) : (
               <ul className="space-y-2">
                 {detail.past.map((p) => (
