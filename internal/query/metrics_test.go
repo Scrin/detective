@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,5 +55,47 @@ func TestRangeChunks(t *testing.T) {
 		if pts[i].T.Sub(pts[i-1].T) != time.Minute {
 			t.Fatalf("gap or overlap between %s and %s", pts[i-1].T, pts[i].T)
 		}
+	}
+}
+
+// catalogue lists two metrics, and one more series of up than SeriesLabels keeps.
+type catalogue struct {
+	counting
+}
+
+func (c *catalogue) LabelValues(_ context.Context, label string, _ []string, _, _ time.Time, _ ...v1.Option) (model.LabelValues, v1.Warnings, v1.Infos, error) {
+	if label != "__name__" {
+		return nil, nil, nil, nil
+	}
+	return model.LabelValues{"up", "node_load1"}, nil, nil, nil
+}
+
+func (c *catalogue) Series(_ context.Context, _ []string, _, _ time.Time, opts ...v1.Option) ([]model.LabelSet, v1.Warnings, v1.Infos, error) {
+	var sets []model.LabelSet
+	for i := range query.ListLimit + 1 {
+		sets = append(sets, model.LabelSet{"__name__": "up", "host": model.LabelValue(fmt.Sprintf("h%04d", i))})
+	}
+	return sets, nil, nil, nil
+}
+
+func TestCatalogue(t *testing.T) {
+	m := query.NewMetrics(&catalogue{}, 1)
+	var kinds []string
+	m.Observe = func(_ context.Context, r query.Request) { kinds = append(kinds, r.Kind) }
+	ctx, now := context.Background(), time.Unix(1_000_000, 0)
+	names, err := m.Names(ctx, []string{`{host="a"}`}, now.Add(-time.Hour), now)
+	if err != nil || len(names) != 2 || names[0] != "node_load1" {
+		t.Errorf("names = %v, %v; want them sorted", names, err)
+	}
+	// A server that ignores the limit returns everything: the extra series are dropped and reported.
+	series, more, err := m.SeriesLabels(ctx, []string{"up"}, now.Add(-time.Hour), now)
+	if err != nil || len(series) != query.ListLimit || !more || series[0]["__name__"] != "up" || series[1]["host"] != "h0001" {
+		t.Errorf("%d series, more %v, %v", len(series), more, err)
+	}
+	if len(kinds) != 2 || kinds[0] != "names" || kinds[1] != "series" {
+		t.Errorf("observed %v", kinds)
+	}
+	if _, err := query.NewMetrics(&counting{}, 1).Names(ctx, nil, now, now); err == nil {
+		t.Error("a client that can't list metrics: no error")
 	}
 }

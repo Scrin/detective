@@ -31,8 +31,9 @@ many sources, can move because the mix changed rather than because anything got 
 always slow, such as long polls, or one source among many. Before blaming a component, look at what the total is made
 of. If you can't tell, say that the cause is unknown rather than guess one.
 
-A metric query that finds no series usually means no metric has that name or those labels, not that nothing
-happened. Don't conclude anything from it, and don't keep guessing other names.
+Query metrics you have seen in the evidence or found with list_metrics; don't guess their names or labels. A metric
+query that finds no series usually means no metric has that name or those labels, not that nothing happened, so
+don't conclude anything from it.
 
 An item of kind self counts the requests Detective, the system doing this triage, sent to the backends it reads,
 such as the metrics store and Loki. When Detective starts, it reads days of history at once. That load explains more

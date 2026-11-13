@@ -38,7 +38,7 @@ const (
 // Request is one request the query layer sent, as an Observer is told about it.
 type Request struct {
 	Backend string
-	// Kind is range for a metric query and logs for log lines.
+	// Kind is range for a metric query, names and series for listing metrics, and logs for log lines.
 	Kind string
 	// At is when the request was sent, and Took how long it took.
 	At   time.Time

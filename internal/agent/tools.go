@@ -29,8 +29,10 @@ type Tools struct {
 	Scopes        []config.Scope
 	Tempo         *tempo.Client
 	Alertmanagers []*alertmanager.Client
-	Now           func() time.Time
-	Location      *time.Location
+	// Catalogue lists the metrics that exist; without it, the metrics source does when it can.
+	Catalogue MetricCatalogue
+	Now       func() time.Time
+	Location  *time.Location
 }
 
 // Limits on what one tool call returns.
@@ -57,6 +59,13 @@ func (t *Tools) Definitions() []llm.Tool {
 				"hours": map[string]any{"type": "number", "description": "how far back, 1 to 24; default 3"},
 			}, "query"),
 		tool("get_alerts", "List the alerts firing now, and what silences them.", map[string]any{}),
+	}
+	if t.catalogue() != nil {
+		defs = append(defs, tool("list_metrics", "List the metrics that exist, by a word in their name, by label matchers, or both. Returns each metric's name and, for the first few, its labels with some of their values. Use it to find a metric and its labels before query_metrics.",
+			map[string]any{
+				"contains": map[string]any{"type": "string", "description": "a word in the metric's name, in any case, such as latency, memory or an exporter's prefix"},
+				"labels":   map[string]any{"type": "string", "description": `label matchers the series must have, such as host="web1", job="node"`},
+			}))
 	}
 	if t.Lines != nil && len(scopes) > 0 {
 		defs = append(defs, tool("query_logs", "Read a log scope's lines over the last minutes, up to 360, optionally only lines containing a text. Returns the messages grouped into templates with counts and an example each.",
@@ -96,6 +105,7 @@ func (t *Tools) Call(ctx context.Context, name string, raw json.RawMessage) (str
 		Scope    string  `json:"scope"`
 		Contains string  `json:"contains"`
 		TraceID  string  `json:"trace_id"`
+		Labels   string  `json:"labels"`
 	}
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -113,6 +123,8 @@ func (t *Tools) Call(ctx context.Context, name string, raw json.RawMessage) (str
 		return t.traceSummary(ctx, args.TraceID)
 	case "get_alerts":
 		return t.alerts(ctx)
+	case "list_metrics":
+		return t.listMetrics(ctx, args.Contains, args.Labels)
 	}
 	return "", fmt.Errorf("there's no tool %q", name)
 }
@@ -136,6 +148,9 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 		return "", err
 	}
 	if len(ss) == 0 {
+		if t.catalogue() != nil {
+			return "no series: the metric or its labels may not exist; list_metrics shows which do", nil
+		}
 		return "no series", nil
 	}
 	sort.Slice(ss, func(i, j int) bool { return peak(ss[i].Points) > peak(ss[j].Points) })
