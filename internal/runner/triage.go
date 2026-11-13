@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
 	"os"
 	"slices"
 	"time"
@@ -12,14 +11,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/agent"
-	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
-	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
@@ -99,7 +96,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.triager.Log = r.logs.triage
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
-		Self: r.load, SelfBackends: selfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
+		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
 	}
 	if r.logsQ != nil {
 		w.builder.Lines = r.logsQ
@@ -112,31 +109,6 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	go w.run(trace.ContextWithSpanContext(ctx, trace.SpanContext{}))
 	r.logs.triage.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
 	return nil
-}
-
-// selfBackends describes the backends Detective queries, for the evidence of its own load: what each is and where.
-func selfBackends(cfg *config.Config) map[string]string {
-	out := map[string]string{}
-	for name, s := range map[string]*config.Source{query.BackendPrometheus: cfg.Sources.Prometheus, query.BackendLoki: cfg.Sources.Loki} {
-		what := map[string]string{query.BackendPrometheus: "the metrics store", query.BackendLoki: "Loki"}[name]
-		switch {
-		case s == nil:
-			continue
-		case s.ViaGrafana() && cfg.Sources.Grafana != nil:
-			out[name] = what + " through Grafana at " + host(cfg.Sources.Grafana.URL)
-		default:
-			out[name] = what + " at " + host(s.URL)
-		}
-	}
-	return out
-}
-
-// host is a URL's host, or the URL when it has none.
-func host(raw string) string {
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		return u.Host
-	}
-	return raw
 }
 
 // past gives the evidence pack the earlier findings for a problem.

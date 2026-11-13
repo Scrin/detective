@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/query"
@@ -23,7 +24,7 @@ func steady(l *query.Load, from, to time.Time, n, lines int) {
 	}
 }
 
-func selfItem(t *testing.T, l *query.Load, start, now time.Time) (agent.Evidence, bool) {
+func selfItem(t *testing.T, l agent.SelfLoad, start, now time.Time) (agent.Evidence, bool) {
 	t.Helper()
 	r, _ := redact.New(nil, nil)
 	b := &agent.Builder{Redact: r, Location: time.UTC, Self: l, SelfBackends: map[string]string{
@@ -73,6 +74,27 @@ func TestSelfStart(t *testing.T) {
 	}
 }
 
+// TestSelfFromView checks that a LoadView, such as one a replay rebuilds from Detective's metrics, gives the same self
+// item as the Load it came from.
+func TestSelfFromView(t *testing.T) {
+	t0 := time.Date(2026, 11, 11, 16, 34, 0, 0, time.UTC)
+	l := query.NewLoad(26 * time.Hour)
+	l.Start(t0)
+	steady(l, t0, t0.Add(9*time.Minute), 120, 5000)
+	l.Ready(t0.Add(9 * time.Minute))
+	steady(l, t0.Add(9*time.Minute), t0.Add(20*time.Minute), 2, 10)
+	start, now := t0.Add(6*time.Minute), t0.Add(20*time.Minute)
+
+	want, ok := selfItem(t, l, start, now)
+	if !ok {
+		t.Fatal("no self item from the Load")
+	}
+	got, ok := selfItem(t, l.View(now.Add(-agent.SelfSpan), now), start, now)
+	if !ok || got.Text != want.Text {
+		t.Errorf("the view's self item differs from the Load's:\n%s\nwant\n%s", got.Text, want.Text)
+	}
+}
+
 func TestSelfBurst(t *testing.T) {
 	t0 := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
 	l := query.NewLoad(26 * time.Hour)
@@ -97,5 +119,22 @@ func TestSelfBurst(t *testing.T) {
 	}
 	if strings.Contains(e.Text, "Detective started") {
 		t.Errorf("a start three hours earlier told as near:\n%s", e.Text)
+	}
+}
+
+// TestSelfBackends names each backend for the evidence of Detective's own load, by the host Detective reaches it at.
+func TestSelfBackends(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+sources:
+  prometheus: { url: "https://metrics.example.com/prometheus" }
+  loki: { grafana_datasource_uid: logs }
+  grafana: { url: "https://grafana.example.com" }
+`), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := agent.SelfBackends(cfg)
+	if got["prometheus"] != "the metrics store at metrics.example.com" || got["loki"] != "Loki through Grafana at grafana.example.com" || len(got) != 2 {
+		t.Errorf("backends = %v", got)
 	}
 }

@@ -3,11 +3,13 @@ package agent
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/query"
 )
@@ -16,6 +18,10 @@ import (
 type SelfLoad interface {
 	View(from, to time.Time) query.LoadView
 }
+
+// SelfSpan is how much of Detective's own load the self item looks at, up to the triage: enough to know its usual
+// load.
+const SelfSpan = 48 * time.Hour
 
 // The self item's window and thresholds.
 const (
@@ -40,7 +46,7 @@ func (b *Builder) addSelf(p *Pack, c correlate.Candidate, now time.Time) {
 		return
 	}
 	from := c.Start.Add(-selfBefore).Truncate(time.Minute)
-	all := b.Self.View(now.Add(-48*time.Hour), now)
+	all := b.Self.View(now.Add(-SelfSpan), now)
 	if all.Started.IsZero() {
 		return
 	}
@@ -122,6 +128,32 @@ func (b *Builder) addSelf(p *Pack, c correlate.Candidate, now time.Time) {
 	}
 	t.WriteString(selfTable(all, names, from, now, c.Start, starting, b.Location))
 	p.Add(b.Redact, "self", "Detective's own requests to its backends", t.String(), false)
+}
+
+// SelfBackends names each backend the self item counts requests to, by the host Detective reaches it at, such as
+// "the metrics store at metrics.example.com", for Builder.SelfBackends.
+func SelfBackends(cfg *config.Config) map[string]string {
+	out := map[string]string{}
+	for name, s := range map[string]*config.Source{query.BackendPrometheus: cfg.Sources.Prometheus, query.BackendLoki: cfg.Sources.Loki} {
+		what := map[string]string{query.BackendPrometheus: "the metrics store", query.BackendLoki: "Loki"}[name]
+		switch {
+		case s == nil:
+			continue
+		case s.ViaGrafana() && cfg.Sources.Grafana != nil:
+			out[name] = what + " through Grafana at " + host(cfg.Sources.Grafana.URL)
+		default:
+			out[name] = what + " at " + host(s.URL)
+		}
+	}
+	return out
+}
+
+// host is a URL's host, or the URL when it has none.
+func host(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return raw
 }
 
 // describe says what each backend is, a line each, such as "prometheus is the metrics store at metrics.example.com".

@@ -220,20 +220,3 @@ func TestCantStart(t *testing.T) {
 		t.Errorf("no starting and configuration lines before it: %s", buf.String())
 	}
 }
-
-// TestSelfBackends names each backend for the evidence of Detective's own load, by the host Detective reaches it at.
-func TestSelfBackends(t *testing.T) {
-	cfg, err := config.Parse([]byte(`
-sources:
-  prometheus: { url: "https://metrics.example.com/prometheus" }
-  loki: { grafana_datasource_uid: logs }
-  grafana: { url: "https://grafana.example.com" }
-`), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := selfBackends(cfg)
-	if got["prometheus"] != "the metrics store at metrics.example.com" || got["loki"] != "Loki through Grafana at grafana.example.com" || len(got) != 2 {
-		t.Errorf("backends = %v", got)
-	}
-}
