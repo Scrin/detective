@@ -1,0 +1,455 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/source/loki"
+	"github.com/Scrin/detective/internal/source/prom"
+	"github.com/Scrin/detective/internal/store"
+)
+
+// evalCase is a stored finding to judge again: the case behind it and its candidate.
+type evalCase struct {
+	finding finding.Finding
+	stored  *agent.Case
+	cand    correlate.Candidate
+}
+
+// evalAnswer is one variant's judgement of one case in one run.
+type evalAnswer struct {
+	Variant   string         `json:"variant"`
+	Run       int            `json:"run"`
+	Finding   string         `json:"finding"`
+	Label     string         `json:"label,omitempty"`
+	Verdict   *agent.Verdict `json:"verdict,omitempty"`
+	Notify    bool           `json:"notify"`
+	Problems  []string       `json:"problems,omitempty"`
+	ToolCalls int            `json:"tool_calls"`
+	Usage     agent.Usage    `json:"usage"`
+	Took      string         `json:"took"`
+	Error     string         `json:"error,omitempty"`
+	took      time.Duration
+}
+
+// evalVariant is a variant set up to judge: by asking again from stored evidence, or by triaging live.
+type evalVariant struct {
+	config.EvalVariant
+	judge func(ctx context.Context, c evalCase, all []correlate.Candidate) (*agent.Case, time.Duration, error)
+}
+
+func runEval(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := newFlagSet("eval")
+	configPath := configFlag(fs)
+	dataDir := fs.String("data", "", "the directory holding detective.db (default: data_dir from the config)")
+	variantsPath := fs.String("variants", "", "a file of variants to compare: models, endpoints and prompts (default: the config's llm)")
+	runs := fs.Int("runs", 1, "how many times each variant judges each case; more show how much its answers vary")
+	since := fs.Duration("since", 0, "only cases that started within this, such as 720h (default: all)")
+	only := fs.String("cases", "", "comma-separated finding IDs to judge, labelled or not (default: every labelled finding)")
+	live := fs.Bool("live", false, "triage again with today's evidence and tools as of each case's time, which reads the stack as backtest does (default: judge the stored evidence again)")
+	outPath := fs.String("out", "", "also write every answer to this file, as JSON lines")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *runs < 1 {
+		return errors.New("-runs must be 1 or more")
+	}
+	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	if *dataDir != "" {
+		cfg.DataDir = *dataDir
+	}
+	var variants []config.EvalVariant
+	switch {
+	case *variantsPath != "":
+		if variants, err = config.LoadVariants(*variantsPath, cfg.LLM); err != nil {
+			return err
+		}
+	case cfg.LLM != nil:
+		variants = []config.EvalVariant{{Name: cfg.LLM.Model, LLM: cfg.LLM}}
+	default:
+		return errors.New("the config has no llm section: add one, or give -variants")
+	}
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	cases, all, err := evalCases(ctx, st, *since, *only)
+	if err != nil {
+		return err
+	}
+	if len(cases) == 0 {
+		if *only != "" {
+			return fmt.Errorf("none of %s is a stored finding with its case", *only)
+		}
+		return errors.New("no labelled findings to judge: give findings feedback with `detective feedback` or the web UI first")
+	}
+	set, err := setUpVariants(ctx, cfg, variants, *live)
+	if err != nil {
+		return err
+	}
+
+	var out io.Writer
+	if *outPath != "" {
+		f, err := os.Create(*outPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
+	}
+	mode := "the stored evidence, judged again"
+	if *live {
+		mode = "a new triage with today's evidence and tools, as of each case's time"
+	}
+	fmt.Fprintf(os.Stderr, "eval: %d %s × %d %s × %d %s, from %s\n", len(cases), plural(len(cases), "case", "cases"), len(set),
+		plural(len(set), "variant", "variants"), *runs, plural(*runs, "run", "runs"), mode)
+	var answers []evalAnswer
+	for run := 1; run <= *runs; run++ {
+		for i, c := range cases {
+			for _, v := range set {
+				a := judge(ctx, v, c, all, run, cfg.Notify.Alertmanager.MinSeverity)
+				answers = append(answers, a)
+				if out != nil {
+					line, _ := json.Marshal(a)
+					fmt.Fprintln(out, string(line))
+				}
+				result := a.Error
+				if a.Verdict != nil {
+					result = a.Verdict.Verdict + " " + a.Verdict.Severity
+					if a.Notify {
+						result += ", would notify"
+					}
+				}
+				fmt.Fprintf(os.Stderr, "  run %d, case %d of %d (%s), %s: %s\n", run, i+1, len(cases), a.Finding, v.Name, result)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
+		}
+	}
+	return writeEval(stdout, cases, set, answers, *runs, mode, cfg.Notify.Alertmanager.MinSeverity)
+}
+
+// evalCases are the findings to judge, oldest first: the labelled ones that started within since, or those named in
+// only. all are every stored candidate, for a live triage's neighbours.
+func evalCases(ctx context.Context, st *store.Store, since time.Duration, only string) ([]evalCase, []correlate.Candidate, error) {
+	now := clock.Real{}.Now()
+	from := time.Unix(0, 0)
+	if since > 0 {
+		from = now.Add(-since)
+	}
+	found, err := st.Findings(ctx, from, now.Add(time.Minute), 100000)
+	if err != nil {
+		return nil, nil, err
+	}
+	var names []string
+	if only != "" {
+		names = strings.Split(only, ",")
+	}
+	var cases []evalCase
+	for _, f := range found {
+		if names != nil && !slices.Contains(names, f.Short()) && !slices.Contains(names, f.ID) || names == nil && f.Feedback == "" {
+			continue
+		}
+		_, cs, err := st.Finding(ctx, f.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		c, err := st.Candidate(ctx, f.ID)
+		if errors.Is(err, store.ErrNotFound) || cs == nil || cs.Pack == nil {
+			fmt.Fprintf(os.Stderr, "eval: skipping %s: its candidate or evidence isn't stored\n", f.Short())
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		cases = append(cases, evalCase{finding: f, stored: cs, cand: c.Candidate})
+	}
+	sort.Slice(cases, func(i, j int) bool { return cases[i].finding.Start.Before(cases[j].finding.Start) })
+	stored, err := st.Candidates(ctx, from.Add(-24*time.Hour), now.Add(time.Minute), 100000)
+	if err != nil {
+		return nil, nil, err
+	}
+	all := make([]correlate.Candidate, 0, len(stored))
+	for _, c := range stored {
+		all = append(all, c.Candidate)
+	}
+	return cases, all, nil
+}
+
+// setUpVariants makes each variant's judge. Asking again needs only the model; a live triage connects to the stack.
+func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live bool) ([]evalVariant, error) {
+	red, err := redact.ForScopes(cfg.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	card, err := systemCard(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var src *liveStack
+	if live {
+		if src, err = connectLive(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
+	maxLLM := cfg.Notify.Alertmanager.LLMMaxSeverity
+	set := make([]evalVariant, 0, len(variants))
+	for _, v := range variants {
+		var prompt, promptName string
+		if v.Prompt != "" {
+			b, err := os.ReadFile(v.Prompt)
+			if err != nil {
+				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+			}
+			prompt, promptName = string(b), "file/"+filepath.Base(v.Prompt)
+		}
+		ev := evalVariant{EvalVariant: v}
+		if live {
+			rp, err := newReplayer(cfg, v.LLM, src.eps, src.sources, src.lines, src.split)
+			if err != nil {
+				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+			}
+			if prompt != "" {
+				rp.triager.UsePrompt(prompt, promptName)
+			}
+			ev.judge = func(ctx context.Context, c evalCase, all []correlate.Candidate) (*agent.Case, time.Duration, error) {
+				r := rp.triage(ctx, c.cand, all)
+				if r.Error != "" {
+					return r.Case, r.Took, errors.New(r.Error)
+				}
+				return r.Case, r.Took, nil
+			}
+		} else {
+			client, err := llm.New(v.LLM, clock.Real{})
+			if err != nil {
+				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+			}
+			client.Log = component(logging.LLM)
+			tr := agent.NewTriager(client, v.LLM, nil, red, card)
+			tr.Log = component(logging.Triage)
+			if prompt != "" {
+				tr.UsePrompt(prompt, promptName)
+			}
+			ev.judge = func(ctx context.Context, c evalCase, _ []correlate.Candidate) (*agent.Case, time.Duration, error) {
+				started := time.Now()
+				cs, err := tr.Rejudge(ctx, c.stored, c.cand, maxLLM)
+				return cs, time.Since(started), err
+			}
+		}
+		set = append(set, ev)
+	}
+	return set, nil
+}
+
+// liveStack is what a live triage reads: the sources, as backtest connects to them.
+type liveStack struct {
+	eps     *conn.Endpoints
+	sources detect.Sources
+	lines   detect.LineSource
+	split   func(name, label string) (string, bool)
+}
+
+func connectLive(ctx context.Context, cfg *config.Config) (*liveStack, error) {
+	eps, err := conn.Build(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w (run `detective check` for details)", err)
+	}
+	if eps.Prometheus == nil {
+		return nil, errors.New("-live needs sources.prometheus, which triage's tools read")
+	}
+	pc, err := prom.New(eps.Prometheus)
+	if err != nil {
+		return nil, err
+	}
+	metrics := query.NewMetrics(pc, 4)
+	metrics.Log = component(logging.Query)
+	s := &liveStack{eps: eps, sources: detect.Sources{Metrics: metrics}}
+	signals, err := detect.Signals(cfg.CustomSignals, cfg.Detect.Disable)
+	if err != nil {
+		return nil, err
+	}
+	if eps.Loki != nil {
+		logs := query.NewLogs(loki.New(eps.Loki))
+		logs.Log = component(logging.Query)
+		s.sources.Logs, s.lines = logs, logs
+		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
+	}
+	set := detect.NewSettings(cfg.Detect, cfg.Location, detect.ScrapeInterval(ctx, metrics, clock.Real{}.Now()))
+	s.split = detect.New(set, s.sources, inventory.NewMapping(cfg.Entities), signals, component(logging.Detect)).Split
+	return s, nil
+}
+
+// judge asks a variant about one case once.
+func judge(ctx context.Context, v evalVariant, c evalCase, all []correlate.Candidate, run int, minSeverity config.Severity) evalAnswer {
+	a := evalAnswer{Variant: v.Name, Run: run, Finding: c.finding.Short(), Label: c.finding.Feedback}
+	cs, took, err := v.judge(ctx, c, all)
+	a.took, a.Took = took, took.Round(time.Millisecond).String()
+	if cs != nil {
+		a.ToolCalls, a.Usage, a.Problems = cs.ToolCalls, cs.Usage, cs.Problems
+	}
+	if err != nil {
+		a.Error = err.Error()
+		return a
+	}
+	a.Verdict = cs.Verdict
+	a.Notify = finding.New(c.cand, cs).Notifiable(minSeverity)
+	return a
+}
+
+// labelNames are the feedback labels as the report writes them.
+var labelNames = map[string]string{finding.Useful: "useful", finding.Noise: "noise", finding.WrongCause: "wrong cause"}
+
+// writeEval reports how each variant did against the labels, and every case's answers.
+func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalAnswer, runs int, mode string, minSeverity config.Severity) error {
+	labels := map[string]int{}
+	for _, c := range cases {
+		labels[c.finding.Feedback]++
+	}
+	fmt.Fprintf(w, "Judged %d cases (%d useful, %d noise, %d wrong cause, %d without feedback) from %s, %d %s each.\n",
+		len(cases), labels[finding.Useful], labels[finding.Noise], labels[finding.WrongCause], labels[""], mode, runs, plural(runs, "run", "runs"))
+	fmt.Fprintln(w, "Useful findings should notify; noise and wrong-cause ones shouldn't. The useful share is D5's: of the answers that would notify, how many are on useful findings.")
+
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOT USEFUL NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tMEDIAN TIME")
+	for _, v := range set {
+		var useful, usefulN, other, otherN, failed, tokens int
+		var took []time.Duration
+		notifies := map[string][]bool{}
+		for _, a := range answers {
+			if a.Variant != v.Name {
+				continue
+			}
+			tokens += a.Usage.PromptTokens + a.Usage.CompletionTokens
+			took = append(took, a.took)
+			if a.Error != "" {
+				failed++
+				continue
+			}
+			notifies[a.Finding] = append(notifies[a.Finding], a.Notify)
+			switch a.Label {
+			case finding.Useful:
+				useful++
+				if a.Notify {
+					usefulN++
+				}
+			case finding.Noise, finding.WrongCause:
+				other++
+				if a.Notify {
+					otherN++
+				}
+			}
+		}
+		share := "-"
+		if usefulN+otherN > 0 {
+			share = fmt.Sprintf("%.0f%%", 100*float64(usefulN)/float64(usefulN+otherN))
+		}
+		unsteady := "-"
+		if runs > 1 {
+			n := 0
+			for _, ns := range notifies {
+				if slices.Contains(ns, true) && slices.Contains(ns, false) {
+					n++
+				}
+			}
+			unsteady = fmt.Sprintf("%d of %d", n, len(notifies))
+		}
+		slices.Sort(took)
+		median := "-"
+		if len(took) > 0 {
+			median = took[len(took)/2].Round(time.Second).String()
+		}
+		fmt.Fprintf(tw, "%s\t%d of %d\t%d of %d\t%s\t%s\t%d\t%s\t%s\n", v.Name, usefulN, useful, otherN, other, share, unsteady, failed,
+			formatTokens(tokens), median)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(w, "\nEach case's answers, one per run; ! means it would notify:")
+	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	header := "CASE\tLABEL\tSTORED"
+	for _, v := range set {
+		header += "\t" + strings.ToUpper(v.Name)
+	}
+	fmt.Fprintln(tw, header+"\tTITLE")
+	for _, c := range cases {
+		f := c.finding
+		label := labelNames[f.Feedback]
+		if label == "" {
+			label = "-"
+		}
+		stored := short(f.Verdict.Verdict, f.Verdict.Severity, f.Notified || f.Notifiable(minSeverity))
+		row := fmt.Sprintf("%s\t%s\t%s", f.Short(), label, stored)
+		for _, v := range set {
+			var cells []string
+			for _, a := range answers {
+				if a.Variant != v.Name || a.Finding != f.Short() {
+					continue
+				}
+				if a.Verdict == nil {
+					cells = append(cells, "failed")
+					continue
+				}
+				cells = append(cells, short(a.Verdict.Verdict, a.Verdict.Severity, a.Notify))
+			}
+			row += "\t" + strings.Join(cells, " ")
+		}
+		title := f.Verdict.Title
+		if len(title) > 60 {
+			title = title[:60] + "…"
+		}
+		fmt.Fprintln(tw, row+"\t"+title)
+	}
+	return tw.Flush()
+}
+
+// short writes a verdict for the grid, such as anomaly/warning!, with ! when it would notify.
+func short(verdict, severity string, notify bool) string {
+	s := verdict + "/" + severity
+	if notify {
+		s += "!"
+	}
+	return s
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// formatTokens writes a token count briefly, such as 312k.
+func formatTokens(n int) string {
+	if n >= 10_000 {
+		return fmt.Sprintf("%dk", (n+500)/1000)
+	}
+	return fmt.Sprint(n)
+}

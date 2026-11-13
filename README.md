@@ -15,6 +15,7 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 | `detective investigate` | Asks the LLM what happened to something over a time window, such as `-entity host=web1 -from "2026-11-05 14:00" "why was it slow?"`. It starts from what Detective stored and uses the same read-only tools as triage. |
 | `detective findings` | Lists recent findings: verdict, severity, whether they were notified, and their feedback. `-show ID` prints one in full, with the evidence the LLM saw and what the verifier dropped. |
 | `detective feedback` | Records a finding as `useful`, `noise` or `wrong-cause`, with an optional note. The web UI does the same. Triage of the same problem later, the same signal on the same thing by any detector, sees the label, not the note. |
+| `detective eval` | Judges the labelled findings again with other models, endpoints or prompts, and scores each against the labels. See [Comparing models and prompts](#comparing-models-and-prompts). |
 | `detective serve` | Serves the API and, with `-web-ui`, the web UI over a store, without watching anything: for browsing a copy of a store, and for developing the UI. |
 | `detective check` | Connects to every configured backend and reports each step: DNS, TCP, TLS, client certificate, authentication, API path. Then probes optional features (Loki patterns, span metrics, TraceQL metrics), history depth, scrape interval, Grafana datasources and permissions, and which Alertmanager receiver each severity would reach. Exits non-zero on any failure. |
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
@@ -58,6 +59,18 @@ Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/pro
 **Restarts.** Detective saves each signal's baseline history in `/data` (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when `/data` is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB.
 
 The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
+
+## Comparing models and prompts
+
+`detective eval` takes the findings people gave feedback on and asks each variant to judge them again. Useful findings should notify; noise and wrong-cause ones shouldn't. For each variant it reports how many useful findings would notify, how many of the others would, the useful share (D5's: of the answers that would notify, how many are on useful findings), and the tokens and time it took; then every case's answers side by side.
+
+- **Variants** come from a file given with `-variants`, such as [`deploy/eval-variants.example.yaml`](deploy/eval-variants.example.yaml): the config's model, another model on the same endpoint (`model`), another provider (a whole `llm` section, as in the config) or another prompt (`prompt`, a file). Without `-variants`, the config's `llm` is the one variant.
+- **By default** each variant judges the stored evidence of each case, the tool answers included, in one request with no tools: every variant sees the same evidence, and none sees an earlier verdict. It needs only the store and the models.
+- **`-live`** triages each case again as it looked when the live loop triaged it: today's evidence, and tools that see nothing later. It reads the stack as `backtest -triage` does, and also measures how well a model uses the tools.
+- **`-runs N`** judges each case N times. Models answer the same question differently from one time to the next; the unsteady column counts the cases whose answers disagreed on notifying.
+- `-cases` names findings to judge, labelled or not; `-since` keeps the recent ones; `-out` writes every answer as JSON lines.
+
+The evidence goes to every variant's endpoint, redacted again with the config's current masks, which may cover more than when it was stored. Labelling findings in the web UI over time is what gives the comparison its weight.
 
 ## Logging
 

@@ -40,6 +40,7 @@ var commands = []command{
 	{"investigate", "ask the LLM what happened to something over a time window", runInvestigate},
 	{"findings", "list findings, or show one in full with its evidence", runFindings},
 	{"feedback", "record whether a finding was useful, noise or the wrong cause", runFeedback},
+	{"eval", "judge labelled findings again with other models or prompts, and score them against the labels", runEval},
 	{"serve", "serve the API and web UI over a store, without watching anything", runServe},
 	{"inject", "push a synthetic shop's telemetry with faults to an OTLP endpoint, for demos and tests", runInject},
 	{"version", "print the version", runVersion},

@@ -18,7 +18,7 @@ func (t *Triager) StartTriage(ctx context.Context, c correlate.Candidate, opts .
 	if span.IsRecording() {
 		span.SetAttributes(tracing.GenAIOperation.String("invoke_agent"), tracing.GenAIAgent.String("triage"),
 			tracing.GenAIModel.String(t.model), tracing.Candidate.String(c.ID), tracing.CandidateName.String(c.Title),
-			attribute.Int("detective.signals", len(c.Signals)), attribute.String("detective.prompt", TriagePrompt))
+			attribute.Int("detective.signals", len(c.Signals)), attribute.String("detective.prompt", t.promptName))
 	}
 	return ctx, span
 }

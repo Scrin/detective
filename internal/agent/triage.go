@@ -114,14 +114,27 @@ type Triager struct {
 	card     string
 	tools    *Tools
 	redact   *redact.Redactor
+	// prompt is the system prompt, and promptName the version findings record: the built-in ones unless replaced.
+	prompt, promptName string
 	// Log, when set, gets each triage's start, tool calls and verifier problems at DEBUG.
 	Log *slog.Logger
 }
 
 // NewTriager returns a triager with cfg's main model. card is the system card, if there is one.
 func NewTriager(c Chatter, cfg *config.LLM, tools *Tools, r *redact.Redactor, card string) *Triager {
-	return &Triager{llm: c, model: cfg.Model, features: cfg.Features, rounds: cfg.MaxToolRounds, card: card, tools: tools, redact: r}
+	return &Triager{
+		llm: c, model: cfg.Model, features: cfg.Features, rounds: cfg.MaxToolRounds, card: card, tools: tools, redact: r,
+		prompt: triagePrompt, promptName: TriagePrompt,
+	}
 }
+
+// UsePrompt replaces the built-in triage prompt with text, which cases record as name: for trying a prompt out.
+func (t *Triager) UsePrompt(text, name string) {
+	t.prompt, t.promptName = text, name
+}
+
+// PromptName is the version of the triage prompt cases record.
+func (t *Triager) PromptName() string { return t.promptName }
 
 // Model returns the model that triages.
 func (t *Triager) Model() string { return t.model }
@@ -129,8 +142,8 @@ func (t *Triager) Model() string { return t.model }
 // Triage asks the model about candidate c, with the evidence in p, and verifies the answer. The case is returned
 // with whatever happened, including when err isn't nil.
 func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, maxLLM config.Severity) (*Case, error) {
-	cs := &Case{Candidate: c.ID, Model: t.model, Prompt: TriagePrompt, Pack: p}
-	system := triagePrompt
+	cs := &Case{Candidate: c.ID, Model: t.model, Prompt: t.promptName, Pack: p}
+	system := t.prompt
 	if t.card != "" {
 		system += "\nAbout this environment:\n" + t.redact.String(t.card)
 	}

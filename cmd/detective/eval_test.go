@@ -1,0 +1,136 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/store"
+)
+
+// judgeLLM answers chat requests as an OpenAI-compatible endpoint would. Model a calls a disk filling an anomaly and
+// anything else expected; model b calls everything an anomaly. It records the evidence each request sent.
+type judgeLLM struct {
+	mu       sync.Mutex
+	evidence []string
+}
+
+func (j *judgeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	user := req.Messages[1].Content
+	j.mu.Lock()
+	j.evidence = append(j.evidence, user)
+	j.mu.Unlock()
+	verdict, severity := "expected", "info"
+	if req.Model == "b" || strings.Contains(user, "disk") {
+		verdict, severity = "anomaly", "warning"
+	}
+	content, _ := json.Marshal(map[string]any{
+		"verdict": verdict, "severity": severity, "confidence": "high", "title": "judged", "summary": "Judged.",
+		"causes": []map[string]any{{"text": "As the signal says.", "evidence": []string{"E1"}, "quotes": []string{"above its usual"}}}, "next_checks": []string{},
+	})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": string(content)}, "finish_reason": "stop"}},
+		"usage":   map[string]int{"prompt_tokens": 1000, "completion_tokens": 100},
+	})
+}
+
+func TestEval(t *testing.T) {
+	dir := t.TempDir()
+	llm := &judgeLLM{}
+	srv := httptest.NewServer(llm)
+	defer srv.Close()
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(dir, "detective.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Minute)
+	for i, c := range []struct{ name, summary, feedback string }{
+		{"disk", "disk use on web1 far above its usual level", finding.Useful},
+		{"logs", "log lines from web1 far above its usual rate", finding.Noise},
+		{"cpu", "CPU of web1 far above its usual level", ""},
+	} {
+		start := t0.Add(time.Duration(i) * time.Hour)
+		cand := correlate.Candidate{
+			ID: c.name + "@1", Fingerprint: c.name, Start: start, End: start.Add(10 * time.Minute), Title: c.summary,
+			Signals: []detect.Signal{{ID: c.name, Start: start, Summary: c.summary}},
+		}
+		cs := &agent.Case{Candidate: cand.ID, Model: "first", Prompt: "triage/1", Pack: &agent.Pack{Candidate: cand.ID, Items: []agent.Evidence{
+			{ID: "E1", Kind: "signal", Title: c.summary, Text: c.summary},
+		}}, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: c.name + " anomaly", Summary: "S."}}
+		if err := st.SaveCandidate(ctx, cand, 0, start); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveFinding(ctx, finding.New(cand, cs), cs, start); err != nil {
+			t.Fatal(err)
+		}
+		if c.feedback != "" {
+			if err := st.SetFeedback(ctx, cand.ID, c.feedback, "", start.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	st.Close()
+	cfgPath := filepath.Join(dir, "detective.yaml")
+	writeFile(t, cfgPath, fmt.Sprintf("data_dir: %s\nllm: { base_url: %s/v1, model: a, requests_per_minute: 0, features: { tools: native, response_format: json_schema } }\n", dir, srv.URL))
+	variants := filepath.Join(dir, "variants.yaml")
+	writeFile(t, variants, "variants:\n  - name: careful\n  - model: b\n")
+
+	var out bytes.Buffer
+	if err := runEval(ctx, []string{"-config", cfgPath, "-variants", variants, "-runs", "2"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(strings.Fields(out.String()), " ")
+	// The labelled cases only: careful notifies the useful one and not the noise; b notifies both.
+	for _, want := range []string{
+		"Judged 2 cases (1 useful, 1 noise, 0 wrong cause, 0 without feedback) from the stored evidence, judged again, 2 runs each.",
+		"careful 2 of 2 0 of 2 100% 0 of 2 0 4400",
+		"b 2 of 2 2 of 2 50% 0 of 2 0 4400",
+		"noise anomaly/warning! expected/info expected/info anomaly/warning! anomaly/warning! logs anomaly",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "cpu anomaly") {
+		t.Errorf("an unlabelled finding was judged:\n%s", got)
+	}
+	if len(llm.evidence) != 8 || !strings.Contains(llm.evidence[0], "E1 [signal] disk use on web1") {
+		t.Errorf("%d requests; first evidence %q", len(llm.evidence), llm.evidence[0])
+	}
+
+	// Naming a finding judges it, labelled or not.
+	out.Reset()
+	if err := runEval(ctx, []string{"-config", cfgPath, "-cases", finding.Finding{ID: "cpu@1"}.Short()}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 without feedback") || !strings.Contains(out.String(), "cpu anomaly") {
+		t.Errorf("named case:\n%s", out.String())
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

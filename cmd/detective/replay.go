@@ -44,16 +44,51 @@ type replayed struct {
 	Error     string         `json:"error,omitempty"`
 }
 
-// replayTriage triages up to n of the backtest's candidates as each looked when the live loop would have triaged it:
-// only the signals and changes known by then, and tools that see nothing later. Alerts are left out, because those
-// Alertmanager has now aren't those it had then.
+// replayTriage triages up to n of the backtest's candidates as each looked when the live loop would have triaged it.
 func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
 	split func(name, label string) (string, bool), cands []correlate.Candidate, n int, progress io.Writer,
 ) ([]replayed, error) {
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
 	}
-	client, err := llm.New(cfg.LLM, clock.Real{})
+	rp, err := newReplayer(cfg, cfg.LLM, eps, sources, lines, split)
+	if err != nil {
+		return nil, err
+	}
+	picked := pick(cands, n)
+	var out []replayed
+	for i, c := range picked {
+		r := rp.triage(ctx, c, cands)
+		out = append(out, r)
+		verdict := r.Error
+		if r.Finding != nil {
+			verdict = r.Finding.Verdict.Verdict + " " + r.Finding.Verdict.Severity + ": " + r.Finding.Verdict.Title
+		}
+		calls := 0
+		if r.Case != nil {
+			calls = r.Case.ToolCalls
+		}
+		fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", i+1, len(picked), r.Took.Round(time.Second), calls, verdict)
+	}
+	return out, nil
+}
+
+// replayer triages candidates of the past as each looked when the live loop would have triaged it: only the signals
+// and changes known by then, evidence gathered as of then, and tools that see nothing later. Alerts are left out,
+// because those Alertmanager has now aren't those it had then.
+type replayer struct {
+	cfg     *config.Config
+	triager *agent.Triager
+	builder *agent.Builder
+	// at is the time being replayed, which the tools take as now.
+	at time.Time
+}
+
+// newReplayer sets up replays with the model in llmCfg.
+func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
+	split func(name, label string) (string, bool),
+) (*replayer, error) {
+	client, err := llm.New(llmCfg, clock.Real{})
 	if err != nil {
 		return nil, err
 	}
@@ -62,59 +97,64 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	if err != nil {
 		return nil, err
 	}
-	card := ""
-	if cfg.SystemCard != "" {
-		b, err := os.ReadFile(cfg.SystemCard)
-		if err != nil {
-			return nil, err
-		}
-		card = string(b)
+	card, err := systemCard(cfg)
+	if err != nil {
+		return nil, err
 	}
-	var at time.Time
-	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return at }, Location: cfg.Location}
+	r := &replayer{cfg: cfg}
+	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location}
 	if eps.Tempo != nil {
 		tools.Tempo = tempo.New(eps.Tempo)
 	}
-	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
-	triager.Log = component(logging.Triage)
-	builder := &agent.Builder{
+	r.triager = agent.NewTriager(client, llmCfg, tools, red, card)
+	r.triager.Log = component(logging.Triage)
+	r.builder = &agent.Builder{
 		Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
 	}
-	picked := pick(cands, n)
-	var out []replayed
-	for i, c := range picked {
-		at = c.Start.Add(replaySettle)
-		if !c.End.IsZero() && c.End.Before(at) {
-			at = c.End
-		}
-		c = asOf(c, at)
-		var others []correlate.Candidate
-		for _, o := range cands {
-			if o.ID != c.ID && !o.Start.After(at) && (o.End.IsZero() || o.End.After(at)) {
-				others = append(others, asOf(o, at))
-			}
-		}
-		started := time.Now()
-		tctx, span := triager.StartTriage(ctx, c)
-		pack := builder.Build(tctx, c, others, at)
-		cs, err := triager.Triage(tctx, c, pack, cfg.Notify.Alertmanager.LLMMaxSeverity)
-		agent.EndTriage(span, cs, err)
-		r := replayed{Candidate: c.ID, At: at, Case: cs, Took: time.Since(started)}
-		if err != nil {
-			r.Error = err.Error()
-		} else {
-			f := finding.New(c, cs)
-			f.TraceID = tracing.TraceID(tctx)
-			r.Finding = &replayFinding{Finding: f, Notify: f.Notifiable(cfg.Notify.Alertmanager.MinSeverity)}
-		}
-		out = append(out, r)
-		verdict := r.Error
-		if r.Finding != nil {
-			verdict = r.Finding.Verdict.Verdict + " " + r.Finding.Verdict.Severity + ": " + r.Finding.Verdict.Title
-		}
-		fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", i+1, len(picked), r.Took.Round(time.Second), cs.ToolCalls, verdict)
+	return r, nil
+}
+
+// triage triages c as it looked when the live loop would have triaged it. Of all, those open then are its
+// neighbours.
+func (rp *replayer) triage(ctx context.Context, c correlate.Candidate, all []correlate.Candidate) replayed {
+	at := c.Start.Add(replaySettle)
+	if !c.End.IsZero() && c.End.Before(at) {
+		at = c.End
 	}
-	return out, nil
+	rp.at = at
+	c = asOf(c, at)
+	var others []correlate.Candidate
+	for _, o := range all {
+		if o.ID != c.ID && !o.Start.After(at) && (o.End.IsZero() || o.End.After(at)) {
+			others = append(others, asOf(o, at))
+		}
+	}
+	started := time.Now()
+	tctx, span := rp.triager.StartTriage(ctx, c)
+	pack := rp.builder.Build(tctx, c, others, at)
+	cs, err := rp.triager.Triage(tctx, c, pack, rp.cfg.Notify.Alertmanager.LLMMaxSeverity)
+	agent.EndTriage(span, cs, err)
+	r := replayed{Candidate: c.ID, At: at, Case: cs, Took: time.Since(started)}
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	f := finding.New(c, cs)
+	f.TraceID = tracing.TraceID(tctx)
+	r.Finding = &replayFinding{Finding: f, Notify: f.Notifiable(rp.cfg.Notify.Alertmanager.MinSeverity)}
+	return r
+}
+
+// systemCard is the configured system card's text, if there is one.
+func systemCard(cfg *config.Config) (string, error) {
+	if cfg.SystemCard == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(cfg.SystemCard)
+	if err != nil {
+		return "", fmt.Errorf("system_card: %w", err)
+	}
+	return string(b), nil
 }
 
 // pick chooses up to n candidates spread evenly over the list, which is in time order.

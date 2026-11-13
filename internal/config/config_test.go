@@ -353,3 +353,45 @@ func TestScopeMasks(t *testing.T) {
 		t.Errorf("mask = %q", got)
 	}
 }
+
+func TestLoadVariants(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "variants.yaml")
+	if err := os.WriteFile(path, []byte(`
+variants:
+  - name: current
+  - model: smaller-model
+    prompt: prompts/candidate.md
+  - name: elsewhere
+    llm: { base_url: https://llm.example.com/v1, model: big, api_key_file: keys/other, features: { tools: native, response_format: json_schema } }
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := &config.LLM{BaseURL: "https://inference.example.com/v1", Model: "main-model"}
+	vs, err := config.LoadVariants(path, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 3 || vs[0].Name != "current" || vs[0].LLM.Model != "main-model" || vs[1].Name != "smaller-model" ||
+		vs[1].LLM.BaseURL != base.BaseURL || vs[1].Prompt != filepath.Join(dir, "prompts/candidate.md") {
+		t.Fatalf("variants = %+v", vs)
+	}
+	if l := vs[2].LLM; l.BaseURL != "https://llm.example.com/v1" || l.HTTPConfig.Authorization == nil ||
+		l.HTTPConfig.Authorization.CredentialsFile != filepath.Join(dir, "keys/other") || l.MaxToolRounds != config.DefaultMaxToolRounds {
+		t.Errorf("a variant's own llm: %+v", l)
+	}
+	if base.Model != "main-model" {
+		t.Error("a variant changed the config's llm")
+	}
+	for _, bad := range []string{
+		"variants: []\n", "variants: [{ name: a }, { name: a }]\n", "variants: [{ temperature: 0.2 }]\n",
+		"variants: [{ model: x, llm: { base_url: https://x, model: y } }]\n",
+	} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.LoadVariants(path, base); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}

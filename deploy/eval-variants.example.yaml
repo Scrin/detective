@@ -1,0 +1,18 @@
+# Variants for `detective eval -variants`: the ways of triaging to compare on the labelled findings. Paths are
+# relative to this file.
+variants:
+  - name: current # the config's llm, as it is
+
+  - model: smaller-model # the config's llm with another model
+
+  - name: current-candidate-prompt
+    prompt: prompts/triage-candidate.md # a triage prompt to try instead of the built-in one
+
+  - name: other-provider # a whole llm section, as in the config
+    llm:
+      base_url: https://llm.example.com/v1
+      model: provider/model-name
+      api_key_file: secrets/other_provider_key
+      features: { tools: native, response_format: json_schema } # from `detective probe`
+      requests_per_minute: 30
+      timeout: 5m
