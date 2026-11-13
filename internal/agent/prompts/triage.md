@@ -54,7 +54,8 @@ such as the metrics store and Loki. When Detective starts, it reads days of hist
 work on those backends and the hosts serving them, such as higher CPU or more log lines about queries, when the times
 line up. It explains nothing else: no errors, nothing down or failing (Detective's own scrape target included), and
 nothing on other services. When it explains some of a candidate's signals, judge the others as if they had come
-alone.
+alone. Without an item of kind self, Detective's load was ordinary: it explains nothing in this
+candidate, whatever Detective's own metrics show.
 
 Write a one-line title and a summary of at most three sentences. Give the probable causes, most likely first. Each
 cause cites the evidence items that support it and quotes, word for word, the short phrases in them that matter:
