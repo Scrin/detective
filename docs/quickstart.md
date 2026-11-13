@@ -1,0 +1,245 @@
+# Quickstart
+
+This sets up Detective with Docker Compose against your own stack, in shadow mode: it finds and judges anomalies,
+shows them as Grafana annotations and in its web UI, and notifies nobody until you've seen enough of them to trust
+it. Setting up takes about half an hour; deciding when to turn notifications on takes a week or two of reviewing.
+
+Every key used here is described in the [configuration reference](configuration.md).
+
+## Try it on a demo stack first
+
+From a clone of the repository:
+
+```sh
+docker compose -f deploy/dev/compose.yaml up --build
+```
+
+This runs `grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one container), a synthetic shop that sends
+logs, metrics and traces with a fault every half hour, and Detective watching it. Grafana is at
+<http://localhost:3000> (admin/admin) and Detective's web UI at <http://localhost:8080>. Without an LLM, Detective
+shows what it detects as candidates; to see triage too, uncomment the `llm` block in
+[`deploy/dev/detective.yaml`](../deploy/dev/detective.yaml) and point it at an endpoint.
+
+## 1. What you need
+
+- **A metrics store with history**, with a Prometheus-compatible query API: Mimir, Thanos, Cortex or a Prometheus
+  that keeps its data. Detective learns what's usual from the store's own history, two weeks by default, so it has
+  nothing to learn before it starts. A Prometheus that keeps only hours isn't enough; with less than two weeks, set
+  `detect.baseline_days` to what you have.
+- **Optional, each adding something:**
+  - Loki: log scopes, with log volume, new error messages and known failure signatures;
+  - Tempo: traces as evidence for triage;
+  - Grafana: annotations on dashboards, links into Explore, and a way to reach the other backends with one token;
+  - Alertmanager: notifications;
+  - an OpenAI-compatible LLM endpoint: triage. Without one, Detective still detects and groups signals into
+    candidates, but nothing judges them and nothing notifies.
+- **Docker with Compose.** The image is `ghcr.io/scrin/detective`, for amd64 and arm64.
+
+## 2. Credentials
+
+Detective only reads, except for writing Grafana annotations and posting alerts. Give it its own credentials:
+
+| Backend | What it needs |
+|---|---|
+| Metrics store, Loki, Tempo | Read access to their query APIs, with whatever they use: Basic auth, a Bearer token, client certificates, OAuth2 |
+| Grafana | A Viewer service account token. For annotations, an Editor token as well, or one Editor token for both |
+| Alertmanager | Posting alerts, and reading alerts and silences, which triage uses as evidence |
+| LLM | An API key |
+
+Put each secret in a file of its own under `secrets/`. Detective reads them from files, and reads them again when
+they change, so rotating one needs no restart. The image runs as UID 65532, so the files must be readable by it
+(`chmod 644`). For files only you may read, run the container as your own user instead, with a data directory that
+user can write: the README's [Running](../README.md#running) section shows how.
+
+To reach the backends through Grafana instead, with its Viewer token only, give each source a
+`grafana_datasource_uid` instead of a `url`.
+
+## 3. A first configuration
+
+Start with the metrics store alone. `detective.yaml`:
+
+```yaml
+timezone: Europe/London # where your schedules run: nightly jobs and backups make the usual range by time of day
+
+sources:
+  prometheus:
+    url: https://metrics.example.com/prometheus # the query API's base, as Grafana's datasource has it
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/metrics_password }
+```
+
+`compose.yaml`, next to it:
+
+```yaml
+services:
+  detective:
+    image: ghcr.io/scrin/detective:edge # pin a release (v1.2.3) or a build (sha-…) in production
+    restart: unless-stopped
+    volumes:
+      - ./detective.yaml:/etc/detective/detective.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - detective-data:/data # findings, feedback and saved history: keep it
+    ports:
+      - "8080:8080"
+
+volumes:
+  detective-data:
+```
+
+Check every connection:
+
+```sh
+docker compose run --rm detective check
+```
+
+It reports each step to each backend (DNS, TCP, TLS, authentication, the API), then what Detective can use there:
+history depth, scrape interval, span metrics, Grafana's datasources and permissions. Anything that fails says what
+to change. It exits non-zero until everything works.
+
+## 4. Map your entities
+
+Detective groups series and log streams into entities: a scope (a host or cluster), a group (a project or
+namespace) and a workload (a container or service). It reads them from labels:
+
+```sh
+docker compose run --rm detective discover
+```
+
+It lists the entities it finds in each backend, suggests a preset (`kubernetes`, `compose` or `prometheus`) and the
+label lists to add to it, and flags entities that are labelled differently in different backends. Add what it
+suggests:
+
+```yaml
+entities:
+  preset: compose
+  partition_labels: [availability_zone] # labels that tell HA replicas apart, if you have them
+```
+
+## 5. Logs, traces and Grafana
+
+Logs are analysed only for the scopes you list, so you choose what Detective reads, and what it may send to the LLM:
+
+```yaml
+sources:
+  loki:
+    url: https://logs.example.com
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/logs_password }
+  tempo:
+    url: https://traces.example.com
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/traces_password }
+  grafana:
+    url: https://grafana.example.com
+    http_config:
+      authorization: { credentials_file: /run/secrets/grafana_token }
+    annotations_http_config:
+      authorization: { credentials_file: /run/secrets/grafana_annotations_token }
+
+scopes:
+  - name: platform
+    logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
+    mask: [ip, email, url] # replaced with placeholders before anything reaches the LLM
+```
+
+Secrets are always masked. A scope's `mask` and `mask_patterns` add what else to hide, such as users' addresses and
+the links they share; every scope's masks apply to everything the LLM sees. Run `check` again.
+
+## 6. Connect the LLM
+
+```yaml
+llm:
+  base_url: https://inference.example.com/v1
+  api_key_file: /run/secrets/llm_api_key
+  model: example-model
+  requests_per_minute: 10 # the provider's limit
+```
+
+Then ask the endpoint what it supports:
+
+```sh
+docker compose run --rm detective probe
+```
+
+It tries plain answers, structured output, native tool calls and thinking, and suggests the `features` to set; for
+a model that thinks, it says how to turn thinking off with `extra_body`. A model that does native tool calls and `json_schema` output triages
+best; without them, Detective falls back to a JSON protocol in the prompt.
+
+What the LLM gets is an evidence pack: the signals and their recent values, log lines from your scopes, changes,
+alerts and earlier findings, all redacted as above. Pick a provider whose terms suit that. A `system_card`, a short
+Markdown file about your environment (what depends on what, schedules, known noise), helps it judge.
+
+## 7. See what it would have found
+
+Before running live, replay the last week:
+
+```sh
+docker compose run --rm detective backtest
+docker compose run --rm detective backtest -from 2026-11-01 -to 2026-11-08 -triage 5
+```
+
+It runs the detectors over history and lists the candidates they would have raised, per day; `-triage 5` also judges
+five of them, spread over the period, as each looked when it opened. Ten to twenty candidates a day on a small stack
+is usual. If one signal makes most of them, skip it (`detect.disable`) or replace it with your own version of it
+(`custom_signals`).
+
+## 8. Run it in shadow mode
+
+```sh
+docker compose up -d
+```
+
+Shadow mode is the default: findings are stored and annotated in Grafana, and nothing goes to Alertmanager. The
+first start reads two weeks of history, which takes a few minutes; later starts read only what's new.
+
+Turn the web UI on to review what it finds:
+
+```yaml
+server:
+  web_ui: true
+  auth:
+    basic_auth: { username: admin, password_file: /run/secrets/ui_password } # or an authenticating proxy in front
+```
+
+Anyone who reaches the UI can read findings, evidence included, so protect it unless it's on a trusted network. The
+README's [Web UI](../README.md#web-ui) section has the options.
+
+Watch Detective itself: scrape `/metrics`, load
+[`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import
+[`deploy/grafana/detective.json`](../deploy/grafana/detective.json) into Grafana.
+
+## 9. Review the findings
+
+In the web UI, open each finding and mark it: **useful** (key 1) when it was worth someone's attention, **noise**
+(2) when it wasn't, **wrong cause** (3) when the explanation was wrong. Triage sees these labels the next time the
+same problem comes up. The **Overview** shows what turning notifications on would mean: how many findings a day
+would notify, and how many of those were useful.
+
+## 10. Turn notifications on
+
+When the overview looks right to you, add your Alertmanagers and leave shadow mode:
+
+```yaml
+alertmanagers: # every member of the cluster
+  - url: https://alertmanager.example.com/
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/alertmanager_password }
+
+server:
+  external_url: https://detective.example.com # alerts and annotations link to the finding's page (needs web_ui)
+
+notify:
+  shadow: false
+  alertmanager:
+    max_per_day: 5 # a hard cap
+```
+
+`detective check` shows which receiver each severity would reach. Alerts are named `DetectiveFinding` and carry a
+`severity` (`critical`, `warning` or `info`, or your own values with `severity_labels`), the entity's labels and a
+short `finding` ID; route them as you route any alert.
+
+## Next
+
+- The [configuration reference](configuration.md): every key, its default and what it does.
+- [Comparing models and prompts](../README.md#comparing-models-and-prompts), with the findings you've labelled.
+- [Logging](../README.md#logging) and [tracing](../README.md#tracing), to see what Detective does.

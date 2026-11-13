@@ -1,0 +1,291 @@
+# Configuration reference
+
+Detective reads one YAML file: `detective.yaml` in the working directory, or the file `-config` names. In the image
+it's `/etc/detective/detective.yaml`. [`deploy/detective.example.yaml`](../deploy/detective.example.yaml) shows every
+section with comments; this page describes every key.
+
+- **Strict:** an unknown key is an error, and so is a value out of range. The error names the key and says what's
+  wrong. `detective check` reads the file as `run` does, and then tries every connection.
+- **Paths:** file paths, such as secrets and certificates, are relative to the configuration file's directory.
+- **Durations** are written as Prometheus writes them: `30s`, `5m`, `1h`, `1d`.
+- **Secrets** come from files, never from the file itself. They're read again when they change, so rotating one
+  needs no restart.
+- **`http_config`:** every outbound connection takes Prometheus's
+  [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block:
+  `basic_auth`, `authorization`, `oauth2`, `tls_config` (client certificates and CAs), `http_headers`, `proxy_url`
+  and the rest, in any combination. Without one, a connection has no credentials and verifies TLS against the
+  system's CAs.
+
+Only `sources.prometheus` is required to run. Everything else adds something, and the defaults are what this page
+lists.
+
+## Top level
+
+| Key | Default | What it does |
+|---|---|---|
+| `timezone` | `UTC` | Where the environment's schedules run, as an IANA name such as `Europe/London`. Baselines compare each moment with the same time of day on earlier days in this zone. |
+| `data_dir` | `/data` | Where Detective keeps its SQLite store: candidates, findings, feedback, log templates and the history it saved for restarts. It must be writable and outlive the container. |
+| `system_card` | none | A Markdown or text file about the environment that triage reads: services and what depends on what, schedules such as backups, known noise, what matters most. Redacted like everything else the LLM sees. |
+
+## `server`
+
+Detective's own HTTP server: `/healthz` (always open), `/metrics`, the API under `/api/` and, with `web_ui`, the
+web UI on every other path.
+
+| Key | Default | What it does |
+|---|---|---|
+| `server.listen` | `:8080` | Address to listen on, as `host:port`. |
+| `server.tls.cert_file` | none | Serve HTTPS with this certificate. Both files are read again when they change. |
+| `server.tls.key_file` | none | The certificate's key. Required with `cert_file`. |
+| `server.tls.client_ca_file` | none | Also require client certificates signed by this CA, except on `/healthz`. |
+| `server.auth.basic_auth.username` | none | Require Basic auth with this user on `/api`, the web UI and, unless `metrics_auth` is false, `/metrics`. |
+| `server.auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
+| `server.auth.bearer_token_file` | none | Require this Bearer token instead of Basic auth. Browsers can't send one, so the web UI then needs a reverse proxy that adds it. |
+| `server.metrics_auth` | `true` with `auth` | `false` leaves `/metrics` open for scraping while the rest needs the credential. |
+| `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See the README's [Web UI](../README.md#web-ui) section. |
+| `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
+
+## `log`
+
+| Key | Default | What it does |
+|---|---|---|
+| `log.level` | `info` | `trace`, `debug`, `info`, `notice`, `warn`, `error` or `critical`. The README's [Logging](../README.md#logging) section says what each level logs. `-log-level` overrides it. |
+| `log.format` | `json` | `json` or `text`, for `run` and `serve`. The other commands write text to stderr. |
+| `log.components` | none | Levels for single components, such as `{ llm: debug, query: trace }`, over `level`. |
+| `log.summary_every` | `1h` | How often an INFO line sums up what happened in the period. `0` turns it off. |
+
+## `tracing`
+
+Detective's own traces, sent as OTLP over HTTP. Without this section, tracing is off, unless the standard `OTEL_*`
+variables turn it on. The README's [Tracing](../README.md#tracing) section describes the spans.
+
+| Key | Default | What it does |
+|---|---|---|
+| `tracing.endpoint` | required | The OTLP/HTTP base URL, such as `https://otlp.example.com`. `/v1/traces` is appended unless it's there. |
+| `tracing.http_config` | none | Credentials and TLS for the endpoint. |
+| `tracing.timeout` | `10s` | How long one export may take. |
+| `tracing.resource_attributes` | none | Attributes describing this Detective, such as `host.name` and `deployment.environment.name`. `service.name`, `service.version` and `service.instance.id` are set unless given here. |
+| `tracing.sampling` | `1` | The share, from 0 to 1, of the traces Detective starts itself that are kept. A caller's decision, such as a reverse proxy's, is followed. |
+| `tracing.evaluation_sampling` | `1` | The share of the every-interval evaluation traces that are kept: most of the spans. |
+| `tracing.propagate` | `true` | Send W3C trace context with every request, so the backends' own spans join Detective's traces. |
+| `tracing.capture_llm_content` | `true` | Record the messages sent to the LLM, redacted as they were sent, and its replies, on the spans. |
+
+## `sources`
+
+The backends Detective reads. Each of Loki, the metrics store and Tempo is reached either directly at its `url`, or
+through Grafana's datasource proxy with `grafana_datasource_uid` and Grafana's credential.
+
+| Key | Default | What it does |
+|---|---|---|
+| `sources.<backend>.url` | — | The backend's base URL, where `<backend>` is `loki`, `prometheus` or `tempo`. For the metrics store, the base of its Prometheus API, as Grafana's datasource has it (such as `https://metrics.example.com/prometheus` for Mimir). |
+| `sources.<backend>.grafana_datasource_uid` | — | Reach the backend through this Grafana datasource instead of `url`. Needs `sources.grafana`. |
+| `sources.<backend>.http_config` | none | Credentials and TLS for the backend. Ignored through Grafana, which uses its own. Multi-tenant backends take their tenant header here: `http_headers: { X-Scope-OrgID: { values: [tenant-1] } }`. |
+| `sources.<backend>.timeout` | `30s` | How long one request may take. |
+
+- **`sources.prometheus`** is the one required source: metrics, with history for the baselines. Use the long-term
+  store, not a Prometheus that keeps a few hours.
+- **`sources.loki`** is needed for `scopes` and for custom signals in LogQL.
+- **`sources.tempo`** gives triage traces to read. Span metrics, if you have them, come from the metrics store.
+
+### `sources.grafana`
+
+Grafana gives Detective datasource lookups, annotations (read as changes, and written for candidates), links into
+Explore and, optionally, a way to reach the other backends.
+
+| Key | Default | What it does |
+|---|---|---|
+| `sources.grafana.url` | required | Where Detective reaches Grafana's API. |
+| `sources.grafana.org_id` | `1` | The org Detective works in: its datasources and annotations. |
+| `sources.grafana.http_config` | none | A Viewer credential, such as `authorization: { credentials_file: … }` with a service account token. |
+| `sources.grafana.annotations_http_config` | `http_config` | The credential that writes annotations: an Editor token in Grafana OSS. Without it, `http_config` is used, which then needs the Editor role. A credential that's refused turns annotations off, with an ERROR that says so. |
+| `sources.grafana.datasource_uids` | none | The Grafana datasource of a source (`loki`, `prometheus`, `tempo`), for links. Only needed where Grafana reaches a backend at another URL than Detective does. |
+| `sources.grafana.links.url` | `url` | Where people's browsers reach Grafana, when that isn't `url`. |
+| `sources.grafana.links.org_id` | `org_id` | The org links open in. |
+| `sources.grafana.links.datasource_uids` | none | Each source's datasource in that org. Links into another org than the API's need them, as its token can't see that org's datasources. |
+| `sources.grafana.timeout` | `30s` | How long one request may take. |
+
+## `alertmanagers`
+
+Every member of the Alertmanager cluster: findings go to each, as Prometheus sends alerts. Triage also reads the
+first one that answers for the alerts and silences on a candidate's entities.
+
+| Key | Default | What it does |
+|---|---|---|
+| `alertmanagers[].url` | required | The Alertmanager's base URL, with its route prefix or a proxy's path prefix, such as `https://am.example.com/alertmanager/`. |
+| `alertmanagers[].http_config` | none | Credentials and TLS. |
+| `alertmanagers[].timeout` | `30s` | How long one request may take. |
+
+## `entities`
+
+How series, log streams and traces map onto entities: a **scope** (a host or cluster), a **group** (a project,
+namespace or job) and a **workload** (a container, unit or service). Detective groups signals into candidates by
+entity, and links changes to the candidates on the same entity. `detective discover` suggests a configuration.
+
+| Key | Default | What it does |
+|---|---|---|
+| `entities.preset` | `prometheus` | The label lists to start from: `kubernetes`, `compose` or `prometheus`. |
+| `entities.levels` | the preset's | Label lists, as `{ scope: […], group: […], workload: […] }`, that replace the preset's for every source. A level left out keeps the preset's. The first label present on a series wins. |
+| `entities.sources` | none | Label lists for one source (`loki`, `metrics` or `traces`), over `levels`, such as `{ loki: { workload: [container_name, unit, filename] } }`. |
+| `entities.partition_labels` | none | Labels that tell replicas or zones apart, such as an HA pair's: kept on the evidence, but they don't split one entity into several. |
+
+The presets:
+
+| Preset | Scope | Group | Workload | Traces (scope, group, workload) |
+|---|---|---|---|---|
+| `kubernetes` | `cluster` | `namespace` | `container`, `pod`, `service_name` | `k8s.cluster.name`; `k8s.namespace.name`, `service.namespace`; `service.name` |
+| `compose` | `host` | `compose_project`, `job` | `container_name`, `compose_service`, `unit`, `syslog_identifier`, `app_name`, `service_name`, `filename` | `host.name`; `service.namespace`; `service.name` |
+| `prometheus` | `cluster` | `job` | `instance` | none; `service.namespace`; `service.name` |
+
+## `detect`
+
+| Key | Default | What it does |
+|---|---|---|
+| `detect.interval` | `1m` | How often signals are evaluated; at least `10s`. Raised to the metrics store's scrape interval when that's longer. |
+| `detect.lag` | `1m` | How far behind now evaluation runs, so samples still on their way through remote write have landed. |
+| `detect.baseline_days` | `14` | How many earlier days the baselines use, from 2 to 90. Detective reads them from the metrics store and Loki, so it needs that much history. |
+| `detect.threshold` | `6` | The robust z-score a value must reach, against the usual range at this time of day, to deviate; at least 2. A signal that's already open stays open at half of it. |
+| `detect.persist` | `5` | How many evaluations in a row a condition must hold to open or close a signal. |
+| `detect.horizon` | `24h` | How far ahead saturation forecasts look: a disk that fills later than this isn't a signal yet. |
+| `detect.critical_within` | `4h` | A forecast to full this close is critical on its own evidence. At most `horizon`. |
+| `detect.disable` | none | Shipped signals to skip, by name. `detective backtest` shows what each finds. |
+
+### The shipped signals
+
+Detective ships a catalogue of PromQL signals for common exporters, in
+[`internal/detect/catalogue.yaml`](../internal/detect/catalogue.yaml). A signal whose metric has no series is skipped
+at start; the log (INFO `signal skipped`) and the web UI's Status page say which. A custom signal with a shipped signal's name replaces it.
+
+| Signal | What it watches | Detectors |
+|---|---|---|
+| `node_cpu` | share of the host's CPU time spent busy | deviation, shift |
+| `node_memory` | share of the host's memory in use | deviation, shift, saturation |
+| `node_disk_space` | share of a filesystem's space in use | saturation |
+| `node_disk_inodes` | share of a filesystem's inodes in use | saturation |
+| `node_disk_busy` | busiest disk's share of time doing I/O | deviation, shift |
+| `node_network_errors` | network receive and transmit errors | deviation |
+| `node_oom_kills` | processes the kernel's OOM killer ended | health |
+| `node_boot` | host boot time | restart |
+| `container_cpu` | CPU cores a container uses | deviation, shift, absence |
+| `container_memory` | a container's working-set memory | deviation, shift |
+| `container_start` | container start time | restart |
+| `kube_volume_space` | share of a persistent volume's space in use | saturation |
+| `kube_restarts` | container restarts Kubernetes counts | restart |
+| `process_start` | process start time | restart |
+| `scrape_target` | whether a scrape target exists | absence |
+| `scrape_failing` | scrape targets that are down | health |
+| `span_errors` | share of a service's requests that fail | deviation, shift |
+| `span_latency` | 95th percentile duration of a service's requests | deviation, shift |
+| `span_requests` | requests a service handles (drops only) | deviation |
+| `loki_discarded` | log lines Loki discards | health |
+| `mimir_discarded` | samples Mimir discards | health |
+| `remote_write_failed` | samples remote write failed to send | health |
+| `remote_write_lag` | how far remote write is behind | health |
+| `promtail_dropped` | log entries Promtail dropped | health |
+| `loki_write_dropped` | log entries a Loki client (Alloy, the OpenTelemetry Collector) dropped | health |
+| `otelcol_send_failed` | data the OpenTelemetry Collector failed to export | health |
+| `build_version` | a component's version, from `*_build_info` | version |
+| `container_image` | a container's image | version |
+| `kube_image` | a Kubernetes container's image | version |
+| `prometheus_reload` | Prometheus's configuration | reload |
+| `alertmanager_reload` | Alertmanager's configuration | reload |
+
+Each scope adds one more: `log_volume_<scope>`, its log lines a second per entity, watched for deviation, shift and
+absence.
+
+## `scopes`
+
+Logs are analysed only for the scopes listed here; metrics are analysed for everything. A scope's lines are read
+every evaluation for volume, new error messages, error messages far above their usual rate, and known failure
+signatures (a full disk, I/O errors, the OOM killer). Its lines are also what triage may quote to the LLM.
+
+| Key | Default | What it does |
+|---|---|---|
+| `scopes[].name` | required | A name of lower-case letters, digits, `-` and `_`. |
+| `scopes[].logs` | required | A LogQL stream selector, such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. |
+| `scopes[].mask` | none | Built-in masks to apply: `ip`, `email` and `url` (whole links, also JSON-escaped or percent-encoded inside another URL). What they match is replaced with a stable placeholder, such as `ip_3fa1`, before anything reaches the LLM. Secrets are always masked. |
+| `scopes[].mask_patterns` | none | Masks of your own, as a placeholder name and a regular expression, such as `customer_id: 'cust-[0-9]{6,}'`. |
+
+Every scope's masks apply to all text sent to the LLM, not only to that scope's lines: entity names, tool results and
+the system card included.
+
+## `custom_signals`
+
+Signals of your own, in the shipped catalogue's schema. One with a shipped signal's name replaces it.
+
+| Key | Default | What it does |
+|---|---|---|
+| `custom_signals[].name` | required | A name of lower-case letters, digits and `_`, unique among the signals. |
+| `custom_signals[].description` | none | What the value is, in a few words, such as `requests waiting in a service's queue`. Signal summaries, annotations and triage use it. |
+| `custom_signals[].promql` | — | The query. Set this or `logql`. |
+| `custom_signals[].logql` | — | A Loki metric query instead, such as `sum by (<by>) (count_over_time({job="access", status="500"}[<window>]))`. Needs `sources.loki`. |
+| `custom_signals[].requires` | none | A metric the query needs. The signal is skipped, and says why, when it has no series. |
+| `custom_signals[].detectors` | `[deviation]` | Which detectors watch it (below). |
+| `custom_signals[].direction` | `both` | Which way a change matters to deviation and shift: `up`, `down` or `both`. |
+| `custom_signals[].min_delta` | `0` | The smallest absolute change that counts, however unusual it is. For the health detector, the smallest value that counts. |
+| `custom_signals[].min_relative` | `0` | The smallest change that counts, as a factor of the usual value either way: `1` means double or half, `0.5` half again or a third less. |
+| `custom_signals[].unit` | none | How values are written: `ratio`, `bytes`, `seconds`, `cores`, `per_second` or `count`. |
+| `custom_signals[].keep` | none | Labels besides the entity's that tell series apart, such as `mountpoint` or `device`. |
+| `custom_signals[].levels` | `entities` | Label lists for this signal only, as in `entities.levels`, such as `{ workload: [service] }` for span metrics. |
+| `custom_signals[].require` | none | Drop series that don't resolve down to this level: `scope`, `group` or `workload`. |
+| `custom_signals[].limit` | — | The value that means full, for the saturation detector, such as `1` for a share. |
+| `custom_signals[].restart` | `start_time` | For the restart detector, what the value is: a `start_time` timestamp or a restart `counter`. |
+| `custom_signals[].critical` | `false` | The signal firing justifies critical severity on its own, without the LLM's judgement. |
+| `custom_signals[].version_label` | — | For the version detector, the label to watch, such as `version` or `image`. |
+
+**Placeholders.** A query may use `<by>`, replaced with the entity labels plus `keep`, and `<window>`, replaced with
+a rate window of at least four scrape intervals. `{{by}}` and `{{window}}` work too where the file isn't itself a
+template, but Ansible and Helm would take them for their own.
+
+**Detectors:**
+
+| Detector | Opens a signal when | Needs |
+|---|---|---|
+| `deviation` | the value is far outside its usual range at this time of day | |
+| `shift` | the value moved to a new level and stayed there | |
+| `saturation` | the value is forecast to reach `limit` within `detect.horizon` | `limit` |
+| `absence` | a series that reported steadily for a day stops | |
+| `restart` | something restarted 3 times within 30 minutes: a crash loop. A single restart is recorded as a change, which triage sees next to the candidates after it | `restart` |
+| `health` | the value is at least `min_delta`, for counters of errors, drops and failures | |
+| `version` | records a change of `version_label`'s value, such as a new version or image, rather than raising a signal | `version_label` |
+| `reload` | records a configuration reload, from a reload timestamp moving, rather than raising a signal | |
+
+## `llm`
+
+The one OpenAI-compatible endpoint Detective uses, for classifying log templates and for triage. Without this
+section, there's no triage: candidates are stored and annotated, and nothing notifies. `detective probe` tests the
+endpoint and suggests `features`.
+
+| Key | Default | What it does |
+|---|---|---|
+| `llm.base_url` | required | The API's base, ending before `/chat/completions`, such as `https://inference.example.com/v1`. |
+| `llm.api_key_file` | none | A file holding the API key, sent as a Bearer token. Or authenticate in `http_config` instead. |
+| `llm.model` | required | The model that triages. |
+| `llm.classify_model` | `model` | A cheaper model for classifying log templates, which is simple and frequent. |
+| `llm.requests_per_minute` | `10` | The provider's rate limit, which Detective paces its requests to. `0` turns pacing off. |
+| `llm.max_retries` | `5` | Retries after a 429 or a server error, honouring `Retry-After`. |
+| `llm.timeout` | `3m` | How long one request may take. A model that thinks needs longer. |
+| `llm.max_tool_rounds` | `3` | Rounds of read-only queries triage may make before it must answer. `0` for none. |
+| `llm.features.tools` | `prompt` | `native` for OpenAI tool calling, or `prompt` for a JSON protocol in the prompt. |
+| `llm.features.response_format` | `none` | `json_schema`, `json_object` or `none`: what the endpoint honours for a structured answer. |
+| `llm.extra_body` | none | Merged into every request body, for provider options, such as `{ chat_template_kwargs: { enable_thinking: false } }` or OpenRouter's `{ provider: { zdr: true, data_collection: deny } }`. |
+| `llm.classify_extra_body` | none | Merged over `extra_body` for classification only, such as to turn a thinking model's thinking off there alone. |
+| `llm.provider_name` | `base_url`'s host | The provider's name in traces (`gen_ai.provider.name`). |
+| `llm.http_config` | none | Proxies, TLS, or authentication other than an API key. |
+
+## `notify`
+
+| Key | Default | What it does |
+|---|---|---|
+| `notify.shadow` | `true` | Store findings and annotate them in Grafana, but send nothing to Alertmanager. Start with it on, and turn it off once the findings are worth notifying. |
+| `notify.alertmanager.min_severity` | `warning` | The lowest severity that notifies: `critical`, `warning` or `info`. Only anomalies notify, and not those of low confidence; and a candidate critical on its own evidence that the LLM hasn't judged within 30 minutes. |
+| `notify.alertmanager.llm_max_severity` | `warning` | The highest severity the LLM may give on its own judgement. Above it, severity needs deterministic evidence, such as a disk forecast to fill within `detect.critical_within`. |
+| `notify.alertmanager.max_per_day` | `5` | A hard cap on notifications in 24 hours. Findings over it are stored and logged as held back. `0` means no cap. |
+| `notify.alertmanager.severity_labels` | none | The `severity` label values your routing tree uses, if they aren't `critical`, `warning` and `info`, such as `{ critical: P1, warning: P2, info: P3 }`. |
+| `notify.alertmanager.extra_labels` | none | Labels added to every alert, such as `{ source: detective }`. Not `alertname` or `severity`, which Detective sets. |
+| `notify.grafana_annotations.tags` | `[detective]` | Tags on Detective's annotations. Annotations with these tags aren't read back as changes. |
+| `notify.grafana_annotations.disabled` | `false` | Write no annotations, but still read them as changes: for a second Detective, such as a test instance, that shares a Grafana org with one whose annotations count. |
+
+Alerts are named `DetectiveFinding`. Their labels are the severity, the entity's labels, a short `finding` ID and
+`extra_labels`; their annotations hold the title, a description, the triage's `trace_id`, an `explore_url` into
+Grafana and, with `server.external_url`, a `finding_url` to the finding's page, which is also the alert's
+`generatorURL`.

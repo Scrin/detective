@@ -40,6 +40,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/webapi`: `/api` over the store, shared by `run` and `serve`. Its golden files in `testdata` are real responses, which the web UI's tests load.
 - `internal/webui`: serves the web UI's build, embedded with `-tags embed`; without the tag there's no UI and no need for Node.
 - `web`: the web UI, a Vite project with React, TypeScript, Tailwind, React Router and TanStack Query.
+- `docs`: the quickstart and the configuration reference. A test in `internal/config` fails when the reference misses a config key or a shipped signal.
 - `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process, and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
 - `internal/agent`: what the LLM does: template classification, evidence packs, triage with tools, the verifier. Prompts are versioned files in `prompts/`.
 - `internal/redact`: secrets and personal data masked before anything reaches the LLM.

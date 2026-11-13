@@ -4,6 +4,8 @@ Detective watches an LGTM stack (Loki, Grafana, Tempo, Mimir) and reports the fe
 
 It is self-hosted: one static binary in a slim multi-arch image, one YAML file, and any OpenAI-compatible LLM endpoint.
 
+**Getting started:** the [quickstart](docs/quickstart.md) sets it up with Docker Compose, and the [configuration reference](docs/configuration.md) describes every setting.
+
 > **Status:** early development. Detection and LLM triage work: metric, log and change detectors over seasonal baselines, correlated into candidates; log templates classified by the LLM; each candidate triaged with an evidence pack and read-only tools, verified, stored and shown as a Grafana annotation and in an optional web UI, where people review them. Alertmanager notifications are built and off by default (shadow mode) while findings are reviewed.
 
 ## Commands
@@ -28,7 +30,7 @@ Every command takes `-config` (default `detective.yaml`) and `-log-level`; `-h` 
 
 ## Configuration
 
-Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Custom signals write `<by>` and `<window>` for the entity labels and the rate window, which Ansible and Helm leave alone when they template the file; the older `{{by}}` and `{{window}}` still work where the config isn't a template. Every outbound connection takes Prometheus's [`http_config`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) block, so mTLS, Basic auth, Bearer tokens, OAuth2, custom headers and proxies work as they do in scrape and remote-write configs, in any combination. Secrets come from files, which are re-read, so rotation needs no restart.
+Every key is in the [configuration reference](docs/configuration.md). Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml).
 
 ## How detection works
 
@@ -45,22 +47,13 @@ Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml). Cus
 
 ## Running
 
-```sh
-docker run -d --name detective \
-  -v "$PWD/detective.yaml:/etc/detective/detective.yaml:ro" \
-  -v "$PWD/secrets:/run/secrets:ro" \
-  -v detective-data:/data \
-  -p 8080:8080 \
-  ghcr.io/scrin/detective:edge
-```
-
-The image runs `detective run` by default. Run `detective check` first to see that every connection works.
+The [quickstart](docs/quickstart.md) runs it with Docker Compose. The image runs `detective run` by default.
 
 Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/prometheus/detective-rules.yaml): it alerts when Detective stops evaluating, its LLM requests all fail, triage falls behind, its queries fail or it can't write its store. [`deploy/grafana/detective.json`](deploy/grafana/detective.json) is a dashboard of the same metrics: what's detected and triaged, LLM use and cost, the logs read and Detective's own health. It needs only the metrics store.
 
 **Restarts.** Detective saves each signal's baseline history in `/data` (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when `/data` is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB. The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with their findings and annotations. A signal whose state wasn't saved, as after a crash, ends at the stop; when it opens again within 30 minutes, it joins its candidate instead of starting another. Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 
-The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
+The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, run it as your own user (`--user "$(id -u):$(id -g)"`, or `user:` in Compose) and give `/data` a directory that user can write.
 
 ## Comparing models and prompts
 
