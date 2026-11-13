@@ -36,7 +36,7 @@ func TestAlert(t *testing.T) {
 	})
 	f := sample()
 	now := f.Start.Add(time.Hour)
-	a := n.Alert(f, now)
+	a := n.Alert(t.Context(), f, now)
 	want := map[string]string{"alertname": "DetectiveFinding", "severity": "P2", "host": "web1", "team": "ops", "finding": f.Short()}
 	if len(a.Labels) != len(want) {
 		t.Errorf("labels = %v, want %v", a.Labels, want)
@@ -53,10 +53,10 @@ func TestAlert(t *testing.T) {
 		t.Errorf("an open finding ends at %s, want after %s so it keeps firing", a.EndsAt, now)
 	}
 	f.End = now
-	if a := n.Alert(f, now.Add(time.Minute)); !a.EndsAt.Equal(now) {
+	if a := n.Alert(t.Context(), f, now.Add(time.Minute)); !a.EndsAt.Equal(now) {
 		t.Errorf("a resolved finding ends at %s, want %s", a.EndsAt, now)
 	}
-	if !maps.Equal(n.Alert(f, now).Labels, a.Labels) {
+	if !maps.Equal(n.Alert(t.Context(), f, now).Labels, a.Labels) {
 		t.Error("labels changed between updates")
 	}
 }
@@ -99,14 +99,34 @@ func TestSendToEveryAlertmanager(t *testing.T) {
 		return alertmanager.New(ep)
 	}
 	n := finding.NewNotifier([]*alertmanager.Client{client(down.URL), client(ok.URL)}, config.NotifyAlertmanager{})
-	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(sample(), time.Now())}); err != nil {
+	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(t.Context(), sample(), time.Now())}); err != nil {
 		t.Fatalf("one Alertmanager took the alerts, yet: %v", err)
 	}
 	if len(got) != 1 || got[0].Labels["alertname"] != "DetectiveFinding" {
 		t.Errorf("received %+v", got)
 	}
 	n = finding.NewNotifier([]*alertmanager.Client{client(down.URL)}, config.NotifyAlertmanager{})
-	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(sample(), time.Now())}); err == nil {
+	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(t.Context(), sample(), time.Now())}); err == nil {
 		t.Error("no Alertmanager took the alerts, yet no error")
+	}
+}
+
+// TestAlertLinks checks that the links hook's annotations are added, empty ones left out, and that the finding's
+// page is also the alert's generatorURL.
+func TestAlertLinks(t *testing.T) {
+	n := finding.NewNotifier(nil, config.NotifyAlertmanager{})
+	n.Links = func(_ context.Context, f finding.Finding, _ time.Time) map[string]string {
+		return map[string]string{
+			finding.FindingURL: "https://detective.example.com/findings/" + f.Short(),
+			finding.ExploreURL: "",
+		}
+	}
+	f := sample()
+	a := n.Alert(t.Context(), f, f.Start)
+	if want := "https://detective.example.com/findings/" + f.Short(); a.Annotations[finding.FindingURL] != want || a.GeneratorURL != want {
+		t.Errorf("finding_url %q, generatorURL %q, want %q", a.Annotations[finding.FindingURL], a.GeneratorURL, want)
+	}
+	if _, ok := a.Annotations[finding.ExploreURL]; ok {
+		t.Error("an empty explore_url was added")
 	}
 }

@@ -80,7 +80,18 @@ func (f Finding) Short() string { return correlate.ShortID(f.ID) }
 type Notifier struct {
 	ams []*alertmanager.Client
 	cfg config.NotifyAlertmanager
+	// Links, when set, returns links for a finding's alert, by annotation name: ExploreURL and FindingURL. The
+	// finding's own page is also the alert's generatorURL.
+	Links func(ctx context.Context, f Finding, now time.Time) map[string]string
 }
+
+// Annotations that link a finding's alert elsewhere.
+const (
+	// ExploreURL opens the finding's primary signal in Grafana's Explore.
+	ExploreURL = "explore_url"
+	// FindingURL opens the finding in Detective's web UI.
+	FindingURL = "finding_url"
+)
 
 // NewNotifier returns a notifier for ams.
 func NewNotifier(ams []*alertmanager.Client, cfg config.NotifyAlertmanager) *Notifier {
@@ -91,8 +102,9 @@ func NewNotifier(ams []*alertmanager.Client, cfg config.NotifyAlertmanager) *Not
 // well within it.
 const resendFor = 10 * time.Minute
 
-// Alert is f as an alert. Its labels identify f and never change while it's open; what changes goes in annotations.
-func (n *Notifier) Alert(f Finding, now time.Time) alertmanager.Alert {
+// Alert is f as an alert. Its labels identify f and never change while it's open; what changes goes in annotations,
+// links among them.
+func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertmanager.Alert {
 	labels := map[string]string{"alertname": "DetectiveFinding", "severity": n.cfg.SeverityLabel(config.Severity(f.Verdict.Severity)), "finding": f.Short()}
 	maps.Copy(labels, f.Entity)
 	maps.Copy(labels, n.cfg.ExtraLabels)
@@ -110,6 +122,14 @@ func (n *Notifier) Alert(f Finding, now time.Time) alertmanager.Alert {
 	}
 	if f.TraceID != "" {
 		a.Annotations["trace_id"] = f.TraceID
+	}
+	if n.Links != nil {
+		for k, v := range n.Links(ctx, f, now) {
+			if v != "" {
+				a.Annotations[k] = v
+			}
+		}
+		a.GeneratorURL = a.Annotations[FindingURL]
 	}
 	return a
 }

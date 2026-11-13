@@ -89,6 +89,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.maxLLM = cfg.Notify.Alertmanager.LLMMaxSeverity
 	r.work = w
 	r.notifier = finding.NewNotifier(ams, cfg.Notify.Alertmanager)
+	r.notifier.Links = r.alertLinks
 	// The worker's traces are its own, not the start's.
 	go w.run(trace.ContextWithSpanContext(ctx, trace.SpanContext{}))
 	r.logs.triage.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
@@ -228,7 +229,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
 			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
 	default:
-		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(f, now)}); err != nil {
+		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, f, now)}); err != nil {
 			r.m.notifications.WithLabelValues("error").Inc()
 			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
 		} else {
@@ -272,7 +273,7 @@ func (r *Runner) resend(ctx context.Context, now time.Time) {
 	var alerts []alertmanager.Alert
 	for _, f := range r.findings {
 		if f.Notified {
-			alerts = append(alerts, r.notifier.Alert(*f, now))
+			alerts = append(alerts, r.notifier.Alert(ctx, *f, now))
 		}
 	}
 	if err := r.notifier.Send(ctx, alerts); err != nil {
@@ -293,7 +294,7 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 	delete(r.findings, id)
 	f.End = end
 	if f.Notified {
-		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(*f, now)}); err != nil {
+		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
 		} else {
 			r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "end", end.UTC())

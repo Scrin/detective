@@ -371,6 +371,9 @@ type Server struct {
 	// WebUI serves the web UI on every path outside /api, /metrics and /healthz, with the same auth as /api.
 	// Browsers prompt for Basic auth and offer client certificates, but can't send a Bearer token.
 	WebUI bool `yaml:"web_ui"`
+	// ExternalURL is where people reach the web UI, such as https://detective.example.com, for links to findings in
+	// notifications. It needs web_ui, and no path: the UI is served at the root of its host.
+	ExternalURL string `yaml:"external_url"`
 }
 
 // ServerTLS is the server's certificate. The files are read again when they change, so renewal needs no restart.
@@ -425,6 +428,17 @@ func (s Server) validate() error {
 		}
 		if basic && (a.BasicAuth.Username == "" || a.BasicAuth.PasswordFile == "") {
 			return errors.New("auth.basic_auth: username and password_file are both required")
+		}
+	}
+	if s.ExternalURL != "" {
+		if err := validateURL(s.ExternalURL); err != nil {
+			return fmt.Errorf("external_%w", err)
+		}
+		if u, _ := url.Parse(s.ExternalURL); strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+			return fmt.Errorf("external_url %q: the web UI is served at the root of its host, so give no path", s.ExternalURL)
+		}
+		if !s.WebUI {
+			return errors.New("external_url: links to the web UI need web_ui: true")
 		}
 	}
 	return nil
