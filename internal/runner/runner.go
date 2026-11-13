@@ -421,8 +421,8 @@ func (r *Runner) setup(ctx context.Context) error {
 		}
 	}
 
-	ectx, span := tracing.Start(ctx, "end left-open candidates")
-	err = r.endLeftOpen(ectx)
+	ectx, span := tracing.Start(ctx, "resume left-open candidates")
+	err = r.resumeLeftOpen(ectx)
 	tracing.End(span, &err)
 	if err != nil {
 		return err
@@ -618,10 +618,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	r.maybeSummarise(r.clk.Now())
 }
 
-// endLeftOpen ends the candidates an earlier run left open, which can't be continued: their signals' state is gone.
-// One whose signals had all ended ends where it was last active; one still active ends at the earlier run's last
-// evaluation. Its finding, when it has one, ends with it and stays on its annotation.
-func (r *Runner) endLeftOpen(ctx context.Context) error {
+// resumeLeftOpen puts the candidates an earlier run left open back in the correlator, with their annotations and
+// findings, so a restart doesn't split a problem into two candidates, each triaged. The signals still active at the
+// earlier run's last evaluation end there; the same signal opening again within correlate.Linger joins its
+// candidate, and a candidate whose signals don't come back ends where it was last active, as one that went quiet.
+// A notified finding goes on being sent, and is resolved when its candidate ends.
+func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	open, err := r.st.OpenCandidates(ctx)
 	if err != nil {
 		return err
@@ -630,37 +632,29 @@ func (r *Runner) endLeftOpen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cands := make([]correlate.Candidate, 0, len(open))
 	withFindings := 0
 	for _, c := range open {
-		c.End = c.LastActive
-		if c.Active() && evaluated.After(c.End) {
-			c.End = evaluated
+		cands = append(cands, c.Candidate)
+		if c.AnnotationID != 0 {
+			r.annotated[c.ID] = annotated{id: c.AnnotationID, signals: len(c.Signals)}
+			r.annIDs[c.ID] = c.AnnotationID
 		}
-		r.save(ctx, c.Candidate)
-		f, _, err := r.st.Finding(ctx, c.ID)
+		// Without its finding, the candidate's next annotation would lose the verdict, so a failed read stops the start.
+		f, err := r.st.FindingOf(ctx, c.ID)
 		switch {
 		case err == nil:
 			withFindings++
-			f.End = c.End
-			if err := r.st.SaveFinding(ctx, f, nil, r.clk.Now()); err != nil {
-				r.logs.store.WarnContext(ctx, "store", "finding", f.Short(), "err", err)
-			}
-			if c.AnnotationID != 0 {
-				r.annotateWith(ctx, c.Candidate, c.AnnotationID, &f)
-			}
-		case errors.Is(err, store.ErrNotFound):
-			if c.AnnotationID != 0 {
-				r.annotateWith(ctx, c.Candidate, c.AnnotationID, nil)
-			}
-		default:
-			// Rewriting the annotation without its finding would drop the verdict; leave it open-ended instead.
-			r.logs.store.WarnContext(ctx, "store", "candidate", c.ID, "err", err)
+			r.findings[c.ID] = &f
+		case !errors.Is(err, store.ErrNotFound):
+			return err
 		}
-		r.logs.correlate.DebugContext(ctx, "candidate left open ended", "candidate", c.ID, "end", c.End.UTC(), "signals_active", c.Active(),
-			"finding_kept", err == nil, "annotation", c.AnnotationID)
+		r.logs.correlate.DebugContext(ctx, "candidate resumed", "candidate", c.ID, "signals_active", c.Active(), "finding", err == nil,
+			"annotation", c.AnnotationID)
 	}
+	r.corr.Resume(cands, evaluated)
 	if len(open) > 0 {
-		r.logs.correlate.Info("candidates left open ended", "candidates", len(open), "with_findings", withFindings,
+		r.logs.correlate.InfoContext(ctx, "candidates resumed", "candidates", len(open), "with_findings", withFindings,
 			"evaluated_up_to", evaluated.UTC())
 	}
 	return nil

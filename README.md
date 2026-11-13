@@ -56,7 +56,7 @@ The image runs `detective run` by default. Run `detective check` first to see th
 
 Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/prometheus/detective-rules.yaml): it alerts when Detective stops evaluating, its LLM requests all fail, triage falls behind or its queries fail. [`deploy/grafana/detective.json`](deploy/grafana/detective.json) is a dashboard of the same metrics: what's detected and triaged, LLM use and cost, the logs read and Detective's own health. It needs only the metrics store.
 
-**Restarts.** Detective saves each signal's baseline history in `/data` (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when `/data` is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB.
+**Restarts.** Detective saves each signal's baseline history in `/data` (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when `/data` is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB. Candidates open at the stop carry on with their findings and annotations: a signal that was still active and opens again within 30 minutes of the stop joins its candidate instead of starting another, so a restart doesn't triage, annotate or notify the same problem twice. One whose signals don't come back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 
 The image runs as UID 65532 with no shell, on amd64 and arm64. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, add `--user "$(id -u):$(id -g)"` and give `/data` a directory that user can write.
 
@@ -138,7 +138,7 @@ Without a `tracing` section, the standard variables work instead: `OTEL_EXPORTER
 | `evaluate`, every minute | A `detect <signal>` span per signal with its queries under it, signals opened, closed and held back as events; `read logs <scope>` per scope; `correlate`; the annotation writes and notifications |
 | `invoke_agent triage`, per candidate | `build evidence`, a `chat <model>` span per LLM request, `execute_tool <name>` per tool call with its queries, and `verify`; it ends with the verdict. Linked to the evaluation that found the candidate |
 | `classify templates` | The batch of log templates and the `chat` span that classified them |
-| `start` | Opening the store, pruning signals, reading log history, ending candidates left open |
+| `start` | Opening the store, pruning signals, reading log history, resuming candidates left open |
 | HTTP requests | A SERVER span per API and web UI request, named by route; `/healthz` and `/metrics` aren't traced |
 | CLI commands | `backtest`, `investigate`, `check`, `discover` and `probe` each make one trace of the whole run |
 

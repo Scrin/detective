@@ -239,3 +239,58 @@ func TestRelated(t *testing.T) {
 		t.Errorf("Detector = %q", d)
 	}
 }
+
+// TestResume restarts with three candidates the earlier run left open: a host's memory, still high at the stop, which
+// a detector finds again two minutes after the restart; a disk filling on the same host, whose signal doesn't come
+// back; and a log burst that had already ended. The memory continues as one candidate, though a host-level signal
+// joins only signals that start near it; the disk ends at the stop, and the burst where it went quiet.
+func TestResume(t *testing.T) {
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	stopped := t0.Add(3 * time.Hour)
+	memory, _ := sig("host_memory", host, t0, 0)
+	disk, _ := sig("host_disk", host, t0.Add(time.Hour), 0)
+	_, burst := sig("api_logs", ent("db1", "shop", "api"), t0.Add(2*time.Hour), 20*time.Minute)
+	left := []correlate.Candidate{
+		{ID: "memory", Fingerprint: "memory", Start: t0, LastActive: t0, Signals: []detect.Signal{memory}},
+		{ID: "disk", Fingerprint: "disk", Start: disk.Start, LastActive: disk.Start, Signals: []detect.Signal{disk}},
+		{ID: "burst", Fingerprint: "burst", Start: burst.Start, LastActive: burst.End, Signals: []detect.Signal{burst}},
+	}
+	c := correlate.New(time.UTC)
+	c.Resume(left, stopped)
+	again, closed := sig("host_memory", host, stopped.Add(2*time.Minute), time.Hour)
+	got := feed(c, stopped.Add(time.Minute), stopped.Add(3*time.Hour), []detect.Signal{again}, []detect.Signal{closed}, nil)
+	byID := map[string]correlate.Candidate{}
+	for _, cand := range got {
+		byID[cand.ID] = cand
+	}
+	if m := byID["memory"]; len(m.Signals) != 2 || !m.Signals[0].End.Equal(stopped) || !m.End.Equal(closed.End) || m.Title != "host_memory" {
+		t.Errorf("memory: %+v", m)
+	}
+	if d := byID["disk"]; !d.End.Equal(stopped) || len(d.Signals) != 1 {
+		t.Errorf("disk: %+v, want it ended at the stop %v", d, stopped)
+	}
+	if b := byID["burst"]; !b.End.Equal(burst.End) {
+		t.Errorf("burst ends at %v, want where it went quiet %v", b.End, burst.End)
+	}
+	if len(got) != 3 || len(c.Open()) != 0 {
+		t.Errorf("closed %d, open %+v", len(got), c.Open())
+	}
+
+	// The restart joins only the same signal: the host's CPU after it is a candidate of its own.
+	c = correlate.New(time.UTC)
+	c.Resume(left[1:2], stopped)
+	cpu, _ := sig("host_cpu", host, stopped.Add(2*time.Minute), 0)
+	got = feed(c, stopped.Add(time.Minute), stopped.Add(time.Hour), []detect.Signal{cpu}, nil, nil)
+	if len(got) != 1 || got[0].ID != "disk" || len(got[0].Signals) != 1 || len(c.Open()) != 1 || c.Open()[0].Signals[0].ID != "host_cpu" {
+		t.Errorf("closed %+v, open %+v", got, c.Open())
+	}
+
+	// After a stop longer than Linger, nothing continues, and the candidates end at the stop.
+	c = correlate.New(time.UTC)
+	c.Resume(left[:1], stopped)
+	late, _ := sig("host_memory", host, stopped.Add(correlate.Linger+time.Minute), 0)
+	got = feed(c, late.Start, late.Start, []detect.Signal{late}, nil, nil)
+	if len(got) != 1 || !got[0].End.Equal(stopped) || len(c.Open()) != 1 || c.Open()[0].ID == "memory" {
+		t.Errorf("after a long stop: ended %+v, open %+v", got, c.Open())
+	}
+}

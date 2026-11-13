@@ -136,13 +136,39 @@ type Correlator struct {
 	attached []Attach
 	// seen holds the start times of earlier candidates by fingerprint, for recurrence.
 	seen map[string][]time.Time
-	seq  int
+	// resumed holds the signals an earlier run left active, which Resume ended at its stop, by signalKey.
+	resumed map[string]bool
+	seq     int
 }
 
 // New returns a correlator that measures time of day in loc.
 func New(loc *time.Location) *Correlator {
-	return &Correlator{loc: loc, seen: map[string][]time.Time{}}
+	return &Correlator{loc: loc, seen: map[string][]time.Time{}, resumed: map[string]bool{}}
 }
+
+// Resume puts back the candidates an earlier run left open; stopped is its last evaluation. The signals still active
+// then end at stopped, since their state went with that run, and each candidate lingers as one whose signals have
+// ended. A detector opens such a signal again soon after a restart, and when it does within Linger, it joins the
+// candidate, wherever its entity is: the restart doesn't split one problem into two candidates.
+func (c *Correlator) Resume(cs []Candidate, stopped time.Time) {
+	for _, cand := range cs {
+		cand.Signals = slices.Clone(cand.Signals)
+		cand.Changes = slices.Clone(cand.Changes)
+		cand.Recurrence = slices.Clone(cand.Recurrence)
+		end := laterOf(cand.LastActive, stopped)
+		for i := range cand.Signals {
+			if s := &cand.Signals[i]; s.Active() {
+				s.End = end
+				cand.LastActive = end
+				c.resumed[signalKey(*s)] = true
+			}
+		}
+		c.open = append(c.open, &cand)
+	}
+}
+
+// signalKey tells apart the occurrences of a signal, which share its ID.
+func signalKey(s detect.Signal) string { return s.ID + "@" + s.Start.String() }
 
 // Remember loads the start times of earlier candidates, such as from storage, for recurrence.
 func (c *Correlator) Remember(starts map[string][]time.Time) {
@@ -224,11 +250,11 @@ func (c *Correlator) Attached() []Attach { return c.attached }
 func (c *Correlator) Refresh(active []detect.Signal) {
 	now := make(map[string]detect.Signal, len(active))
 	for _, s := range active {
-		now[s.ID+"@"+s.Start.String()] = s
+		now[signalKey(s)] = s
 	}
 	for _, cand := range c.open {
 		for i, s := range cand.Signals {
-			if n, ok := now[s.ID+"@"+s.Start.String()]; ok && s.Active() {
+			if n, ok := now[signalKey(s)]; ok && s.Active() {
 				cand.Signals[i] = n
 				cand.Critical = cand.Critical || n.Critical
 			}
@@ -252,7 +278,12 @@ func (c *Correlator) snapshot(cand *Candidate) Candidate {
 	s.Recurrence = slices.Clone(cand.Recurrence)
 	p := s.Primary()
 	s.Title = p.Summary
-	if n := len(s.Signals) - 1; n > 0 {
+	// A signal that ended and opened again within the candidate counts once.
+	ids := map[string]bool{}
+	for _, sig := range s.Signals {
+		ids[sig.ID] = true
+	}
+	if n := len(ids) - 1; n > 0 {
 		s.Title += fmt.Sprintf(" (+%d related)", n)
 	}
 	return s
@@ -264,7 +295,7 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	why := map[*Candidate]string{}
 	for _, cand := range c.open {
 		for _, o := range cand.Signals {
-			if r := link(o, s); live(o, s.Start) && r != "" {
+			if r := c.link(o, s); live(o, s.Start) && r != "" {
 				near = append(near, cand)
 				why[cand] = r + " as " + o.ID
 				break
@@ -328,6 +359,9 @@ func (c *Correlator) expire(now time.Time) []Candidate {
 		}
 		cand.End = cand.LastActive
 		c.seen[cand.Fingerprint] = append(c.seen[cand.Fingerprint], cand.Start)
+		for _, s := range cand.Signals {
+			delete(c.resumed, signalKey(s))
+		}
 		closed = append(closed, c.snapshot(cand))
 	}
 	c.open = kept
@@ -442,6 +476,14 @@ func keptLabels(s detect.Signal) string {
 // signals link, so a candidate that one long signal keeps open doesn't gather everything near its earlier members.
 func live(o detect.Signal, t time.Time) bool {
 	return o.Active() || t.Sub(o.End) < Linger
+}
+
+// link is the package's link, and also joins a signal to the same signal that a restart ended.
+func (c *Correlator) link(o, s detect.Signal) string {
+	if o.ID == s.ID && c.resumed[signalKey(o)] {
+		return "the same signal, after a restart"
+	}
+	return link(o, s)
 }
 
 // link says why signal s belongs with o, or "" when it doesn't.

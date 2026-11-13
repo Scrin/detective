@@ -28,20 +28,23 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
 )
 
-// TestEndLeftOpen restarts with two candidates the earlier run left open: one still active and triaged, one whose
-// signal had ended. The active one ends at the earlier run's last evaluation and keeps its verdict on the annotation.
-func TestEndLeftOpen(t *testing.T) {
+// TestResumeLeftOpen restarts with two candidates the earlier run left open: one still active and triaged, one whose
+// signal had ended. Both go back in the correlator with their annotations and the finding, unchanged while they
+// linger; once nothing has come back for correlate.Linger, the active one ends at the earlier run's last evaluation
+// and keeps its verdict on the annotation, and the quiet one ends where it went quiet.
+func TestResumeLeftOpen(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
-	patched := map[string]map[string]any{}
+	requests := map[string]map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
-		patched[r.Method+" "+r.URL.Path] = body
+		requests[r.Method+" "+r.URL.Path] = body
 		mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -62,9 +65,10 @@ func TestEndLeftOpen(t *testing.T) {
 		ID: "still", Start: t0, LastActive: t0, Title: "web latency rose",
 		Signals: []detect.Signal{{ID: "a", Detector: "shift", Entity: web, Start: t0, Summary: "p95 rose"}},
 	}
+	// The burst ended a quarter of an hour before the stop, so it was lingering.
 	quiet := correlate.Candidate{
-		ID: "quiet", Start: t0, LastActive: t0.Add(10 * time.Minute), Title: "web log burst",
-		Signals: []detect.Signal{{ID: "b", Detector: "deviation", Entity: web, Start: t0, End: t0.Add(10 * time.Minute), Summary: "more lines"}},
+		ID: "quiet", Start: t0, LastActive: t0.Add(45 * time.Minute), Title: "web log burst",
+		Signals: []detect.Signal{{ID: "b", Detector: "deviation", Entity: web, Start: t0, End: t0.Add(45 * time.Minute), Summary: "more lines"}},
 	}
 	for id, c := range map[int64]correlate.Candidate{5: still, 6: quiet} {
 		if err := st.SaveCandidate(ctx, c, id, t0); err != nil {
@@ -82,16 +86,33 @@ func TestEndLeftOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cfg := config.Default()
+	cfg.Location = time.UTC
+	set := detect.NewSettings(cfg.Detect, time.UTC, time.Minute)
+	clk := clock.NewManual(evaluated.Add(2 * time.Minute))
 	r := &Runner{
-		log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(evaluated.Add(30 * time.Minute)), st: st,
+		cfg: &cfg, log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clk, st: st, set: set,
 		m: newMetrics(prometheus.NewRegistry()), ann: finding.NewAnnotator(ep, []string{"detective"}, ""),
-		annotated: map[string]annotated{}, annIDs: map[string]int64{},
+		corr: correlate.New(time.UTC), engine: detect.New(set, detect.Sources{}, inventory.Mapping{}, nil, nil), load: query.NewLoad(time.Hour),
+		annotated: map[string]annotated{}, annIDs: map[string]int64{}, findings: map[string]*finding.Finding{}, pending: map[string]*pendingTriage{},
+		lastSeen: map[string]correlate.Candidate{},
 	}
-	if err := r.endLeftOpen(ctx); err != nil {
+	if err := r.resumeLeftOpen(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if open := r.corr.Open(); len(open) != 2 || r.findings["still"] == nil || r.annotated["still"].id != 5 || r.annotated["quiet"].id != 6 {
+		t.Fatalf("resumed: open %d, findings %v, annotated %v", len(open), r.findings, r.annotated)
+	}
 
-	a := patched["PATCH /api/annotations/5"]
+	// While they linger, nothing about them changes.
+	r.tick(ctx, evaluated.Add(time.Minute), evaluated.Add(2*time.Minute))
+	if len(requests) != 0 || len(r.corr.Open()) != 2 {
+		t.Fatalf("while lingering: requests %v, open %d", requests, len(r.corr.Open()))
+	}
+
+	clk.Set(evaluated.Add(correlate.Linger + time.Minute))
+	r.tick(ctx, evaluated.Add(2*time.Minute), evaluated.Add(correlate.Linger))
+	a := requests["PATCH /api/annotations/5"]
 	tags, _ := json.Marshal(a["tags"])
 	if a["timeEnd"] != float64(evaluated.UnixMilli()) {
 		t.Errorf("the active candidate's annotation ends at %v, want the last evaluation %d", a["timeEnd"], evaluated.UnixMilli())
@@ -102,16 +123,19 @@ func TestEndLeftOpen(t *testing.T) {
 	if text, _ := a["text"].(string); !strings.HasPrefix(text, "web p95 stuck at a second") {
 		t.Errorf("the active candidate's annotation lost its finding: %q", text)
 	}
-	b := patched["PATCH /api/annotations/6"]
+	b := requests["PATCH /api/annotations/6"]
 	if b["timeEnd"] != float64(quiet.LastActive.UnixMilli()) {
 		t.Errorf("the quiet candidate's annotation ends at %v, want where it was last active", b["timeEnd"])
 	}
 	if tags, _ := b["tags"].([]any); slices.ContainsFunc(tags, func(t any) bool { return strings.HasPrefix(t.(string), "severity:") }) {
 		t.Errorf("an untriaged candidate's annotation has a severity: %v", tags)
 	}
+	if _, ok := requests["POST /api/annotations"]; ok {
+		t.Error("a resumed candidate got a new annotation")
+	}
 
 	if open, err := st.OpenCandidates(ctx); err != nil || len(open) != 0 {
-		t.Errorf("open candidates after the restart: %v, %v", open, err)
+		t.Errorf("open candidates after they ended: %v, %v", open, err)
 	}
 	f, kept, err := st.Finding(ctx, "still")
 	if err != nil {
