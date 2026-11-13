@@ -4,6 +4,7 @@ package detect
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ type Signal struct {
 
 // Active reports whether the signal hasn't ended.
 func (s *Signal) Active() bool { return s.End.IsZero() }
+
+// Key tells apart the occurrences of a signal, which share its ID: the ID and the instant it started, whichever
+// time zone that was read in.
+func (s *Signal) Key() string { return s.ID + "@" + strconv.FormatInt(s.Start.UnixNano(), 10) }
 
 // Change is something that changed on an entity and may explain signals after it. A change with an empty entity,
 // such as a deploy annotation, applies to everything.

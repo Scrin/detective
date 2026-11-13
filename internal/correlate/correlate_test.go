@@ -256,7 +256,7 @@ func TestResume(t *testing.T) {
 		{ID: "burst", Fingerprint: "burst", Start: burst.Start, LastActive: burst.End, Signals: []detect.Signal{burst}},
 	}
 	c := correlate.New(time.UTC)
-	c.Resume(left, stopped)
+	c.Resume(left, stopped, nil)
 	again, closed := sig("host_memory", host, stopped.Add(2*time.Minute), time.Hour)
 	got := feed(c, stopped.Add(time.Minute), stopped.Add(3*time.Hour), []detect.Signal{again}, []detect.Signal{closed}, nil)
 	byID := map[string]correlate.Candidate{}
@@ -278,16 +278,29 @@ func TestResume(t *testing.T) {
 
 	// The restart joins only the same signal: the host's CPU after it is a candidate of its own.
 	c = correlate.New(time.UTC)
-	c.Resume(left[1:2], stopped)
+	c.Resume(left[1:2], stopped, nil)
 	cpu, _ := sig("host_cpu", host, stopped.Add(2*time.Minute), 0)
 	got = feed(c, stopped.Add(time.Minute), stopped.Add(time.Hour), []detect.Signal{cpu}, nil, nil)
 	if len(got) != 1 || got[0].ID != "disk" || len(got[0].Signals) != 1 || len(c.Open()) != 1 || c.Open()[0].Signals[0].ID != "host_cpu" {
 		t.Errorf("closed %+v, open %+v", got, c.Open())
 	}
 
+	// A signal the engine took over from the earlier run stays open: its candidate doesn't end while it goes on,
+	// and its signal closes when the engine closes it.
+	c = correlate.New(time.UTC)
+	c.Resume(left[:1], stopped, []detect.Signal{memory})
+	_, memoryEnds := sig("host_memory", host, t0, stopped.Add(time.Hour).Sub(t0))
+	if got := feed(c, stopped.Add(time.Minute), stopped.Add(50*time.Minute), nil, nil, nil); len(got) != 0 || !c.Open()[0].Signals[0].Active() {
+		t.Fatalf("an open signal's candidate ended: %+v", got)
+	}
+	got = feed(c, stopped.Add(51*time.Minute), stopped.Add(2*time.Hour), nil, []detect.Signal{memoryEnds}, nil)
+	if len(got) != 1 || len(got[0].Signals) != 1 || !got[0].End.Equal(memoryEnds.End) {
+		t.Errorf("after the engine closed it: %+v", got)
+	}
+
 	// After a stop longer than Linger, nothing continues, and the candidates end at the stop.
 	c = correlate.New(time.UTC)
-	c.Resume(left[:1], stopped)
+	c.Resume(left[:1], stopped, nil)
 	late, _ := sig("host_memory", host, stopped.Add(correlate.Linger+time.Minute), 0)
 	got = feed(c, late.Start, late.Start, []detect.Signal{late}, nil, nil)
 	if len(got) != 1 || !got[0].End.Equal(stopped) || len(c.Open()) != 1 || c.Open()[0].ID == "memory" {

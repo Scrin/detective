@@ -296,6 +296,27 @@ func (e *Engine) Active() []Signal {
 	return out
 }
 
+// KeepActive keeps open the signals restored from snapshots that keep says go on, and forgets the others, which
+// open again as new while they hold. A signal open at an earlier run's stop goes on only within a candidate that
+// went on with it: otherwise it would be open in no candidate, and never judged. It returns the signals kept.
+func (e *Engine) KeepActive(keep func(Signal) bool) []Signal {
+	var kept []Signal
+	for _, w := range e.watches {
+		for _, s := range w.series {
+			for _, c := range s.conds {
+				switch {
+				case c.active == nil:
+				case keep(*c.active):
+					kept = append(kept, *c.active)
+				default:
+					c.active, c.run, c.quiet = nil, 0, 0
+				}
+			}
+		}
+	}
+	return kept
+}
+
 // Split returns the query of the metric signal named name with label added to its <by> labels, so each value of
 // label gets its own series: what the signal's total is made of. ok is false for an unknown or log signal, and for
 // one whose query doesn't group by <by>.

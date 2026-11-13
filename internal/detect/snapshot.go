@@ -50,6 +50,30 @@ type seriesState struct {
 	// Values are the history's samples as float32s, NaN where there's none: the samples' most significant bytes,
 	// then their second, third and fourth, which compresses far better than the samples one after another.
 	Values []byte
+	// Detectors is where the series' detectors were, so a signal open at the stop goes on under the looser
+	// condition for staying open, instead of having to cross the one for opening again. Snapshots from before it
+	// have none, and their series start with no signal open, as before.
+	Detectors *detectorState
+}
+
+// detectorState is a series' detector state: each detector's state machine, and the deviation episode and restart
+// history the detectors keep between evaluations.
+type detectorState struct {
+	Conds                map[string]condState
+	LastSeen             time.Time
+	Episode, LastDeviant time.Time
+	Settled              bool
+	Normal               int
+	RestartStart         float64
+	HaveStart            bool
+	Restarts             []time.Time
+}
+
+type condState struct {
+	Run           int
+	Since, QuietT time.Time
+	Quiet         int
+	Active        *Signal
 }
 
 type versionEntry struct {
@@ -99,7 +123,9 @@ func (e *Engine) Snapshots() ([]Snapshot, error) {
 			if s.hist.empty() && s.firstSeen.IsZero() {
 				continue
 			}
-			st.Series = append(st.Series, seriesState{Labels: s.labels, FirstSeen: s.firstSeen, Start: s.hist.start, Values: shuffle(s.hist.v)})
+			st.Series = append(st.Series, seriesState{
+				Labels: s.labels, FirstSeen: s.firstSeen, Start: s.hist.start, Values: shuffle(s.hist.v), Detectors: s.detectorState(),
+			})
 		}
 		for k, v := range w.versions {
 			st.Versions = append(st.Versions, versionEntry{Key: k, Value: v.value, At: v.at})
@@ -120,6 +146,8 @@ type Restored struct {
 	Signals []string
 	// Cold maps a signal to why its snapshot wasn't used.
 	Cold map[string]string
+	// Active counts the signals the snapshots had open, which KeepActive sorts out.
+	Active int
 }
 
 // Restore starts the signals' history from snapshots made by an earlier run, so the first evaluation reads only
@@ -138,7 +166,16 @@ func (e *Engine) Restore(ctx context.Context, snaps []Snapshot, now time.Time) R
 			continue
 		}
 		res.Signals = append(res.Signals, w.sig.Name)
-		w.log.DebugContext(ctx, "baselines restored", "series", len(w.series), "until", w.histEnd.UTC())
+		active := 0
+		for _, s := range w.series {
+			for _, c := range s.conds {
+				if c.active != nil {
+					active++
+				}
+			}
+		}
+		res.Active += active
+		w.log.DebugContext(ctx, "baselines restored", "series", len(w.series), "until", w.histEnd.UTC(), "signals_active", active)
 	}
 	return res
 }
@@ -169,12 +206,44 @@ func (w *watch) restore(snap Snapshot, now time.Time) string {
 			continue
 		}
 		s.hist, s.firstSeen = &grid{start: ss.Start, step: st.Step, v: unshuffle(ss.Values)}, ss.FirstSeen
+		if ss.Detectors != nil {
+			s.restoreDetectors(*ss.Detectors)
+		}
 	}
 	for _, v := range st.Versions {
 		w.versions[v.Key] = versionState{value: v.Value, at: v.At}
 	}
 	w.histEnd = st.HistEnd
 	return ""
+}
+
+func (s *series) detectorState() *detectorState {
+	d := &detectorState{
+		Conds: map[string]condState{}, LastSeen: s.lastSeen, Episode: s.episode, LastDeviant: s.lastDeviant, Settled: s.settled,
+		Normal: s.normal, RestartStart: s.start, HaveStart: s.haveStart, Restarts: s.restarts,
+	}
+	for name, c := range s.conds {
+		cs := condState{Run: c.run, Since: c.since, Quiet: c.quiet, QuietT: c.quietT}
+		if c.active != nil {
+			a := *c.active
+			cs.Active = &a
+		}
+		d.Conds[name] = cs
+	}
+	return d
+}
+
+// restoreDetectors loads d into s, for the detectors the signal still has.
+func (s *series) restoreDetectors(d detectorState) {
+	s.lastSeen, s.episode, s.lastDeviant, s.settled, s.normal = d.LastSeen, d.Episode, d.LastDeviant, d.Settled, d.Normal
+	s.start, s.haveStart, s.restarts = d.RestartStart, d.HaveStart, d.Restarts
+	for name, cs := range d.Conds {
+		c, ok := s.conds[name]
+		if !ok {
+			continue
+		}
+		c.run, c.since, c.quiet, c.quietT, c.active = cs.Run, cs.Since, cs.Quiet, cs.QuietT, cs.Active
+	}
 }
 
 // shuffle writes vs as their most significant bytes, then the next, and so on.

@@ -146,18 +146,23 @@ func New(loc *time.Location) *Correlator {
 	return &Correlator{loc: loc, seen: map[string][]time.Time{}, resumed: map[string]bool{}}
 }
 
-// Resume puts back the candidates an earlier run left open; stopped is its last evaluation. The signals still active
-// then end at stopped, since their state went with that run, and each candidate lingers as one whose signals have
-// ended. A detector opens such a signal again soon after a restart, and when it does within Linger, it joins the
-// candidate, wherever its entity is: the restart doesn't split one problem into two candidates.
-func (c *Correlator) Resume(cs []Candidate, stopped time.Time) {
+// Resume puts back the candidates an earlier run left open; stopped is its last evaluation. going are the signals
+// the engine took over from that run, still open: those stay open in their candidates. Every other signal still
+// active then ends at stopped, since its state went with that run, and its candidate lingers as one whose signals
+// have ended. A detector opens such a signal again soon after a restart, and when it does within Linger, it joins
+// the candidate, wherever its entity is: the restart doesn't split one problem into two candidates.
+func (c *Correlator) Resume(cs []Candidate, stopped time.Time, going []detect.Signal) {
+	on := map[string]bool{}
+	for _, s := range going {
+		on[signalKey(s)] = true
+	}
 	for _, cand := range cs {
 		cand.Signals = slices.Clone(cand.Signals)
 		cand.Changes = slices.Clone(cand.Changes)
 		cand.Recurrence = slices.Clone(cand.Recurrence)
 		end := laterOf(cand.LastActive, stopped)
 		for i := range cand.Signals {
-			if s := &cand.Signals[i]; s.Active() {
+			if s := &cand.Signals[i]; s.Active() && !on[signalKey(*s)] {
 				s.End = end
 				cand.LastActive = end
 				c.resumed[signalKey(*s)] = true
@@ -168,7 +173,7 @@ func (c *Correlator) Resume(cs []Candidate, stopped time.Time) {
 }
 
 // signalKey tells apart the occurrences of a signal, which share its ID.
-func signalKey(s detect.Signal) string { return s.ID + "@" + s.Start.String() }
+func signalKey(s detect.Signal) string { return s.Key() }
 
 // Remember loads the start times of earlier candidates, such as from storage, for recurrence.
 func (c *Correlator) Remember(starts map[string][]time.Time) {

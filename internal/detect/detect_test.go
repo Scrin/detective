@@ -488,3 +488,15 @@ func TestSplit(t *testing.T) {
 		}
 	}
 }
+
+// TestSignalKey tells occurrences apart by the instant they started, whichever time zone it was read in, as the
+// store's JSON and a snapshot read it differently.
+func TestSignalKey(t *testing.T) {
+	start := time.Date(2026, 11, 13, 12, 40, 0, 0, time.UTC)
+	a := detect.Signal{ID: "x", Start: start}
+	b := detect.Signal{ID: "x", Start: start.In(time.FixedZone("", 2*3600))}
+	c := detect.Signal{ID: "x", Start: start.Add(time.Minute)}
+	if a.Key() != b.Key() || a.Key() == c.Key() {
+		t.Errorf("keys %s, %s, %s", a.Key(), b.Key(), c.Key())
+	}
+}

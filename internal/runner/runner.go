@@ -623,10 +623,11 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 }
 
 // resumeLeftOpen puts the candidates an earlier run left open back in the correlator, with their annotations and
-// findings, so a restart doesn't split a problem into two candidates, each triaged. The signals still active at the
-// earlier run's last evaluation end there; the same signal opening again within correlate.Linger joins its
-// candidate, and a candidate whose signals don't come back ends where it was last active, as one that went quiet.
-// A notified finding goes on being sent, and is resolved when its candidate ends.
+// findings, so a restart doesn't split a problem into two candidates, each triaged. A signal still active at the
+// earlier run's last evaluation goes on when the engine took its state over from the snapshot saved at the stop;
+// otherwise it ends there, the same signal opening again within correlate.Linger joins its candidate, and a
+// candidate whose signals don't come back ends where it was last active, as one that went quiet. A notified finding
+// goes on being sent, and is resolved when its candidate ends.
 func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	open, err := r.st.OpenCandidates(ctx)
 	if err != nil {
@@ -638,8 +639,14 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	}
 	cands := make([]correlate.Candidate, 0, len(open))
 	withFindings := 0
+	activeIn := map[string]bool{}
 	for _, c := range open {
 		cands = append(cands, c.Candidate)
+		for _, s := range c.Signals {
+			if s.Active() {
+				activeIn[s.Key()] = true
+			}
+		}
 		if c.AnnotationID != 0 {
 			r.annotated[c.ID] = annotated{id: c.AnnotationID, signals: len(c.Signals)}
 			r.annIDs[c.ID] = c.AnnotationID
@@ -656,10 +663,13 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 		r.logs.correlate.DebugContext(ctx, "candidate resumed", "candidate", c.ID, "signals_active", c.Active(), "finding", err == nil,
 			"annotation", c.AnnotationID)
 	}
-	r.corr.Resume(cands, evaluated)
-	if len(open) > 0 {
+	// The signals the engine took over from the earlier run go on in their candidates; any other it had open belongs
+	// to no candidate now, and opens again as new.
+	going := r.engine.KeepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })
+	r.corr.Resume(cands, evaluated, going)
+	if len(open) > 0 || len(going) > 0 {
 		r.logs.correlate.InfoContext(ctx, "candidates resumed", "candidates", len(open), "with_findings", withFindings,
-			"evaluated_up_to", evaluated.UTC())
+			"signals_going_on", len(going), "evaluated_up_to", evaluated.UTC())
 	}
 	return nil
 }
@@ -768,7 +778,8 @@ func (r *Runner) restoreBaselines(ctx context.Context, now time.Time) error {
 		reasons[why]++
 	}
 	span.SetAttributes(attribute.Int("detective.restored", len(res.Signals)), attribute.Int("detective.cold", len(res.Cold)))
-	r.logs.detect.InfoContext(ctx, "baselines restored", "signals", len(res.Signals), "read_whole", len(res.Cold), "why_read_whole", reasons)
+	r.logs.detect.InfoContext(ctx, "baselines restored", "signals", len(res.Signals), "read_whole", len(res.Cold), "why_read_whole", reasons,
+		"signals_open", res.Active)
 	r.baselinesSavedAt, r.readWhole = now, len(res.Cold)
 	return nil
 }

@@ -213,3 +213,52 @@ func TestIntakeRestartFromSnapshot(t *testing.T) {
 		t.Errorf("rates restored into other scopes: %q", why)
 	}
 }
+
+// TestRestartKeepsOpenSignals restarts in the middle of a spike from a snapshot saved at the stop: the signal
+// open then goes on with its start, and closes once, when the spike ends. Forgotten with KeepActive, as when no
+// candidate went on with it, it opens again as new after the restart.
+func TestRestartKeepsOpenSignals(t *testing.T) {
+	spikeAt := day.Add(14 * time.Hour)
+	src := synth{"load": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		v := daily(t, helsinki)
+		if !t.Before(spikeAt) && t.Before(spikeAt.Add(time.Hour)) {
+			v *= 3
+		}
+		return v, true
+	}}}}
+	signals := []config.Signal{signal("load", config.DetectorDeviation)}
+	stop := spikeAt.Add(30 * time.Minute)
+	before := engine(src, signals)
+	evaluateLive(t, before, day.Add(6*time.Hour), stop)
+	open := before.Active()
+	if len(open) != 1 {
+		t.Fatalf("open at the stop: %+v", open)
+	}
+	snaps, err := before.Snapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	warm := engine(src, signals)
+	if r := warm.Restore(context.Background(), snaps, stop); r.Active != 1 {
+		t.Fatalf("restored %+v", r)
+	}
+	kept := warm.KeepActive(func(s detect.Signal) bool { return s.ID == open[0].ID && s.Start.Equal(open[0].Start) })
+	if len(kept) != 1 {
+		t.Fatalf("kept %+v", kept)
+	}
+	got := evaluateLive(t, warm, stop, day.Add(17*time.Hour))
+	if len(got.Opened) != 0 || len(got.Closed) != 1 || !got.Closed[0].Start.Equal(open[0].Start) || got.Closed[0].End.Before(spikeAt.Add(time.Hour)) {
+		t.Errorf("after a restart that kept it: opened %+v, closed %+v", got.Opened, got.Closed)
+	}
+
+	forgot := engine(src, signals)
+	forgot.Restore(context.Background(), snaps, stop)
+	if kept := forgot.KeepActive(func(detect.Signal) bool { return false }); len(kept) != 0 || len(forgot.Active()) != 0 {
+		t.Fatalf("forgotten, still kept %+v", kept)
+	}
+	got = evaluateLive(t, forgot, stop, day.Add(17*time.Hour))
+	if len(got.Opened) != 1 || got.Opened[0].Start.Before(stop) {
+		t.Errorf("after a restart that forgot it: opened %+v", got.Opened)
+	}
+}
