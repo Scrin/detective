@@ -1,4 +1,7 @@
-package links
+// Package promql reads and edits PromQL and LogQL as text, without a parser: it finds selectors and adds label
+// matchers to them, enough to narrow a query to one series. It understands strings, comments, ranges, label lists
+// and keywords; anything it can't read is left as it was.
+package promql
 
 import (
 	"regexp"
@@ -8,7 +11,7 @@ import (
 )
 
 // A signal's query covers every series a detector watches, and the signal is one of them. Narrowing the query to the
-// signal's labels opens Explore on that one series. Matchers are added to each selector, which keeps the query as
+// signal's labels gives that one series. Matchers are added to each selector, which keeps the query as
 // readable as it was. That's exact only when every selector's series carry the signal's labels: a join with
 // group_left or group_right takes labels from one side, and label_replace, label_join, count_values and info make
 // new ones. A PromQL query with any of those gets an exact filter after it instead. LogQL gets the entity's labels,
@@ -29,9 +32,9 @@ var promKeywords = []string{
 // labelLists are the PromQL words followed by a list of label names in parentheses.
 var labelLists = []string{"by", "without", "on", "ignoring", "group_left", "group_right"}
 
-// narrowPromQL returns query limited to the series with labels. ok is false when it can't be, and query comes back
+// Narrow returns query limited to the series with labels. ok is false when it can't be, and query comes back
 // unchanged.
-func narrowPromQL(query string, labels map[string]string) (string, bool) {
+func Narrow(query string, labels map[string]string) (string, bool) {
 	ms, ok := matchers(labels)
 	if !ok || len(ms) == 0 {
 		return query, false
@@ -48,9 +51,9 @@ func narrowPromQL(query string, labels map[string]string) (string, bool) {
 	return addToSelectors(query, true, ms)
 }
 
-// narrowLogQL returns query with the stream labels added to each stream selector. ok is false when it can't be,
+// NarrowLogQL returns query with the stream labels added to each stream selector. ok is false when it can't be,
 // and query comes back unchanged.
-func narrowLogQL(query string, streams map[string]string) (string, bool) {
+func NarrowLogQL(query string, streams map[string]string) (string, bool) {
 	ms, ok := matchers(streams)
 	if !ok || len(ms) == 0 {
 		return query, false
@@ -65,7 +68,7 @@ func addToSelectors(query string, promql bool, ms []string) (string, bool) {
 		out strings.Builder
 		n   int
 	)
-	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(sel string) string {
+	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(_, sel string) string {
 		n++
 		return withMatchers(sel, ms)
 	})
@@ -75,8 +78,33 @@ func addToSelectors(query string, promql bool, ms []string) (string, bool) {
 	return out.String(), true
 }
 
-// streamSelector is the LogQL stream selector for labels, such as {host="web1", container_name="api"}.
-func streamSelector(labels map[string]string) (string, bool) {
+// Selectors returns each vector selector in a PromQL query once, with labels' matchers added, such as
+// up{job="node", host="web1"}: what to match to list the series a query reads for those labels. ok is false when
+// the query can't be read or has none.
+func Selectors(query string, labels map[string]string) ([]string, bool) {
+	ms, ok := matchers(labels)
+	if !ok {
+		return nil, false
+	}
+	var out []string
+	_, ok = scan(query, true, nil, func(name, sel string) string {
+		s := withMatchers(sel, ms)
+		if s == "{}" {
+			s = ""
+		}
+		if s = name + s; s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+		return sel
+	})
+	if !ok || len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+// StreamSelector is the LogQL stream selector for labels, such as {host="web1", container_name="api"}.
+func StreamSelector(labels map[string]string) (string, bool) {
 	ms, ok := matchers(labels)
 	if !ok || len(ms) == 0 {
 		return "", false
@@ -151,16 +179,18 @@ func splitMatchers(inner string) []string {
 }
 
 // scan walks a query, copying it to emit with each selector's braces replaced by what selector returns, and returns
-// the identifiers outside strings and selectors. In PromQL, a metric name without braces gets them, empty, so
-// selector sees every selector. ok is false for an unterminated string, brace or bracket. emit and selector may be
-// nil, to collect identifiers only.
-func scan(q string, promql bool, emit func(string), selector func(string) string) (idents []string, ok bool) {
+// the identifiers outside strings and selectors. selector gets the metric name before the braces, if any, and the
+// braces. In PromQL, a metric name without braces gets them, empty, so selector sees every selector. ok is false for
+// an unterminated string, brace or bracket. emit and selector may be nil, to collect identifiers only.
+func scan(q string, promql bool, emit func(string), selector func(name, sel string) string) (idents []string, ok bool) {
 	if emit == nil {
 		emit = func(string) {}
 	}
 	if selector == nil {
-		selector = func(s string) string { return s }
+		selector = func(_, s string) string { return s }
 	}
+	// name is the metric name whose braces come next.
+	name := ""
 	for i := 0; i < len(q); {
 		c := q[i]
 		switch {
@@ -190,7 +220,8 @@ func scan(q string, promql bool, emit func(string), selector func(string) string
 			if end < 0 {
 				return nil, false
 			}
-			emit(selector(q[i:end]))
+			emit(selector(name, q[i:end]))
+			name = ""
 			i = end
 		case isDigit(c) || c == '.' && i+1 < len(q) && isDigit(q[i+1]):
 			j := i + 1
@@ -223,10 +254,12 @@ func scan(q string, promql bool, emit func(string), selector func(string) string
 					emit(q[i : k+end+1])
 					i = k + end + 1
 				}
-			case slices.Contains(promKeywords, lower), k < len(q) && (q[k] == '(' || q[k] == '{'):
-				// An aggregation, operator or function; or a metric name whose braces come next.
+			case slices.Contains(promKeywords, lower), k < len(q) && q[k] == '(':
+				// An aggregation, operator or function.
+			case k < len(q) && q[k] == '{':
+				name = id
 			default:
-				emit(selector("{}"))
+				emit(selector(id, "{}"))
 			}
 		default:
 			emit(q[i : i+1])

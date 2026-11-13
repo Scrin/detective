@@ -198,7 +198,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if logs != nil {
 			lineSrc = logs
 		}
-		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, bt.Candidates, *triage, os.Stderr)
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, bt.Candidates, *triage, os.Stderr)
 		if err != nil {
 			return err
 		}

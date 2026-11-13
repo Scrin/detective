@@ -1,6 +1,9 @@
-package links
+package promql
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestNarrowPromQL(t *testing.T) {
 	by := "host, compose_project, job, container_name"
@@ -42,7 +45,7 @@ func TestNarrowPromQL(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := narrowPromQL(tc.query, tc.labels)
+			got, ok := Narrow(tc.query, tc.labels)
 			if !ok || got != tc.want {
 				t.Errorf("got %v\n%s\nwant\n%s", ok, got, tc.want)
 			}
@@ -53,7 +56,7 @@ func TestNarrowPromQL(t *testing.T) {
 		if q == "sum(up)" {
 			labels = map[string]string{"bad.name": "x"}
 		}
-		if got, ok := narrowPromQL(q, labels); ok || got != q {
+		if got, ok := Narrow(q, labels); ok || got != q {
 			t.Errorf("%q: got %q, %v; want it unchanged", q, got, ok)
 		}
 	}
@@ -61,15 +64,37 @@ func TestNarrowPromQL(t *testing.T) {
 
 func TestNarrowLogQL(t *testing.T) {
 	q := `sum by (host, container_name) (rate({compose_project=~"web|db", level!="INFO"} |= "{" | json [5m]))`
-	got, ok := narrowLogQL(q, map[string]string{"host": "web1.example.com", "container_name": "api"})
+	got, ok := NarrowLogQL(q, map[string]string{"host": "web1.example.com", "container_name": "api"})
 	want := `sum by (host, container_name) (rate({compose_project=~"web|db", level!="INFO", container_name="api", host="web1.example.com"} |= "{" | json [5m]))`
 	if !ok || got != want {
 		t.Errorf("got %v\n%s\nwant\n%s", ok, got, want)
 	}
-	if got, ok := narrowLogQL("vector(1)", map[string]string{"host": "x"}); ok || got != "vector(1)" {
+	if got, ok := NarrowLogQL("vector(1)", map[string]string{"host": "x"}); ok || got != "vector(1)" {
 		t.Errorf("without a stream selector: %q, %v", got, ok)
 	}
-	if sel, ok := streamSelector(map[string]string{"host": "web1.example.com", "unit": `a"b`}); !ok || sel != `{host="web1.example.com", unit="a\"b"}` {
+	if sel, ok := StreamSelector(map[string]string{"host": "web1.example.com", "unit": `a"b`}); !ok || sel != `{host="web1.example.com", unit="a\"b"}` {
 		t.Errorf("stream selector = %s", sel)
+	}
+}
+
+func TestSelectors(t *testing.T) {
+	q := `histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket{span_kind="SERVER"}[4m])))
+and sum by (service) (rate(traces_spanmetrics_calls_total {span_kind="SERVER"}[4m])) > 0.1
+or sum by (service) (rate({__name__=~"otel_.+"}[4m])) or up`
+	got, ok := Selectors(q, map[string]string{"service": "checkout"})
+	want := []string{
+		`traces_spanmetrics_latency_bucket{span_kind="SERVER", service="checkout"}`,
+		`traces_spanmetrics_calls_total{span_kind="SERVER", service="checkout"}`,
+		`{__name__=~"otel_.+", service="checkout"}`,
+		`up{service="checkout"}`,
+	}
+	if !ok || !slices.Equal(got, want) {
+		t.Errorf("got %v %q\nwant %q", ok, got, want)
+	}
+	if got, ok := Selectors("up + up", nil); !ok || !slices.Equal(got, []string{"up"}) {
+		t.Errorf("without labels: %q, %v", got, ok)
+	}
+	if _, ok := Selectors("vector(1)", nil); ok {
+		t.Error("a query without selectors: ok")
 	}
 }

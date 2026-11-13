@@ -81,7 +81,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.triager.Log = r.logs.triage
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
-		Self: r.load, SelfBackends: selfBackends(cfg),
+		Self: r.load, SelfBackends: selfBackends(cfg), Split: r.engine.Split,
 	}
 	w.maxLLM = cfg.Notify.Alertmanager.LLMMaxSeverity
 	r.work = w

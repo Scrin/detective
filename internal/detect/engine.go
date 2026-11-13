@@ -296,6 +296,22 @@ func (e *Engine) Active() []Signal {
 	return out
 }
 
+// Split returns the query of the metric signal named name with label added to its <by> labels, so each value of
+// label gets its own series: what the signal's total is made of. ok is false for an unknown or log signal, and for
+// one whose query doesn't group by <by>.
+func (e *Engine) Split(name, label string) (string, bool) {
+	for _, w := range e.watches {
+		if w.sig.Name != name || w.source != inventory.SourceMetrics {
+			continue
+		}
+		if !strings.Contains(w.template, "<by>") && !strings.Contains(w.template, "{{by}}") || slices.Contains(w.by, label) {
+			return "", false
+		}
+		return expand(w.template, append(slices.Clone(w.by), label), w.window), true
+	}
+	return "", false
+}
+
 // watch is one signal's state: its series and their detectors.
 type watch struct {
 	sig    config.Signal
@@ -303,6 +319,10 @@ type watch struct {
 	src    Source
 	source string // the entity mapping's source: metrics or loki
 	query  string
+	// template, by and window are what query was expanded from, for Split.
+	template string
+	by       []string
+	window   time.Duration
 	// persist is how many evaluations in a row a condition must hold, or stop holding.
 	persist int
 	mapping inventory.Mapping
@@ -344,6 +364,9 @@ func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch
 		set:      set,
 		source:   source,
 		query:    expand(q, by, window),
+		template: q,
+		by:       by,
+		window:   window,
 		persist:  persist,
 		mapping:  mapping,
 		series:   map[string]*series{},

@@ -466,3 +466,25 @@ func TestEvaluationSpans(t *testing.T) {
 		t.Errorf("events = %v", events)
 	}
 }
+
+// TestSplit checks that a signal's query can be rebuilt with one more label to group by, for a breakdown, and only
+// when it groups by <by>.
+func TestSplit(t *testing.T) {
+	latency := config.Signal{
+		Name: "span_latency", Detectors: []string{config.DetectorShift}, Levels: &config.Levels{Workload: []string{"service"}},
+		PromQL: "histogram_quantile(0.95, sum by (<by>, le) (rate(traces_spanmetrics_latency_bucket[<window>])))",
+	}
+	logs := config.Signal{Name: "log_volume", LogQL: `sum by (<by>) (rate({job="app"}[<window>]))`, Detectors: []string{config.DetectorDeviation}}
+	fixed := config.Signal{Name: "fixed", PromQL: "up", Detectors: []string{config.DetectorDeviation}}
+	var src synth
+	e := detect.New(settings(), detect.Sources{Metrics: src, Logs: src}, inventory.NewMapping(config.Entities{Preset: "compose"}), []config.Signal{latency, logs, fixed}, nil)
+	q, ok := e.Split("span_latency", "http_host")
+	if want := "histogram_quantile(0.95, sum by (service, http_host, le) (rate(traces_spanmetrics_latency_bucket[4m])))"; !ok || q != want {
+		t.Errorf("Split = %q, %v; want %q", q, ok, want)
+	}
+	for _, c := range [][2]string{{"span_latency", "service"}, {"log_volume", "level"}, {"fixed", "host"}, {"nope", "host"}} {
+		if q, ok := e.Split(c[0], c[1]); ok {
+			t.Errorf("Split(%s, %s) = %q, want none", c[0], c[1], q)
+		}
+	}
+}

@@ -31,6 +31,10 @@ many sources, can move because the mix changed rather than because anything got 
 always slow, such as long polls, or one source among many. Before blaming a component, look at what the total is made
 of. If you can't tell, say that the cause is unknown rather than guess one.
 
+An item of kind breakdown splits a signal's total by a label, such as the host each request was for, with each
+part's median before the signal and during it. A part that moved is where to look. When the total moved but no part
+did, only the mix of parts changed: say so, rather than blame a part.
+
 Query metrics you have seen in the evidence or found with list_metrics; don't guess their names or labels. A metric
 query that finds no series usually means no metric has that name or those labels, not that nothing happened, so
 don't conclude anything from it.

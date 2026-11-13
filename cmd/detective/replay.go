@@ -48,7 +48,7 @@ type replayed struct {
 // only the signals and changes known by then, and tools that see nothing later. Alerts are left out, because those
 // Alertmanager has now aren't those it had then.
 func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
-	cands []correlate.Candidate, n int, progress io.Writer,
+	split func(name, label string) (string, bool), cands []correlate.Candidate, n int, progress io.Writer,
 ) ([]replayed, error) {
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
@@ -77,7 +77,7 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	}
 	triager := agent.NewTriager(client, cfg.LLM, tools, red, card)
 	triager.Log = component(logging.Triage)
-	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage)}
+	builder := &agent.Builder{Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split}
 	picked := pick(cands, n)
 	var out []replayed
 	for i, c := range picked {

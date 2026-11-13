@@ -12,6 +12,7 @@ import (
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/promql"
 )
 
 // Link names.
@@ -87,7 +88,7 @@ func (b *Builder) Signal(s detect.Signal, now time.Time) []Link {
 	switch s.Source {
 	case inventory.SourceMetrics:
 		if ds, ok := b.ds[conn.Prometheus]; ok && s.Query != "" {
-			q, _ := narrowPromQL(s.Query, s.Labels)
+			q, _ := promql.Narrow(s.Query, s.Labels)
 			out = append(out, Link{Query, b.explore(ds, map[string]any{"expr": q}, from, to)})
 		}
 	case inventory.SourceLoki:
@@ -102,10 +103,10 @@ func (b *Builder) Signal(s detect.Signal, now time.Time) []Link {
 			}
 		}
 		if s.Query != "" {
-			q, _ := narrowLogQL(s.Query, streams)
+			q, _ := promql.NarrowLogQL(s.Query, streams)
 			out = append(out, Link{Query, b.explore(ds, map[string]any{"expr": q, "queryType": "range"}, from, to)})
 		}
-		if sel, ok := streamSelector(streams); ok {
+		if sel, ok := promql.StreamSelector(streams); ok {
 			out = append(out, Link{Logs, b.explore(ds, map[string]any{"expr": sel, "queryType": "range"}, from, to)})
 		}
 	}
