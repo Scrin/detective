@@ -59,6 +59,29 @@ func firstSentences(s string, n int) string {
 // numberRE finds numbers in prose: 94.5, 1,881, 12 and so on.
 var numberRE = regexp.MustCompile(`\d[\d,]*(?:\.\d+)?`)
 
+// quantityRE finds a number a model wrote, standing on its own rather than in a name such as E24 or p95, and the unit
+// after it, if it's one the evidence may hold in another unit.
+var quantityRE = regexp.MustCompile(`\b(\d[\d,]*(?:\.\d+)?)(?:\s?(%|(?:[KMGTk]i?B|ms|s|secs?|seconds)\b))?`)
+
+// quantity is a number a model wrote, with its unit when quantityRE knows it.
+type quantity struct {
+	n    float64
+	unit string
+}
+
+// dottedRE finds versions and addresses, such as v1.21.3 and 192.0.2.7: names, not quantities.
+var dottedRE = regexp.MustCompile(`\b[vV]?\d+(?:\.\d+){2,}`)
+
+func quantities(s string) []quantity {
+	var out []quantity
+	for _, m := range quantityRE.FindAllStringSubmatch(dottedRE.ReplaceAllString(s, " "), -1) {
+		if v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64); err == nil {
+			out = append(out, quantity{n: v, unit: m[2]})
+		}
+	}
+	return out
+}
+
 // Verify checks a verdict against the evidence and the candidate, the model proposing and code disposing. It drops
 // causes whose citations, quotes or numbers the evidence doesn't bear out, after adding the items holding quotes and
 // numbers a cause cited from the wrong item. It caps the severity: critical only on deterministic evidence, no
@@ -127,22 +150,22 @@ func verifyCause(c Cause, p *Pack) string {
 		}
 	}
 	evidence := numbers(have)
-	for _, n := range claimed(c) {
-		if !slices.ContainsFunc(evidence, func(e float64) bool { return near(n, e) }) {
-			return fmt.Sprintf("the number %s isn't in %s", strconv.FormatFloat(n, 'f', -1, 64), strings.Join(c.Evidence, ", "))
+	for _, q := range claimed(c) {
+		if !slices.ContainsFunc(evidence, func(e float64) bool { return matches(q, e) }) {
+			return fmt.Sprintf("the number %s isn't in %s", strconv.FormatFloat(q.n, 'f', -1, 64), strings.Join(c.Evidence, ", "))
 		}
 	}
 	return ""
 }
 
 // claimed returns the numbers a cause states, in its text and quotes, which the evidence must bear out.
-func claimed(c Cause) []float64 {
-	var out []float64
-	for _, n := range numbers(c.Text + " " + strings.Join(c.Quotes, " ")) {
-		if n < 10 && n == math.Trunc(n) {
+func claimed(c Cause) []quantity {
+	var out []quantity
+	for _, q := range quantities(c.Text + " " + strings.Join(c.Quotes, " ")) {
+		if q.n < 10 && q.n == math.Trunc(q.n) {
 			continue // small counts are prose: "two restarts", "3 hosts"
 		}
-		out = append(out, n)
+		out = append(out, q)
 	}
 	return out
 }
@@ -214,13 +237,13 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 			}
 		}
 	}
-	for _, n := range numbers(stampRE.ReplaceAllString(claim, " ")) {
-		if n < 10 && n == math.Trunc(n) || slices.ContainsFunc(numbers(cited()), func(e float64) bool { return near(n, e) }) {
+	for _, q := range quantities(stampRE.ReplaceAllString(claim, " ")) {
+		if q.n < 10 && q.n == math.Trunc(q.n) || slices.ContainsFunc(numbers(cited()), func(e float64) bool { return matches(q, e) }) {
 			continue
 		}
-		if id, ok := holding(p, n); ok {
+		if id, ok := holding(p, q.n); ok {
 			c.Evidence = append(slices.Clone(c.Evidence), id)
-			added = append(added, fmt.Sprintf("its number %s is in %s, which it didn't cite; added", strconv.FormatFloat(n, 'f', -1, 64), id))
+			added = append(added, fmt.Sprintf("its number %s is in %s, which it didn't cite; added", strconv.FormatFloat(q.n, 'f', -1, 64), id))
 		}
 	}
 	return c, added
@@ -229,17 +252,35 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 // stampRE finds clock times and dates.
 var stampRE = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b`)
 
-// holding returns the first item with the number n outside its times and dates, exactly or else rounded as near
-// allows: an exact match is likelier to be the one the model read.
+// holding returns the first item with the number n outside its times and dates: exactly, or else rounded as near
+// allows, but then only in an item of Detective's measurements. Log lines, alerts and listings are full of incidental
+// numbers, such as line numbers and ports, and a rounded match among them is chance, not the item the model read.
 func holding(p *Pack, n float64) (string, bool) {
-	for _, match := range []func(float64) bool{func(e float64) bool { return e == n }, func(e float64) bool { return near(n, e) }} {
+	for _, exact := range []bool{true, false} {
 		for _, e := range p.Items {
-			if slices.ContainsFunc(numbers(stampRE.ReplaceAllString(normalise(e.Title+"\n"+e.Text), " ")), match) {
+			if !exact && !measured(e) {
+				continue
+			}
+			if slices.ContainsFunc(numbers(stampRE.ReplaceAllString(normalise(e.Title+"\n"+e.Text), " ")), func(x float64) bool {
+				return x == n || !exact && near(n, x)
+			}) {
 				return e.ID, true
 			}
 		}
 	}
 	return "", false
+}
+
+// measured reports whether e holds Detective's measurements: a signal, its series and breakdown, Detective's own
+// load, or the answer to a metrics query.
+func measured(e Evidence) bool {
+	switch e.Kind {
+	case "signal", "series", "breakdown", "self":
+		return true
+	case "tool":
+		return strings.HasPrefix(e.Title, "query_metrics")
+	}
+	return false
 }
 
 func numbers(s string) []float64 {
@@ -258,6 +299,41 @@ func near(a, b float64) bool {
 		return true
 	}
 	return math.Abs(a-b) <= 0.05*math.Max(math.Abs(a), math.Abs(b))
+}
+
+// matches reports whether q, a number a model wrote, is the evidence's e, rounded as near allows, or e in the unit q
+// was written in: bytes as KB, MB, GB or TB (or KiB to TiB, which models mix up with them), milliseconds as seconds,
+// seconds as milliseconds, and a fraction as a percentage. A number without one of those units is compared as it is:
+// scaled at will, a pack's many large numbers, IDs among them, would match nearly anything.
+func matches(q quantity, e float64) bool {
+	if near(q.n, e) {
+		return true
+	}
+	for _, x := range inUnit(q.unit, e) {
+		if near(q.n, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// inUnit is e as it may be written in unit: none for an unknown unit.
+func inUnit(unit string, e float64) []float64 {
+	switch unit {
+	case "%":
+		if e != 0 && math.Abs(e) <= 1 {
+			return []float64{e * 100}
+		}
+	case "ms":
+		return []float64{e * 1000}
+	case "s", "sec", "secs", "seconds":
+		return []float64{e / 1000}
+	case "":
+	default: // KB, MiB and so on: the power of the prefix
+		k := float64(strings.Index("KMGT", strings.ToUpper(unit[:1])) + 1)
+		return []float64{e / math.Pow(1000, k), e / math.Pow(1024, k)}
+	}
+	return nil
 }
 
 func allUntrusted(causes []Cause, p *Pack) bool {

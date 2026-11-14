@@ -215,6 +215,29 @@ func TestVerifyRecitesNumbers(t *testing.T) {
 	}
 }
 
+// TestVerifyScaledNumbers checks that a number a model wrote in a larger unit matches the cited value it came from,
+// and that no uncited item is added for a number that's only near one of its own, such as a line number.
+func TestVerifyScaledNumbers(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "context", "the lines around the first one", `File "/usr/lib/python3/ssl.py", line 793, in urlopen`, false)
+	p.Add(r, "tool", "query_metrics", "min 251105280, median 936001536, max 975327232: 800227328 800010240 974991360", false)
+	p.Add(r, "tool", "query_metrics", "p95 1840 ms; share busy 0.9695", false)
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "medium", Title: "t", Summary: "s", Causes: []agent.Cause{
+		{Text: "memory grew from ~800 MiB toward ~975 MiB", Evidence: []string{"E2"}},
+		{Text: "p95 of 1.84 s while 97% busy", Evidence: []string{"E3"}},
+		{Text: "memory went from 800 MB to 1.2 GB", Evidence: []string{"E2"}},
+		{Text: "about 790 retries", Evidence: []string{"E3"}}, // near only the log context's line 793: chance
+	}}
+	kept, notes := agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 2 || !slices.Equal(kept.Causes[0].Evidence, []string{"E2"}) || !slices.Equal(kept.Causes[1].Evidence, []string{"E3"}) {
+		t.Errorf("kept %+v: want the first two, citing what they cited", kept.Causes)
+	}
+	if want := []string{"cause 3 dropped: the number 1.2 isn't in E2", "cause 4 dropped: the number 790 isn't in E3"}; !slices.Equal(notes, want) {
+		t.Errorf("notes %q, want %q", notes, want)
+	}
+}
+
 // TestTriageSpans traces a triage as an agent: gathering the evidence, the tool it called and the verifier go under
 // it, and it ends with the verdict.
 func TestTriageSpans(t *testing.T) {
