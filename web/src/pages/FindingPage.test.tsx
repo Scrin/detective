@@ -14,7 +14,14 @@ describe('FindingPage', () => {
     renderAt(`/findings/${d.finding.short_id}`)
     expect(await screen.findByRole('heading', { name: d.finding.verdict.title })).toBeInTheDocument()
     expect(screen.getByText(d.case!.verdict!.causes![0]!.text)).toBeInTheDocument()
-    expect(screen.getByText(d.finding.problems![0]!)).toBeInTheDocument()
+    // The cause the verifier dropped keeps the model's number, 2, collapsed with why, rather than as a note apart.
+    const why = d.finding.problems![0]!.replace(/^cause 2 dropped: /, '')
+    expect(screen.queryByText(d.finding.problems![0]!)).not.toBeInTheDocument()
+    const dropped = screen.getByText(`Dropped by the verifier: ${why}`)
+    const droppedText = screen.getByText(d.case!.answer!.causes![1]!.text)
+    expect(droppedText).not.toBeVisible()
+    await userEvent.click(dropped)
+    expect(droppedText).toBeVisible()
     // Postgres's signal, in the signals and as what joined before the latest judgement.
     expect(screen.getAllByText(d.candidate!.signals[1]!.summary)).toHaveLength(2)
     expect(screen.getByText(d.past[0]!.verdict.title)).toBeInTheDocument()

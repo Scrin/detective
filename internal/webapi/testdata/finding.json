@@ -127,6 +127,13 @@
           "quotes": [
             "statement timeout"
           ]
+        },
+        {
+          "text": "Checkout's p95 peaked at 95 s.",
+          "evidence": [
+            "E1"
+          ],
+          "quotes": null
         }
       ],
       "next_checks": [

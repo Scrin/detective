@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type { Case, Detail, Evidence, Feedback, Finding, Message } from '../api/types'
+import type { Case, Cause, Detail, Evidence, Feedback, Finding, Message } from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -12,6 +12,7 @@ import {
 } from '../components/badges'
 import { Signals } from '../components/Signals'
 import { ErrorBox, GrafanaLink, Kbd, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
+import { numberCauses, otherProblems } from '../lib/causes'
 import {
   entityPairs,
   formatAgo,
@@ -59,6 +60,10 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
   }
   const v = cs?.verdict ?? f.verdict
   const end = f.end ? new Date(f.end).getTime() : now
+  // The causes keep the model's numbers, which the verifier's notes use, with the ones it dropped in their places.
+  const problems = f.problems ?? cs?.problems
+  const causes = numberCauses(cs?.answer, v, problems)
+  const notes = otherProblems(problems, causes)
 
   return (
     <div>
@@ -105,36 +110,40 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
             <p className="text-[15px] leading-relaxed text-zinc-200">{v.summary}</p>
           </Panel>
 
-          {(v.causes?.length ?? 0) > 0 && (
+          {causes.length > 0 && (
             <Panel title="Probable causes">
               <ol className="space-y-3">
-                {v.causes!.map((c, i) => (
-                  <li key={i} className="flex gap-3">
-                    <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-xs font-semibold text-indigo-300">
-                      {i + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-zinc-200">{c.text}</p>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        {(c.evidence ?? []).map((eid) => (
-                          <button
-                            key={eid}
-                            onClick={() => showEvidence(eid)}
-                            className="rounded bg-zinc-800 px-1.5 py-px font-mono text-xs text-indigo-300 hover:bg-zinc-700 hover:text-indigo-200"
-                            title="Show this evidence"
-                          >
-                            {eid}
-                          </button>
-                        ))}
-                        {(c.quotes ?? []).map((q) => (
-                          <span key={q} className="truncate font-mono text-xs text-zinc-500">
-                            “{q}”
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  </li>
-                ))}
+                {causes.map(({ n, cause, dropped, notes: dropNotes }) =>
+                  dropped === undefined ? (
+                    <li key={n} className="flex gap-3">
+                      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-xs font-semibold text-indigo-300">
+                        {n}
+                      </span>
+                      <CauseBody cause={cause} showEvidence={showEvidence} />
+                    </li>
+                  ) : (
+                    <li key={n} className="flex gap-3">
+                      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-semibold text-zinc-500">
+                        {n}
+                      </span>
+                      <details className="min-w-0">
+                        <summary className="cursor-pointer text-sm text-zinc-500 hover:text-zinc-300">
+                          Dropped by the verifier: {dropped}
+                        </summary>
+                        <div className="mt-1 opacity-70">
+                          <CauseBody cause={cause} showEvidence={showEvidence} />
+                        </div>
+                        {(dropNotes?.length ?? 0) > 0 && (
+                          <ul className="mt-1 space-y-0.5 text-xs text-zinc-500">
+                            {dropNotes!.map((p) => (
+                              <li key={p}>{p}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </details>
+                    </li>
+                  ),
+                )}
               </ol>
             </Panel>
           )}
@@ -149,13 +158,13 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
             </Panel>
           )}
 
-          {(f.problems?.length ?? 0) > 0 && (
+          {notes.length > 0 && (
             <section className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-4 py-3">
               <h2 className="text-xs font-semibold tracking-wide text-amber-300/90 uppercase">
                 What the verifier changed
               </h2>
               <ul className="mt-1.5 space-y-1 text-zinc-300">
-                {f.problems!.map((p) => (
+                {notes.map((p) => (
                   <li key={p}>{p}</li>
                 ))}
               </ul>
@@ -566,5 +575,31 @@ function RawJSON({ detail }: { detail: Detail }) {
         </pre>
       )}
     </details>
+  )
+}
+
+/** A cause's text, its evidence as chips that open the item, and its quotes: all as text, as the model wrote them. */
+function CauseBody({ cause, showEvidence }: { cause: Cause; showEvidence: (eid: string) => void }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-zinc-200">{cause.text}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+        {(cause.evidence ?? []).map((eid) => (
+          <button
+            key={eid}
+            onClick={() => showEvidence(eid)}
+            className="rounded bg-zinc-800 px-1.5 py-px font-mono text-xs text-indigo-300 hover:bg-zinc-700 hover:text-indigo-200"
+            title="Show this evidence"
+          >
+            {eid}
+          </button>
+        ))}
+        {(cause.quotes ?? []).map((q) => (
+          <span key={q} className="truncate font-mono text-xs text-zinc-500">
+            “{q}”
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }

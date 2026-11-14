@@ -92,7 +92,10 @@ func TestAPI(t *testing.T) {
 		Problems: []string{"cause 2 dropped: the number 95 isn't in E1"}, ToolCalls: 1,
 		Usage: agent.Usage{Requests: 2, PromptTokens: 9120, CompletionTokens: 640},
 	}
-	cs.Answer = cs.Verdict
+	// The model's answer had a second cause, which the verifier dropped.
+	answer := *cs.Verdict
+	answer.Causes = append(slices.Clone(answer.Causes), agent.Cause{Text: "Checkout's p95 peaked at 95 s.", Evidence: []string{"E1"}})
+	cs.Answer = &answer
 	// It was judged first on the latency alone, which a person marked noise; then postgres's timeouts joined, and the
 	// candidate was judged again.
 	first := c
