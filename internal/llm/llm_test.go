@@ -3,10 +3,12 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/report"
 	"github.com/Scrin/detective/internal/tracing"
@@ -191,6 +194,8 @@ func TestProbeLimited(t *testing.T) {
 func TestPacing(t *testing.T) {
 	clk := clock.NewManual(time.Unix(0, 0))
 	c := newClient(t, &fakeLLM{capable: true}, clk, "  requests_per_minute: 10\n")
+	var waits []time.Duration
+	c.Paced = func(_ string, waited time.Duration) { waits = append(waits, waited) }
 	for range 3 {
 		if _, err := c.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Content: "hi"}}}); err != nil {
 			t.Fatal(err)
@@ -198,6 +203,9 @@ func TestPacing(t *testing.T) {
 	}
 	if got := clk.Now().Sub(time.Unix(0, 0)); got != 12*time.Second {
 		t.Errorf("three requests at 10/min took %s, want 12s", got)
+	}
+	if want := []time.Duration{0, 6 * time.Second, 6 * time.Second}; !slices.Equal(waits, want) {
+		t.Errorf("waits %v, want %v", waits, want)
 	}
 }
 
@@ -209,11 +217,12 @@ func TestRetries(t *testing.T) {
 		wantErr   string
 		attempts  int
 		minWaited time.Duration
+		class     string
 	}{
-		{"429 with Retry-After", &fakeLLM{fail: 2, failStatus: 429, retryAfter: "7"}, "", "", 3, 14 * time.Second},
-		{"503 with backoff", &fakeLLM{fail: 1, failStatus: 503}, "", "", 2, time.Second},
-		{"400 is final", &fakeLLM{fail: 1, failStatus: 400}, "", "400", 0, 0},
-		{"gives up", &fakeLLM{fail: 5, failStatus: 429, retryAfter: "1"}, "  max_retries: 2\n", "429", 0, 0},
+		{"429 with Retry-After", &fakeLLM{fail: 2, failStatus: 429, retryAfter: "7"}, "", "", 3, 14 * time.Second, ""},
+		{"503 with backoff", &fakeLLM{fail: 1, failStatus: 503}, "", "", 2, time.Second, ""},
+		{"400 is final", &fakeLLM{fail: 1, failStatus: 400}, "", "400", 0, 0, llm.ErrorClient},
+		{"gives up", &fakeLLM{fail: 5, failStatus: 429, retryAfter: "1"}, "  max_retries: 2\n", "429", 0, 0, llm.ErrorRateLimited},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := clock.NewManual(time.Unix(0, 0))
@@ -222,6 +231,9 @@ func TestRetries(t *testing.T) {
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				if got := llm.ErrorClass(err); got != tc.class {
+					t.Errorf("class %q, want %q", got, tc.class)
 				}
 				return
 			}
@@ -320,5 +332,22 @@ func TestChatSpan(t *testing.T) {
 	last := tracingtest.Named(rec, "chat m")[1]
 	if tracingtest.Attr(last, "gen_ai.input.messages") != "" || tracingtest.Attr(last, "gen_ai.output.messages") != "" {
 		t.Error("messages captured with capture off")
+	}
+}
+
+// TestErrorClass names whose end a failure is.
+func TestErrorClass(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("chat: %w", context.DeadlineExceeded), llm.ErrorTimeout},
+		{context.Canceled, llm.ErrorCanceled},
+		{&conn.HTTPError{URL: "https://llm.example.com", StatusCode: http.StatusBadGateway}, llm.ErrorServer},
+		{errors.New("dial tcp 192.0.2.1:443: connect: connection refused"), llm.ErrorTransport},
+	} {
+		if got := llm.ErrorClass(tc.err); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }

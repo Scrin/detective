@@ -159,6 +159,7 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 					s.normal = 0
 				} else if s.normal++; time.Duration(s.normal)*set.Interval >= rearmAfter {
 					s.settled = false
+					res.SeriesEvents = append(res.SeriesEvents, SeriesRearmed)
 					w.log.DebugContext(ctx, "deviation re-armed", "series", s.key, "entity", s.entity.String(), "at", t.UTC())
 				}
 			}
@@ -168,6 +169,7 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 				}
 				s.lastDeviant = t
 				if t.Sub(s.episode) >= lastingDeviation && !s.settled {
+					res.SeriesEvents = append(res.SeriesEvents, SeriesSettled)
 					w.log.DebugContext(ctx, "deviation settled", "series", s.key, "entity", s.entity.String(), "since", s.episode.UTC(), "at", t.UTC())
 				}
 				if t.Sub(s.episode) >= lastingDeviation {
@@ -196,7 +198,7 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 			holds, stays, update = w.restart(s, t, x, present, res)
 			start = func(time.Time) time.Time { return s.restarts[max(0, len(s.restarts)-crashLoopRestarts)] }
 		}
-		w.logStep(ctx, s, det, t, x, holds, c.active != nil, stays)
+		w.nearMiss(ctx, s, det, t, x, holds, c.active != nil, stays, res)
 		opened, closed := c.step(t, w.persist, holds, stays, func(since time.Time) *Signal {
 			return &Signal{
 				ID:       det + "/" + w.sig.Name + "/" + s.key,
@@ -220,22 +222,19 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 	}
 }
 
-// logStep logs a series' evaluation at TRACE, and at DEBUG a near miss: a threshold crossed without the condition
-// holding, once until the series falls back below the threshold. A near miss is also an event on the signal's span.
-func (w *watch) logStep(ctx context.Context, s *series, det string, t time.Time, x float64, holds, active, stays bool) {
-	span := trace.SpanFromContext(ctx)
-	if !w.log.Enabled(ctx, slog.LevelDebug) && !span.IsRecording() {
-		return
-	}
+// nearMiss records a near miss: a threshold crossed without the condition holding, once until the series falls back
+// below the threshold. It's counted in res, logged at DEBUG and an event on the signal's span; the series'
+// evaluation is logged at TRACE.
+func (w *watch) nearMiss(ctx context.Context, s *series, det string, t time.Time, x float64, holds, active, stays bool, res *Result) {
 	if w.log.Enabled(ctx, logging.LevelTrace) {
 		w.log.Log(ctx, logging.LevelTrace, "series evaluated", "series", s.key, "detector", det, "at", t.UTC(), "value", finite(x),
 			"holds", holds, "stays", stays, "active", active)
 	}
-	why := ""
+	reason, why := "", ""
 	if !holds && !active {
-		why = w.heldBack(s, det, x)
+		reason, why = w.heldBack(s, det, x)
 	}
-	if why == "" {
+	if reason == "" {
 		delete(s.held, det)
 		return
 	}
@@ -246,51 +245,55 @@ func (w *watch) logStep(ctx context.Context, s *series, det string, t time.Time,
 		s.held = map[string]bool{}
 	}
 	s.held[det] = true
-	w.log.DebugContext(ctx, "signal held back", "series", s.key, "entity", s.entity.String(), "detector", det, "at", t.UTC(), "value", finite(x), "why", why)
-	if span.IsRecording() {
+	res.HeldBack = append(res.HeldBack, NearMiss{Detector: det, Reason: reason})
+	if w.log.Enabled(ctx, slog.LevelDebug) {
+		w.log.DebugContext(ctx, "signal held back", "series", s.key, "entity", s.entity.String(), "detector", det, "at", t.UTC(), "value", finite(x), "why", why)
+	}
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
 		span.AddEvent("signal held back", trace.WithAttributes(attribute.String("detective.series.key", s.key),
 			attribute.String("detective.entity", s.entity.String()), attribute.String("detective.detector", det),
 			attribute.String("detective.at", t.UTC().Format(time.RFC3339)), attribute.String("detective.why", why)))
 	}
 }
 
-// heldBack says why a series that crossed a detector's threshold doesn't hold, or "" when it didn't cross it. It
-// mirrors deviation's and shift's conditions, for the log only.
-func (w *watch) heldBack(s *series, det string, x float64) string {
+// heldBack says why a series that crossed a detector's threshold doesn't hold, as one of the Held constants and in
+// words, or "" twice when it didn't cross it. It mirrors deviation's and shift's conditions, for metrics and the log
+// only.
+func (w *watch) heldBack(s *series, det string, x float64) (reason, why string) {
 	t := w.set.Threshold
 	switch det {
 	case config.DetectorDeviation:
 		if !s.base.ok || math.IsNaN(x) {
-			return ""
+			return "", ""
 		}
 		z, edge := w.z(s.base, x)
 		if !w.directionOK(z) || math.Abs(z) < t {
-			return ""
+			return "", ""
 		}
 		if s.settled {
-			return "it settled at a new level, and re-arms after an hour back in its usual range"
+			return HeldSettled, "it settled at a new level, and re-arms after an hour back in its usual range"
 		}
 		if !w.bigEnough(x, edge, 1) {
-			return fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, edge), w.sig.MinDelta, w.sig.MinRelative)
+			return HeldTooSmall, fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, edge), w.sig.MinDelta, w.sig.MinRelative)
 		}
 	case config.DetectorShift:
 		st := s.shift
 		if !st.ok || !w.directionOK(st.z) || math.Abs(st.z) < t {
-			return ""
+			return "", ""
 		}
 		if s.base.ok {
 			if z, _ := w.z(s.base, st.recent); math.Abs(z) < t/2 || (z > 0) != (st.z > 0) {
-				return "the new level is within the usual daily pattern"
+				return HeldUsualPattern, "the new level is within the usual daily pattern"
 			}
 		}
 		if !st.consistent {
-			return "the last half hour wasn't consistently past the old level"
+			return HeldInconsistent, "the last half hour wasn't consistently past the old level"
 		}
 		if !w.bigEnough(st.recent, st.ref, 1) {
-			return fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, st.ref), w.sig.MinDelta, w.sig.MinRelative)
+			return HeldTooSmall, fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, st.ref), w.sig.MinDelta, w.sig.MinRelative)
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // finite returns x for the log, or nil when it's NaN or infinite, which JSON can't carry.

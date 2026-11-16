@@ -44,6 +44,9 @@ type Logs struct {
 	Observe Observer
 	// Log, when set, gets each request at TRACE, slow or failed ones and halved chunks and pages at DEBUG.
 	Log *slog.Logger
+	// Halved, when set, is told about each halving: chunk, a metric query's time range, or page, the lines a
+	// request asks for, because Loki's answer was too big.
+	Halved func(what string)
 }
 
 const (
@@ -127,6 +130,9 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 		if !tooBig(ctx, err) || half < minRangeChunk {
 			return err
 		}
+		if l.Halved != nil {
+			l.Halved("chunk")
+		}
 		if l.Log != nil {
 			l.Log.Debug("query chunk halved", "backend", BackendLoki, "query", q, "from", start.UTC(), "to", end.UTC(), "span", half, "err", err)
 		}
@@ -190,6 +196,9 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 			}
 			ceiling = max(minPage, page/2)
 			size = ceiling
+			if l.Halved != nil {
+				l.Halved("page")
+			}
 			if l.Log != nil {
 				l.Log.Debug("log page halved", "query", selector, "lines_per_page", size, "err", err)
 			}

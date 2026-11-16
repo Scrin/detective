@@ -146,6 +146,8 @@ type Notifier struct {
 	// Links, when set, returns links for a finding's alert, by annotation name: ExploreURL and FindingURL. The
 	// finding's own page is also the alert's generatorURL.
 	Links func(ctx context.Context, f Finding, now time.Time) map[string]string
+	// Posted, when set, is told about each post to an Alertmanager: its name, such as alertmanager[0], and the error.
+	Posted func(alertmanager string, err error)
 }
 
 // Annotations that link a finding's alert elsewhere.
@@ -218,7 +220,11 @@ func (n *Notifier) Send(ctx context.Context, alerts []alertmanager.Alert) error 
 	}
 	var errs []error
 	for _, am := range n.ams {
-		if err := am.Post(ctx, alerts); err != nil {
+		err := am.Post(ctx, alerts)
+		if n.Posted != nil {
+			n.Posted(am.Name(), err)
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

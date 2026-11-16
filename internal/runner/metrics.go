@@ -13,7 +13,9 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/version"
 )
@@ -27,13 +29,13 @@ type metrics struct {
 	signalsOpened    *prometheus.CounterVec
 	signalsActive    *prometheus.GaugeVec
 	changes          *prometheus.CounterVec
-	candidates       prometheus.Counter
+	candidates       *prometheus.CounterVec
 	merged           prometheus.Counter
 	candidatesOpen   prometheus.Gauge
 	errors           prometheus.Counter
-	logLines         prometheus.Counter
+	logLines         *prometheus.CounterVec
 	templates        prometheus.Gauge
-	annotations      prometheus.Counter
+	annotations      *prometheus.CounterVec
 	annotationErrors prometheus.Counter
 	skipped          *prometheus.GaugeVec
 	queries          *prometheus.CounterVec
@@ -69,26 +71,59 @@ type metrics struct {
 	readsFailing     *prometheus.GaugeVec
 	llmInfo          *prometheus.GaugeVec
 
-	logLinesSeen int
+	signalsClosed      *prometheus.CounterVec
+	heldBack           *prometheus.CounterVec
+	signalSeries       *prometheus.GaugeVec
+	signalSeconds      *prometheus.GaugeVec
+	seriesEvents       *prometheus.CounterVec
+	logReads           *prometheus.CounterVec
+	logReadLag         *prometheus.GaugeVec
+	logTruncated       *prometheus.CounterVec
+	templatesCreated   *prometheus.CounterVec
+	classified         *prometheus.CounterVec
+	fellBack           prometheus.Counter
+	unclassifiedOldest prometheus.Gauge
+	signatures         *prometheus.CounterVec
+	lokiHalved         *prometheus.CounterVec
+	links              *prometheus.CounterVec
+	candidateSignals   prometheus.Histogram
+	resumed            prometheus.Counter
+	triageWait         *prometheus.HistogramVec
+	triageSeconds      *prometheus.HistogramVec
+	evidenceItems      *prometheus.CounterVec
+	evidenceMissing    *prometheus.CounterVec
+	packBytes          prometheus.Histogram
+	redactions         *prometheus.CounterVec
+	rejudgeChanges     *prometheus.CounterVec
+	llmErrors          *prometheus.CounterVec
+	llmPacing          *prometheus.HistogramVec
+	amPosts            *prometheus.CounterVec
+	storeBytes         *prometheus.GaugeVec
+	storeRows          *prometheus.GaugeVec
+	snapshotBytes      *prometheus.GaugeVec
 }
 
 func newMetrics(reg *prometheus.Registry) *metrics {
 	f := func(c prometheus.Collector) { reg.MustRegister(c) }
 	m := &metrics{
-		evaluations:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_evaluations_total", Help: "Evaluations by result: ok, or error when any query failed."}, []string{"result"}),
-		lastEvaluation:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_last_evaluation_timestamp_seconds", Help: "When the last evaluation finished."}),
-		evaluatedUpTo:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_evaluated_up_to_timestamp_seconds", Help: "The data time the last evaluation reached."}),
-		duration:         prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_last_evaluation_duration_seconds", Help: "How long the last evaluation took."}),
-		signalsOpened:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_signals_opened_total", Help: "Signals that started, by detector."}, []string{"detector"}),
-		signalsActive:    prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signals_active", Help: "Signals active now, by detector."}, []string{"detector"}),
-		changes:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_changes_total", Help: "Changes recorded, by kind."}, []string{"kind"}),
-		candidates:       prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_opened_total", Help: "Candidates that opened."}),
-		merged:           prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_merged_total", Help: "Candidates folded into an older one when a signal linked them."}),
-		candidatesOpen:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_candidates_open", Help: "Candidates open now."}),
-		errors:           prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_evaluation_errors_total", Help: "Query and read errors during evaluation."}),
-		logLines:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_log_lines_read_total", Help: "Log lines read from the scopes."}),
-		templates:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates", Help: "Log templates the miner knows."}),
-		annotations:      prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_annotations_written_total", Help: "Grafana annotations created, updated or deleted."}),
+		evaluations:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_evaluations_total", Help: "Evaluations by result: ok, or error when any query failed."}, []string{"result"}),
+		lastEvaluation: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_last_evaluation_timestamp_seconds", Help: "When the last evaluation finished."}),
+		evaluatedUpTo:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_evaluated_up_to_timestamp_seconds", Help: "The data time the last evaluation reached."}),
+		duration:       prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_last_evaluation_duration_seconds", Help: "How long the last evaluation took."}),
+		signalsOpened:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_signals_opened_total", Help: "Signals that started, by detector."}, []string{"detector"}),
+		signalsActive:  prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signals_active", Help: "Signals active now, by detector."}, []string{"detector"}),
+		changes:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_changes_total", Help: "Changes recorded, by kind."}, []string{"kind"}),
+		candidates: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_candidates_opened_total", Help: "Candidates that opened, by whether they recurred: true when earlier ones happened at the same time of day.",
+		}, []string{"recurring"}),
+		merged:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_merged_total", Help: "Candidates folded into an older one when a signal linked them."}),
+		candidatesOpen: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_candidates_open", Help: "Candidates open now."}),
+		errors:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_evaluation_errors_total", Help: "Query and read errors during evaluation."}),
+		logLines:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_lines_read_total", Help: "Log lines read, by scope."}, []string{"scope"}),
+		templates:      prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates", Help: "Log templates the miner knows."}),
+		annotations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_annotations_written_total", Help: "Grafana annotations written, by op: created, updated or deleted.",
+		}, []string{"op"}),
 		annotationErrors: prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_annotation_errors_total", Help: "Grafana annotation writes that failed."}),
 		skipped:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
 		queries:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
@@ -163,6 +198,91 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_llm_request_duration_seconds", Help: "How long LLM requests took, retries and pacing included, by purpose and result.",
 			Buckets: []float64{1, 2.5, 5, 10, 20, 30, 60, 120, 300},
 		}, []string{"purpose", "result"}),
+
+		signalsClosed: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_signals_closed_total", Help: "Signals that ended, by detector."}, []string{"detector"}),
+		heldBack: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_signals_held_back_total",
+			Help: "Near misses: series past a detector's threshold whose condition didn't hold, by detector and reason: settled, too_small, usual_pattern or inconsistent.",
+		}, []string{"detector", "reason"}),
+		signalSeries: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_series", Help: "Series each signal watched at the last evaluation."}, []string{"signal"}),
+		signalSeconds: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_signal_evaluation_seconds", Help: "How long each signal took at the last evaluation, its queries included.",
+		}, []string{"signal"}),
+		seriesEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_series_events_total", Help: "What happened to the series signals watch: appeared, gone, rearmed or settled.",
+		}, []string{"event"}),
+		logReads: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_reads_total", Help: "Reads of a scope's log lines, by scope and result: ok or error."}, []string{"scope", "result"}),
+		logReadLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_log_read_lag_seconds", Help: "How far behind now the end of each scope's last good read is, at the last evaluation.",
+		}, []string{"scope"}),
+		logTruncated: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_log_reads_truncated_total", Help: "Reads of a scope's log lines cut at the line limit, by scope.",
+		}, []string{"scope"}),
+		templatesCreated: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_log_templates_created_total", Help: "Log templates new to an entity group, by scope.",
+		}, []string{"scope"}),
+		classified: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_templates_classified_total",
+			Help: "Templates the classifier answered for, by class: error, warning, info, debug, or unanswered when the answer left one out.",
+		}, []string{"class"}),
+		fellBack: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_templates_fell_back_total", Help: "New templates decided by keywords because the classifier hadn't answered in time.",
+		}),
+		unclassifiedOldest: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "detective_unclassified_oldest_seconds", Help: "How long the template that has waited longest for the classifier has waited; 0 when none waits.",
+		}),
+		signatures: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_signature_matches_total", Help: "Log lines a failure signature matched, by signature."}, []string{"signature"}),
+		lokiHalved: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_loki_requests_halved_total",
+			Help: "Loki requests halved because the answer was too big, by what: chunk (a metric query's time range) or page (the lines a read asks for).",
+		}, []string{"what"}),
+		links: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_signal_links_total",
+			Help: "Signals that joined an open candidate, by reason: same_workload, after_restart, host_wide, related_entity or wave.",
+		}, []string{"reason"}),
+		candidateSignals: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name: "detective_candidate_signals", Help: "Signals in each candidate when it ended.", Buckets: []float64{1, 2, 3, 5, 10, 20, 50},
+		}),
+		resumed: prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_resumed_total", Help: "Candidates an earlier run left open, carried over a restart."}),
+		triageWait: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "detective_triage_wait_seconds", Help: "From a candidate opening, or growing for a judgement again, to its first triage starting, by kind: first or again.",
+			Buckets: []float64{60, 180, 300, 600, 900, 1800, 3600, 7200, 21600},
+		}, []string{"kind"}),
+		triageSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "detective_triage_seconds", Help: "How long one triage took, evidence, LLM requests and tools included, by kind: first or again.",
+			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
+		}, []string{"kind"}),
+		evidenceItems: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_evidence_items_total", Help: "Items in the evidence packs triage starts from, by kind."}, []string{"kind"}),
+		evidenceMissing: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_evidence_missing_total",
+			Help: "Evidence the pack builder wanted and couldn't read, by item: series, context, fields, breakdown, alerts, silences or past.",
+		}, []string{"item"}),
+		packBytes: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name: "detective_evidence_pack_bytes", Help: "The size of each evidence pack, before tool calls add to it.",
+			Buckets: []float64{2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144},
+		}),
+		redactions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_redactions_total", Help: "Values masked before text went to the LLM, by mask: secret, ip, email, url or a configured pattern's name.",
+		}, []string{"mask"}),
+		rejudgeChanges: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_rejudgement_changes_total", Help: "Judgements again that switched whether the finding notifies, from and to: notify or quiet.",
+		}, []string{"from", "to"}),
+		llmErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_llm_errors_total",
+			Help: "LLM requests that failed once retries ran out, by purpose and class: timeout, canceled, rate_limited, server, client, response or transport.",
+		}, []string{"purpose", "class"}),
+		llmPacing: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "detective_llm_pacing_wait_seconds", Help: "How long each LLM request attempt waited for requests_per_minute, by purpose.",
+			Buckets: []float64{0.1, 1, 5, 10, 30, 60, 120, 300},
+		}, []string{"purpose"}),
+		amPosts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_alertmanager_posts_total", Help: "Posts of alerts to each Alertmanager, by result: ok or error.",
+		}, []string{"alertmanager", "result"}),
+		storeBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_store_bytes", Help: "The size of the store's files: db and wal."}, []string{"file"}),
+		storeRows:  prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_store_rows", Help: "Rows in each of the store's tables."}, []string{"table"}),
+		snapshotBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_snapshot_bytes", Help: "The size of the snapshots a restart starts from, by kind: baselines or log_rates.",
+		}, []string{"kind"}),
 	}
 	f(m.evaluations)
 	f(m.lastEvaluation)
@@ -211,6 +331,14 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.shadow)
 	f(m.readsFailing)
 	f(m.llmInfo)
+	for _, c := range []prometheus.Collector{
+		m.signalsClosed, m.heldBack, m.signalSeries, m.signalSeconds, m.seriesEvents, m.logReads, m.logReadLag, m.logTruncated,
+		m.templatesCreated, m.classified, m.fellBack, m.unclassifiedOldest, m.signatures, m.lokiHalved, m.links, m.candidateSignals,
+		m.resumed, m.triageWait, m.triageSeconds, m.evidenceItems, m.evidenceMissing, m.packBytes, m.redactions, m.rejudgeChanges,
+		m.llmErrors, m.llmPacing, m.amPosts, m.storeBytes, m.storeRows, m.snapshotBytes,
+	} {
+		f(c)
+	}
 	build := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_build_info", Help: "Always 1; the labels say what's running."}, []string{"version", "revision"})
 	build.WithLabelValues(version.String(), version.Revision).Set(1)
 	f(build)
@@ -284,8 +412,70 @@ func (m *metrics) observeLLM(ctx context.Context, purpose string, took time.Dura
 	result := "ok"
 	if err != nil {
 		result = "error"
+		m.llmErrors.WithLabelValues(purpose, llm.ErrorClass(err)).Inc()
 	}
 	observe(ctx, m.llmDuration.WithLabelValues(purpose, result), took)
+}
+
+// paced is the LLM client's Paced.
+func (m *metrics) paced(purpose string, waited time.Duration) {
+	m.llmPacing.WithLabelValues(purpose).Observe(waited.Seconds())
+}
+
+// posted is the notifier's Posted.
+func (m *metrics) posted(alertmanager string, err error) {
+	m.amPosts.WithLabelValues(alertmanager, result(err)).Inc()
+}
+
+// packed counts what an evidence pack holds.
+func (m *metrics) packed(p *agent.Pack) {
+	for _, e := range p.Items {
+		m.evidenceItems.WithLabelValues(e.Kind).Inc()
+	}
+	m.packBytes.Observe(float64(len(p.String())))
+}
+
+// rejudged counts a judgement again that switched whether the finding notifies.
+func (m *metrics) rejudged(was, is bool) {
+	if was != is {
+		m.rejudgeChanges.WithLabelValues(notifyOrQuiet(was), notifyOrQuiet(is)).Inc()
+	}
+}
+
+func notifyOrQuiet(notifies bool) string {
+	if notifies {
+		return "notify"
+	}
+	return "quiet"
+}
+
+// classes counts the classifier's answer to the templates asked.
+func (m *metrics) classes(asked []string, classes map[string]string) {
+	for _, c := range classes {
+		m.classified.WithLabelValues(c).Inc()
+	}
+	m.classified.WithLabelValues("unanswered").Add(float64(max(0, len(asked)-len(classes))))
+}
+
+// stored sets what the store holds.
+func (m *metrics) stored(st store.Stats) {
+	for file, n := range st.Files {
+		m.storeBytes.WithLabelValues(file).Set(float64(n))
+	}
+	for table, n := range st.Rows {
+		m.storeRows.WithLabelValues(table).Set(float64(n))
+	}
+	for kind, n := range st.Snapshots {
+		m.snapshotBytes.WithLabelValues(kind).Set(float64(n))
+	}
+}
+
+// result is ok or error, by err.
+func result(err error) string {
+	if err != nil {
+		return "error"
+	}
+	return "ok"
 }
 
 // observe records took, with the trace ctx is in as an exemplar when it's traced.
@@ -299,7 +489,7 @@ func observe(ctx context.Context, o prometheus.Observer, took time.Duration) {
 	o.Observe(took.Seconds())
 }
 
-func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, active []detect.Signal, open []correlate.Candidate, intake *detect.Intake) {
+func (m *metrics) observe(res detect.Result, started, to, now time.Time, active []detect.Signal, open []correlate.Candidate, intake *detect.Intake) {
 	result := "ok"
 	if len(res.Errors) > 0 {
 		result = "error"
@@ -312,6 +502,19 @@ func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, ac
 	for _, s := range res.Opened {
 		m.signalsOpened.WithLabelValues(s.Detector).Inc()
 	}
+	for _, s := range res.Closed {
+		m.signalsClosed.WithLabelValues(s.Detector).Inc()
+	}
+	for _, h := range res.HeldBack {
+		m.heldBack.WithLabelValues(h.Detector, h.Reason).Inc()
+	}
+	for _, e := range res.SeriesEvents {
+		m.seriesEvents.WithLabelValues(e).Inc()
+	}
+	for _, s := range res.Signals {
+		m.signalSeries.WithLabelValues(s.Name).Set(float64(s.Series))
+		m.signalSeconds.WithLabelValues(s.Name).Set(s.Took.Seconds())
+	}
 	for _, ch := range res.Changes {
 		m.changes.WithLabelValues(ch.Kind).Inc()
 	}
@@ -323,10 +526,10 @@ func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, ac
 		for _, s := range intake.Active() {
 			m.signalsActive.WithLabelValues(s.Detector).Inc()
 		}
-		m.logLines.Add(float64(intake.Lines - m.logLinesSeen))
-		m.logLinesSeen = intake.Lines
+		m.intake(intake.Stats(), intake.LastRead(), now)
 		m.templates.Set(float64(intake.Templates()))
 		m.unclassified.Set(float64(intake.Waiting()))
+		m.unclassifiedOldest.Set(intake.OldestWaiting(now).Seconds())
 		for k, n := range intake.Events() {
 			class := k.Class
 			if class == "" {
@@ -336,6 +539,32 @@ func (m *metrics) observe(res detect.Result, started time.Time, to time.Time, ac
 		}
 	}
 	m.candidatesOpen.Set(float64(len(open)))
+}
+
+// intake counts what the log intake did since the last evaluation, and how far behind now each scope's reads are.
+func (m *metrics) intake(st detect.IntakeStats, lastRead map[string]time.Time, now time.Time) {
+	for scope, n := range st.Lines {
+		m.logLines.WithLabelValues(scope).Add(float64(n))
+	}
+	for scope, n := range st.ReadsOK {
+		m.logReads.WithLabelValues(scope, "ok").Add(float64(n))
+	}
+	for scope, n := range st.ReadsFailed {
+		m.logReads.WithLabelValues(scope, "error").Add(float64(n))
+	}
+	for scope, n := range st.Truncated {
+		m.logTruncated.WithLabelValues(scope).Add(float64(n))
+	}
+	for scope, n := range st.NewTemplates {
+		m.templatesCreated.WithLabelValues(scope).Add(float64(n))
+	}
+	for sig, n := range st.Signatures {
+		m.signatures.WithLabelValues(sig).Add(float64(n))
+	}
+	m.fellBack.Add(float64(st.FellBack))
+	for scope, t := range lastRead {
+		m.logReadLag.WithLabelValues(scope).Set(max(0, now.Sub(t).Seconds()))
+	}
 }
 
 // flag is 1 for true, 0 for false, as gauges say yes and no.

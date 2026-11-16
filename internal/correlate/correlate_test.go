@@ -307,3 +307,22 @@ func TestResume(t *testing.T) {
 		t.Errorf("after a long stop: ended %+v, open %+v", got, c.Open())
 	}
 }
+
+// TestJoinReasons names why each signal joined, for metrics.
+func TestJoinReasons(t *testing.T) {
+	api, _ := sig("api_cpu", ent("web1", "shop", "api"), t0, time.Hour)
+	latency, _ := sig("api_latency", inventory.Entity{Workload: inventory.Ref{Label: "service", Value: "api"}}, t0.Add(time.Minute), time.Hour)
+	host, _ := sig("host_cpu", inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}}, t0.Add(2*time.Minute), time.Hour)
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{api}}, t0)
+	var reasons []string
+	for i, s := range []detect.Signal{latency, host} {
+		c.Update(detect.Result{Opened: []detect.Signal{s}}, t0.Add(time.Duration(i+1)*time.Minute))
+		for _, j := range c.Joins() {
+			reasons = append(reasons, j.Reason)
+		}
+	}
+	if want := []string{correlate.LinkSameWorkload, correlate.LinkRelatedEntity}; !slices.Equal(reasons, want) {
+		t.Errorf("reasons %q, want %q", reasons, want)
+	}
+}

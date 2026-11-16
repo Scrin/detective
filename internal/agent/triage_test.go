@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -405,5 +406,25 @@ func TestTriageObserved(t *testing.T) {
 	}
 	if !slices.Equal(o.endings, []string{agent.EndingFailed}) || len(o.verified) != 0 {
 		t.Errorf("endings %q, verifications %+v", o.endings, o.verified)
+	}
+}
+
+// failing answers every range query with an error.
+type failing struct{}
+
+func (failing) Range(context.Context, string, time.Time, time.Time, time.Duration) ([]query.Series, error) {
+	return nil, errors.New("the metrics store is down")
+}
+
+// TestBuilderReportsMissingEvidence tells Missing about the series it couldn't read.
+func TestBuilderReportsMissingEvidence(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	var missing []string
+	b := &agent.Builder{Sources: detect.Sources{Metrics: failing{}}, Redact: r, Location: time.UTC, Missing: func(item string) { missing = append(missing, item) }}
+	c := candidate(false)
+	c.Signals[0].Query = "node_filesystem_avail_bytes"
+	b.Build(context.Background(), c, nil, now)
+	if !slices.Equal(missing, []string{"series"}) {
+		t.Errorf("missing %q, want the series", missing)
 	}
 }

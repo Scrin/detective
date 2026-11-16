@@ -91,6 +91,9 @@ type Builder struct {
 	// candidate. SelfBackends describes each backend it names, such as "the metrics store at metrics.example.com".
 	Self         SelfLoad
 	SelfBackends map[string]string
+	// Missing, when set, is told about each evidence item the builder wanted and couldn't get: series, context,
+	// fields, breakdown, alerts, silences or past.
+	Missing func(item string)
 	// Split, when set, rebuilds a metric signal's query with one more label to group by, for the breakdown of what
 	// its total is made of. detect.Engine.Split is the real one.
 	Split func(name, label string) (string, bool)
@@ -240,6 +243,7 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	step := max(time.Minute, (to.Sub(from) / seriesRows).Truncate(time.Minute))
 	ss, err := src.Range(ctx, s.Query, from, to, step)
 	if err != nil {
+		b.missed("series")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "series", "err", err)
 		return "couldn't read the series: " + err.Error()
 	}
@@ -316,6 +320,7 @@ func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate)
 	for _, am := range b.Alertmanagers {
 		alerts, err := am.Alerts(ctx)
 		if err != nil {
+			b.missed("alerts")
 			log.DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "alerts", "alertmanager", am.Name(), "err", err)
 			lastErr = err
 			continue
@@ -349,6 +354,7 @@ func (b *Builder) addAlerts(ctx context.Context, p *Pack, c correlate.Candidate)
 		}
 		// Unread silences aren't "none": say so, or the model takes a silenced problem for an unwatched one.
 		if serr != nil {
+			b.missed("silences")
 			log.DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "silences", "alertmanager", am.Name(), "err", serr)
 			if len(lines) == 0 {
 				text = "no alerts"
@@ -448,6 +454,7 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 	}
 	past, err := b.Past(ctx, c.Fingerprint, 5)
 	if err != nil {
+		b.missed("past")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "past findings", "err", err)
 	}
 	if err != nil || len(past) == 0 {
@@ -462,4 +469,11 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 		lines = append(lines, line)
 	}
 	p.Add(b.Redact, "past", "earlier findings for the same signal on the same thing, by any detector", strings.Join(lines, "\n"), false)
+}
+
+// missed tells Missing about an evidence item the builder wanted and couldn't get.
+func (b *Builder) missed(item string) {
+	if b.Missing != nil {
+		b.Missing(item)
+	}
 }

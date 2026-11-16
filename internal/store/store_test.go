@@ -219,6 +219,20 @@ func TestSnapshots(t *testing.T) {
 	if err := s.SaveSnapshots(ctx, detect.BaselinePrefix, []detect.Snapshot{snap("intake", "x")}, t0); err == nil {
 		t.Error("saved a snapshot outside its prefix")
 	}
+	// What the store holds, for metrics.
+	st, err := s.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Rows["snapshots"] != 2 || st.Rows["findings"] != 0 || st.Snapshots["baselines"] != 1 || st.Snapshots["log_rates"] != 5 {
+		t.Errorf("stats = %+v", st)
+	}
+	if _, ok := st.Rows["schema_migrations"]; ok {
+		t.Error("the migrations' own table counted")
+	}
+	if st.Files["db"] == 0 || st.Files["wal"] == 0 {
+		t.Errorf("files = %v, want the database and its WAL", st.Files)
+	}
 }
 
 // TestStoreIsPrivate creates the database readable by its owner alone, and makes an existing one so, with its WAL.

@@ -41,6 +41,24 @@ groups:
           summary: Detective's triage is falling behind
           description: "A candidate on {{ $labels.instance }} has waited {{ $value | humanizeDuration }} for triage. The LLM endpoint may be down, slow or rate-limited; candidates expire untriaged after 6 hours."
 
+      - alert: DetectiveLogsBehind
+        expr: max by (job, instance, scope) (detective_log_read_lag_seconds) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's log reads are falling behind
+          description: "{{ $labels.instance }} last read scope {{ $labels.scope }}'s logs up to {{ $value | humanizeDuration }} ago, so its log signals are late or missing. Its log's `reads failing` line says why: usually Loki refusing or timing out."
+
+      - alert: DetectiveClassificationBehind
+        expr: max by (job, instance) (detective_unclassified_oldest_seconds) > 3600
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: Detective's template classification is behind
+          description: "A log template on {{ $labels.instance }} has waited {{ $value | humanizeDuration }} for the classifier. New templates are decided by keywords meanwhile, which is rougher; the LLM may be failing or busy with triage."
+
       - alert: DetectiveQueriesFailing
         expr: sum by (job, instance) (increase(detective_evaluations_total{result="error"}[30m])) > 10
         labels:

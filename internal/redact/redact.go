@@ -79,6 +79,9 @@ type Redactor struct {
 	ip    bool
 	email bool
 	url   bool
+	// Counted, when set, is told about each value masked: secret, ip, email, url, or a pattern's name. Redactors
+	// are used at once from several goroutines, so it must be safe for that.
+	Counted func(mask string)
 }
 
 // New returns a redactor that, besides secrets, masks the named built-ins (ip, email, url) and the patterns given. Its
@@ -130,8 +133,12 @@ func Secrets(s string) string { return (*Redactor)(nil).String(s) }
 
 // String returns s with secrets replaced and personal data masked.
 func (r *Redactor) String(s string) string {
+	var counted func(string)
+	if r != nil {
+		counted = r.Counted
+	}
 	for _, sec := range secrets {
-		s = sec.re.ReplaceAllString(s, sec.with)
+		s = replaceAll(sec.re, s, sec.with, counted)
 	}
 	if r == nil {
 		return s
@@ -193,7 +200,31 @@ func splitURLEnd(v string) (url, rest string) {
 	return v[:end], v[end:]
 }
 
+// replaceAll is re.ReplaceAllString(s, with), telling counted, when set, about each match as a secret. Each
+// replacement is expanded from the match as found in s: matching the pattern again on the match alone could fail
+// where it looks at what's around it, as \b does, and leave the secret in.
+func replaceAll(re *regexp.Regexp, s, with string, counted func(string)) string {
+	matches := re.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b []byte
+	last := 0
+	for _, m := range matches {
+		b = append(b, s[last:m[0]]...)
+		b = re.ExpandString(b, with, s, m)
+		last = m[1]
+		if counted != nil {
+			counted("secret")
+		}
+	}
+	return string(append(b, s[last:]...))
+}
+
 func (r *Redactor) placeholder(name, value string) string {
+	if r.Counted != nil {
+		r.Counted(name)
+	}
 	h := hmac.New(sha256.New, r.key)
 	_, _ = h.Write([]byte(name + "\x00" + value))
 	return name + "_" + hex.EncodeToString(h.Sum(nil)[:2])

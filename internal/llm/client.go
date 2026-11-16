@@ -7,10 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -142,6 +142,8 @@ type Client struct {
 	Log *slog.Logger
 	// Observe, when set, is told how long each request took, pacing and retries included, in its span's context.
 	Observe func(ctx context.Context, purpose string, took time.Duration, err error)
+	// Paced, when set, is told how long each attempt waited for requests_per_minute, 0 included.
+	Paced func(purpose string, waited time.Duration)
 }
 
 // exchangeBytes caps each message in a TRACE exchange, so one request can't flood the log.
@@ -203,6 +205,9 @@ func (c *Client) attempts(ctx context.Context, span trace.Span, req Request, pac
 			waited, err := c.pacer.wait(ctx)
 			if err != nil {
 				return nil, err
+			}
+			if c.Paced != nil {
+				c.Paced(req.Purpose, waited)
 			}
 			if waited > time.Second {
 				paced(span, waited)
@@ -328,10 +333,54 @@ func (c *Client) send(ctx context.Context, body []byte) (*Response, time.Duratio
 		return nil, 0, &conn.DecodeError{URL: resp.Request.URL.Redacted(), ContentType: resp.Header.Get("Content-Type"), Err: err}
 	}
 	if len(r.Choices) == 0 {
-		return nil, 0, fmt.Errorf("response has no choices")
+		return nil, 0, errNoChoices
 	}
 	r.Header = resp.Header
 	return &r, 0, nil
+}
+
+// errNoChoices is an answer with nothing in it.
+var errNoChoices = errors.New("response has no choices")
+
+// What kind of failure an LLM request ended with, from ErrorClass.
+const (
+	ErrorTimeout     = "timeout"      // the request, or the wait for it, ran out of time
+	ErrorCanceled    = "canceled"     // Detective stopped waiting, as when it stops
+	ErrorRateLimited = "rate_limited" // the endpoint answered 429
+	ErrorServer      = "server"       // the endpoint answered 5xx
+	ErrorClient      = "client"       // the endpoint refused the request: a 4xx other than 429
+	ErrorResponse    = "response"     // an answer that wasn't one: undecodable, or without choices
+	ErrorTransport   = "transport"    // no answer: the connection failed
+)
+
+// ErrorClass says whose end a failed request's error is, as one of the Error constants.
+func ErrorClass(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrorTimeout
+	case errors.Is(err, context.Canceled):
+		return ErrorCanceled
+	}
+	if he, ok := errors.AsType[*conn.HTTPError](err); ok {
+		switch {
+		case he.StatusCode == http.StatusTooManyRequests:
+			return ErrorRateLimited
+		case he.StatusCode >= 500:
+			return ErrorServer
+		default:
+			return ErrorClient
+		}
+	}
+	if _, ok := errors.AsType[*conn.DecodeError](err); ok {
+		return ErrorResponse
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return ErrorTimeout
+	}
+	if errors.Is(err, errNoChoices) {
+		return ErrorResponse
+	}
+	return ErrorTransport
 }
 
 // retryable reports whether a failed request is worth repeating: rate limits, server errors and network errors.

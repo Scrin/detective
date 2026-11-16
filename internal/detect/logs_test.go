@@ -81,6 +81,21 @@ func TestLogSignatures(t *testing.T) {
 	if !s.End.Equal(at.Add(time.Minute)) || len(s.Examples) != 2 || !strings.HasSuffix(s.Summary, ": 2 lines") || strings.Contains(s.Summary, "pg_wal") {
 		t.Errorf("end %s, examples %v, summary %q", s.End, s.Examples, s.Summary)
 	}
+	// What the intake did, for metrics; then counting starts again.
+	st := in.Stats()
+	if st.Lines["all"] != len(src) || st.Signatures["disk_full"] != 2 || st.ReadsOK["all"] < 12 || len(st.ReadsFailed) != 0 {
+		t.Errorf("stats = %+v", st)
+	}
+	if again := in.Stats(); again.Lines["all"] != 0 || again.Signatures["disk_full"] != 0 {
+		t.Errorf("stats after a call = %+v, want them counted again from nothing", again)
+	}
+	if read := in.LastRead()["all"]; !read.Equal(day.Add(12 * time.Hour)) {
+		t.Errorf("last read to %s", read)
+	}
+	// The first line without a level has waited for the classifier since 10:00.
+	if w := in.OldestWaiting(day.Add(12 * time.Hour)); w != 2*time.Hour {
+		t.Errorf("oldest waiting %s, want 2h", w)
+	}
 }
 
 func TestNewErrorTemplates(t *testing.T) {

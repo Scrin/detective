@@ -4,6 +4,7 @@ import (
 	"context"
 	"hash/fnv"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,9 @@ func run(t *testing.T, src synth, signals []config.Signal, from, to time.Time) (
 		all.Opened = append(all.Opened, r.Opened...)
 		all.Closed = append(all.Closed, r.Closed...)
 		all.Changes = append(all.Changes, r.Changes...)
+		all.HeldBack = append(all.HeldBack, r.HeldBack...)
+		all.SeriesEvents = append(all.SeriesEvents, r.SeriesEvents...)
+		all.Signals = append(all.Signals, r.Signals...)
 	}
 	return all, e
 }
@@ -206,6 +210,9 @@ func TestLastingChangeEndsAfterSixHours(t *testing.T) {
 			t.Errorf("a deviation started at %s, after the change had settled", s.Start)
 		}
 	}
+	if !slices.Contains(res.SeriesEvents, detect.SeriesSettled) {
+		t.Errorf("series events = %v, want the deviation settling", res.SeriesEvents)
+	}
 	if end := res.Closed[len(res.Closed)-1].End; end.After(settled) {
 		t.Errorf("the last deviation ended at %s, want by %s", end, settled)
 	}
@@ -248,6 +255,30 @@ func TestShift(t *testing.T) {
 	// Once the new level fills the reference window, it's the new normal.
 	if len(res.Closed) != 1 || !strings.Contains(res.Closed[0].Summary, "rose to") {
 		t.Errorf("closed = %+v", res.Closed)
+	}
+}
+
+// TestNearMissesCounted checks that a shift held back before it's consistent is a near miss, counted once with its
+// reason, and that the result says what the evaluation watched.
+func TestNearMissesCounted(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	src := synth{"mem": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if t.Before(at) {
+			return 100 + noise(t), true
+		}
+		return 160 + noise(t), true
+	}}}}
+	sig := signal("mem", config.DetectorShift)
+	sig.MinDelta = 10
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(24*time.Hour))
+	if len(res.Opened) != 1 {
+		t.Fatalf("opened = %+v", res.Opened)
+	}
+	if len(res.HeldBack) != 1 || res.HeldBack[0] != (detect.NearMiss{Detector: config.DetectorShift, Reason: detect.HeldInconsistent}) {
+		t.Errorf("near misses = %+v, want the shift held back once while it wasn't consistent yet", res.HeldBack)
+	}
+	if len(res.Signals) != 4 || res.Signals[0].Name != "mem" || res.Signals[0].Series != 1 {
+		t.Errorf("signal stats = %+v, want mem's one series in each of the four evaluations", res.Signals)
 	}
 }
 

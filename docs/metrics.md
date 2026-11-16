@@ -32,7 +32,12 @@ metrics.
 | `detective_evaluated_up_to_timestamp_seconds` | gauge | — | The data time the last evaluation reached: about `detect.lag` behind now when keeping up |
 | `detective_last_evaluation_duration_seconds` | gauge | — | How long the last evaluation took |
 | `detective_signals_opened_total` | counter | `detector`: `deviation`, `shift`, `saturation`, `health`, `absence`, `restart`, `version`, `reload`, `template`, `signature` | Signals that started |
+| `detective_signals_closed_total` | counter | `detector` | Signals that ended. Against `detective_signals_opened_total`: which detectors churn |
 | `detective_signals_active` | gauge | `detector` | Signals active now |
+| `detective_signals_held_back_total` | counter | `detector`: `deviation`, `shift`; `reason`: `settled` (deviation: the series settled at a new level), `too_small` (below `min_delta` or `min_relative`), `usual_pattern` (shift: within the usual daily pattern), `inconsistent` (shift: the last half hour wasn't consistently past the old level) | Near misses: series past a detector's threshold whose condition didn't hold, counted once as each begins. Many `too_small` on a signal you care about: its `min_delta` may be too high |
+| `detective_signal_series` | gauge | `signal` | Series each signal watched at the last evaluation, counting those seen within the baseline window: what Detective actually watches. A health signal whose query keeps only bad values, such as `rate(...) > 0`, is at 0 while all is well; another signal at 0 sees nothing |
+| `detective_signal_evaluation_seconds` | gauge | `signal` | How long each signal took at the last evaluation, its queries included: which one makes evaluations slow |
+| `detective_series_events_total` | counter | `event`: `appeared` (new to a signal after the start), `gone` (no data for the baseline window), `rearmed` (deviation watches a settled series again), `settled` (a lasting deviation taken as the series' new level) | Churn in what's watched. A burst of `appeared` and `gone` together: a relabelling or a scrape change renamed series |
 | `detective_signal_skipped` | gauge | `signal` | 1 for each catalogue signal skipped because its metric has no series |
 | `detective_changes_total` | counter | `kind`: `restart`, `version`, `reload`, `annotation` | Changes recorded, which triage sees as possible causes |
 | `detective_queries_total` | counter | `backend`: `prometheus`, `loki`; `result`: `ok`, `error` | Requests to the metrics store and Loki, triage's tools included |
@@ -42,22 +47,41 @@ metrics.
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `detective_log_lines_read_total` | counter | — | Log lines read from the scopes |
+| `detective_log_lines_read_total` | counter | `scope` | Log lines read, by scope: which scope's volume drives the cost |
+| `detective_log_reads_total` | counter | `scope`; `result`: `ok`, `error` | Reads of a scope's lines, one or more an evaluation |
+| `detective_log_read_lag_seconds` | gauge | `scope` | How far behind now the end of the scope's last good read is, at the last evaluation: about `detect.lag` and an evaluation when keeping up. Growing: reads fail, and the scope's log signals are late or missing |
+| `detective_log_reads_truncated_total` | counter | `scope` | Reads cut at the line limit: lines in that stretch weren't seen. Steady: the scope reads too much in one go; narrow its selector |
+| `detective_loki_requests_halved_total` | counter | `what`: `chunk` (a metric query's time range), `page` (the lines a read asks for) | Loki requests made smaller because the answer was too big. Steady: Loki's limits are tight for Detective's queries |
+| `detective_log_templates_created_total` | counter | `scope` | Templates new to an entity group, after the start. A burst: a new version, or a new failure |
 | `detective_log_events_total` | counter | `group`, `workload`: the entities in your scopes; `class`: `error`, `warning`, `info`, `debug`, `unknown` (not classified yet) | Lines read, by entity and class. Its series grow with the entities your scopes cover |
 | `detective_log_templates` | gauge | — | Log templates the miner knows |
 | `detective_log_templates_unclassified` | gauge | — | Templates waiting for the classifier. Growing for hours: the LLM can't keep up, or fails |
+| `detective_unclassified_oldest_seconds` | gauge | — | How long the template that has waited longest for the classifier has waited, counted from the start's first evaluation at the earliest; 0 when none waits |
+| `detective_templates_classified_total` | counter | `class`: `error`, `warning`, `info`, `debug`, `unanswered` (the answer left it out, so it's asked again) | What the classifier decided |
+| `detective_templates_fell_back_total` | counter | — | New templates decided by keywords because the classifier hadn't answered within its wait. Many: the classifier is slow or failing, and new-error signals are rougher |
+| `detective_signature_matches_total` | counter | `signature`: `disk_full`, `io_error`, `filesystem_error`, `oom_kill`, `segfault`, `tls_expired`, `log_suppression`, `too_many_open_files`, `hung_task`, `kernel_panic` | Lines the known failure signatures matched, warnings and errors only |
 
 ## Candidates and triage
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `detective_candidates_opened_total` | counter | — | Candidates that opened |
+| `detective_candidates_opened_total` | counter | `recurring`: `true` (earlier ones happened at the same time of day), `false` | Candidates that opened |
+| `detective_signal_links_total` | counter | `reason`: `same_workload`, `after_restart` (the same signal, after a restart), `host_wide` (a host-wide signal on the same scope), `related_entity` (within the join window), `wave` (the same signal starting together on the same scope or group) | Signals that joined an open candidate, and why. Against `detective_candidates_opened_total`: how much correlation groups |
+| `detective_candidate_signals` | histogram | — | Signals in each candidate when it ended: whether changes such as deploys make giant candidates |
+| `detective_candidates_resumed_total` | counter | — | Candidates an earlier run left open, carried over a restart |
 | `detective_candidates_merged_total` | counter | — | Candidates folded into an older one when a signal linked them |
 | `detective_candidates_open` | gauge | — | Candidates open now |
 | `detective_triage_pending` | gauge | — | Candidates waiting for triage |
 | `detective_triage_oldest_pending_seconds` | gauge | — | How long the candidate that has waited longest for triage has waited, at the last evaluation; 0 when none waits. Above half an hour: the LLM is down or far too slow |
+| `detective_triage_wait_seconds` | histogram | `kind`: `first`, `again` | From a candidate opening, or growing for a judgement again, to its first triage starting. Settling takes 3 to 15 minutes, and judgements again are spaced half an hour apart; more is the LLM's queue |
+| `detective_triage_seconds` | histogram | `kind` | How long one triage took, evidence, LLM requests and tools included, with the triage's trace as exemplar |
+| `detective_evidence_items_total` | counter | `kind`: `signal`, `series`, `context`, `fields`, `breakdown`, `self`, `changes`, `alerts`, `neighbours`, `recurrence`, `past`, `again`, `note` | Items in the evidence packs triage starts from |
+| `detective_evidence_missing_total` | counter | `item`: `series`, `context`, `fields`, `breakdown`, `alerts`, `silences`, `past` | Evidence the pack builder wanted and couldn't read: triage judged with less. Steady: a backend fails Detective's evidence queries |
+| `detective_evidence_pack_bytes` | histogram | — | Each evidence pack's size before tool calls add to it: the main part of a triage's prompt tokens |
+| `detective_redactions_total` | counter | `mask`: `secret`, `ip`, `email`, `url`, and the names in your `mask_patterns` | Values masked before text went to the LLM, each time it went. A rise in `secret`: secrets in logs, worth fixing at their source |
 | `detective_judgements_total` | counter | `kind`: `first` (a candidate's first triage), `again` (judged again after signals joined), `untriaged` (critical, notified without the LLM); `prompt`: the triage prompt's version, `none` without the LLM; `verdict`: `anomaly`, `expected`, `inconclusive`, `untriaged`; `would_notify`: `true`, `false` | Every judgement. `would_notify="true"` per day is the volume shadow mode is judged by; compare prompts with `prompt` |
 | `detective_findings_total` | counter | `verdict`; `severity`: `critical`, `warning`, `info` | Findings, counted at their first judgement or untriaged; `detective_judgements_total` counts the ones made again too |
+| `detective_rejudgement_changes_total` | counter | `from`, `to`: `notify`, `quiet` | Judgements again that switched whether the finding notifies |
 | `detective_rejudgements_total` | counter | `result`: `done`, `failed` (the LLM couldn't be reached in time), `capped` (the limit held one back) | Findings judged again because signals joined their candidate |
 | `detective_triage_endings_total` | counter | `ending`: `answered`, `forced_final`, `repaired`, `failed` | How triage conversations ended. `forced_final`: the model used all its tool rounds and was asked for its verdict. A growing share of `forced_final` or `repaired` means the prompt or the tools need work |
 | `detective_tool_calls_total` | counter | `tool`: the triage tools, `other` for one that doesn't exist; `outcome`: `ok`, `empty` (no series, lines, traces or alerts), `cut` (cut at the size a result may have), `error`, `refused` (past the calls one answer may make) | Tool calls the model asked for. Many `empty` `query_metrics` calls: the model guesses metric names |
@@ -75,6 +99,8 @@ metrics.
 | `detective_llm_retries_total` | counter | `purpose` | Requests repeated after a 429 or a server error |
 | `detective_llm_tokens_total` | counter | `purpose`; `kind`: `prompt`, `completion` | Tokens, for cost |
 | `detective_llm_request_duration_seconds` | histogram | `purpose`, `result` | How long LLM requests took, retries and waiting for `requests_per_minute` included, with the trace as exemplar |
+| `detective_llm_errors_total` | counter | `purpose`; `class`: `timeout`, `canceled` (Detective stopped waiting, as when it stops), `rate_limited` (429), `server` (5xx), `client` (another 4xx: the request or its credential), `response` (an answer that wasn't one), `transport` (no answer) | Failed LLM requests, once retries ran out, by whose end the failure is |
+| `detective_llm_pacing_wait_seconds` | histogram | `purpose` | How long each attempt waited for `requests_per_minute`. Long waits: the limit, not the model, makes triage slow |
 
 ## Delivery
 
@@ -82,15 +108,20 @@ metrics.
 |---|---|---|---|
 | `detective_notify_decisions_total` | counter | `decision`: `notify`, `changed` (an alert already sent changes), `shadow`, `daily_cap`, `not_anomaly`, `low_confidence`, `below_min_severity` | What the notification gate decided for each judgement. `shadow` per day is what turning shadow mode off would send; `daily_cap` means `max_per_day` held one back |
 | `detective_notifications_total` | counter | `result`: `ok`, `error` | Sends to Alertmanager |
+| `detective_alertmanager_posts_total` | counter | `alertmanager`: `alertmanager[0]`, `alertmanager[1]` and so on, in the configuration's order; `result`: `ok`, `error` | Posts to each Alertmanager. A send works when any of them took it; this says which one fails |
 | `detective_notifications_unsent` | gauge | — | Findings whose notification failed and is tried again each evaluation |
-| `detective_annotations_written_total` | counter | — | Grafana annotations created, updated or deleted |
+| `detective_annotations_written_total` | counter | `op`: `created`, `updated`, `deleted` | Grafana annotations written |
 | `detective_annotation_errors_total` | counter | — | Annotation writes that failed |
 
 ## The store, the server and Detective's own telemetry
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
+| `detective_store_bytes` | gauge | `file`: `db`, `wal` | The size of the store's files, every 10 minutes |
+| `detective_store_rows` | gauge | `table`: the store's tables | Rows in each table, every 10 minutes |
+| `detective_snapshot_bytes` | gauge | `kind`: `baselines`, `log_rates` | The size of what a restart starts from, every 10 minutes |
 | `detective_store_errors_total` | counter | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `read` | Store reads and writes that failed. Any is worth a look: findings may not have been kept |
+| `detective_http_requests_total` | counter | `route`: the API's routes, such as `/api/findings/{id}`, `/healthz` and `/metrics`; `ui` for the web UI's pages; `unrouted` for a request no route matched; `code` | Requests the server answered |
 | `detective_auth_refused_total` | counter | `reason`: `no credential`, `wrong credential`, `no client certificate` | Requests to the API, the web UI or `/metrics` refused for their credential. `no credential` is how a browser learns to ask for a password; a stream of `wrong credential` is someone guessing, or a client with an old password |
 | `detective_logged_lines_total` | counter | `level`: `TRACE`, `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR`, `CRITICAL`; `component`: the [logging](../README.md#logging) components, `none` for lines without one | Lines Detective logged, counted from its metrics' start. Its log volume, and ERROR and CRITICAL lines to alert on |
 | `detective_spans_total` | counter | — | Spans recorded for export, when tracing is on |

@@ -113,9 +113,28 @@ type Merge struct {
 	Into string
 }
 
-// Join says that a signal joined an open candidate, and why, for the log.
+// Join says that a signal joined an open candidate, and why: in words for the log, and as one of the Link
+// constants for metrics.
 type Join struct {
-	Signal, Candidate, Why string
+	Signal, Candidate, Why, Reason string
+}
+
+// Why a signal joined a candidate.
+const (
+	LinkSameWorkload  = "same_workload"
+	LinkAfterRestart  = "after_restart"
+	LinkHostWide      = "host_wide"
+	LinkRelatedEntity = "related_entity"
+	LinkWave          = "wave"
+)
+
+// linkReasons names what link says.
+var linkReasons = map[string]string{
+	"the same workload":                                            LinkSameWorkload,
+	"the same signal, after a restart":                             LinkAfterRestart,
+	"a host-wide signal on the same scope":                         LinkHostWide,
+	"a related entity within the join window":                      LinkRelatedEntity,
+	"the same signal starting together on the same scope or group": LinkWave,
 }
 
 // Attach says that a change was attached to a candidate, for the log.
@@ -297,12 +316,12 @@ func (c *Correlator) snapshot(cand *Candidate) Candidate {
 // add places a newly opened signal. It returns the candidate when the signal started a new one.
 func (c *Correlator) add(s detect.Signal) *Candidate {
 	var near []*Candidate
-	why := map[*Candidate]string{}
+	why, reasons := map[*Candidate]string{}, map[*Candidate]string{}
 	for _, cand := range c.open {
 		for _, o := range cand.Signals {
 			if r := c.link(o, s); live(o, s.Start) && r != "" {
 				near = append(near, cand)
-				why[cand] = r + " as " + o.ID
+				why[cand], reasons[cand] = r+" as "+o.ID, linkReasons[r]
 				break
 			}
 		}
@@ -334,7 +353,7 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	into.Signals = append(into.Signals, s)
 	into.Critical = into.Critical || s.Critical
 	into.LastActive = laterOf(into.LastActive, s.Start)
-	c.joins = append(c.joins, Join{Signal: s.ID, Candidate: into.ID, Why: why[into]})
+	c.joins = append(c.joins, Join{Signal: s.ID, Candidate: into.ID, Why: why[into], Reason: reasons[into]})
 	c.attachChanges(into, s.Entity, into.Start.Add(-ChangeWindow))
 	return nil
 }

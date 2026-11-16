@@ -74,6 +74,7 @@ func (b *Builder) addLogContext(ctx context.Context, p *Pack, s detect.Signal, n
 		}
 		lines, _, err := b.Lines.Lines(ctx, q, s.Start.Add(-contextAround), s.Start.Add(contextAround), contextMaxLines)
 		if err != nil {
+			b.missed("context")
 			logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "context", "err", err)
 			continue
 		}
@@ -96,6 +97,7 @@ func (b *Builder) addLogContext(ctx context.Context, p *Pack, s detect.Signal, n
 	from := s.Start.Add(-fieldsBefore)
 	lines, truncated, err := b.Lines.Lines(ctx, sel+" |= "+strconv.Quote(frag), from, now, fieldsMaxLines)
 	if err != nil {
+		b.missed("fields")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "fields", "err", err)
 		return
 	}

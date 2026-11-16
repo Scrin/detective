@@ -158,6 +158,7 @@ type Server struct {
 	// refused counts requests auth turned away; wrong counts those with a wrong credential since warned, when the
 	// log last said so.
 	refused  *prometheus.CounterVec
+	requests *prometheus.CounterVec
 	mu       sync.Mutex
 	wrong    int
 	warnedAt time.Time
@@ -175,6 +176,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		Help: "Requests to the API, the web UI or /metrics refused for their credential, by reason: no credential, wrong credential or no client certificate.",
 	}, []string{"reason"})}
 	reg.MustRegister(s.refused)
+	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "detective_http_requests_total",
+		Help: "Requests Detective's server answered, by route (the API's patterns; ui for the web UI's pages; unrouted for none) and code.",
+	}, []string{"route", "code"})
+	reg.MustRegister(s.requests)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if err := health(); err != nil {
@@ -340,13 +346,14 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			level = logging.LevelTrace
 		}
-		if !s.log.Enabled(r.Context(), level) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		started := time.Now()
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		// The router has written the pattern it matched into r.
+		s.requests.WithLabelValues(route(r.Pattern), strconv.Itoa(rec.status)).Inc()
+		if !s.log.Enabled(r.Context(), level) {
+			return
+		}
 		attrs := []any{
 			"method", r.Method, "path", r.URL.Path, "status", rec.status, "duration", time.Since(started), "bytes", rec.bytes,
 			"remote", r.RemoteAddr, "user_agent", r.UserAgent(),
@@ -635,3 +642,19 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // Shutdown stops the server, waiting for requests in flight.
 func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+
+// route names a request's route for metrics: the pattern the router matched, without its method; ui for the web
+// UI's pages, which are every other path; unrouted when nothing matched.
+func route(pattern string) string {
+	_, path, ok := strings.Cut(pattern, " ")
+	if !ok {
+		path = pattern
+	}
+	switch path {
+	case "":
+		return "unrouted"
+	case "/":
+		return "ui"
+	}
+	return path
+}

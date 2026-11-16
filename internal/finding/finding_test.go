@@ -3,9 +3,11 @@ package finding_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,21 +93,26 @@ func TestSendToEveryAlertmanager(t *testing.T) {
 	defer ok.Close()
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	defer down.Close()
-	client := func(url string) *alertmanager.Client {
-		ep, err := conn.New("alertmanager", url, pconfig.DefaultHTTPClientConfig, 5*time.Second)
+	client := func(i int, url string) *alertmanager.Client {
+		ep, err := conn.New(conn.AlertmanagerName(i), url, pconfig.DefaultHTTPClientConfig, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return alertmanager.New(ep)
 	}
-	n := finding.NewNotifier([]*alertmanager.Client{client(down.URL), client(ok.URL)}, config.NotifyAlertmanager{})
+	n := finding.NewNotifier([]*alertmanager.Client{client(0, down.URL), client(1, ok.URL)}, config.NotifyAlertmanager{})
+	var posted []string
+	n.Posted = func(am string, err error) { posted = append(posted, fmt.Sprint(am, " ", err == nil)) }
 	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(t.Context(), sample(), time.Now())}); err != nil {
 		t.Fatalf("one Alertmanager took the alerts, yet: %v", err)
+	}
+	if want := []string{"alertmanager[0] false", "alertmanager[1] true"}; !slices.Equal(posted, want) {
+		t.Errorf("posted %q, want %q", posted, want)
 	}
 	if len(got) != 1 || got[0].Labels["alertname"] != "DetectiveFinding" {
 		t.Errorf("received %+v", got)
 	}
-	n = finding.NewNotifier([]*alertmanager.Client{client(down.URL)}, config.NotifyAlertmanager{})
+	n = finding.NewNotifier([]*alertmanager.Client{client(0, down.URL)}, config.NotifyAlertmanager{})
 	if err := n.Send(context.Background(), []alertmanager.Alert{n.Alert(t.Context(), sample(), time.Now())}); err == nil {
 		t.Error("no Alertmanager took the alerts, yet no error")
 	}

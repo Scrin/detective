@@ -53,6 +53,8 @@ func TestLinesSizesPagesByBytes(t *testing.T) {
 	start := time.Unix(1_000_000, 0)
 	api := &sized{start: start, n: 3000, line: strings.Repeat("x", 2000), maxBytes: 1_500_000, fail: context.DeadlineExceeded}
 	l := query.NewLogs(api)
+	var halved []string
+	l.Halved = func(what string) { halved = append(halved, what) }
 	got, truncated, err := l.Lines(context.Background(), `{job="a"}`, start, start.Add(time.Hour), 10000)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +75,9 @@ func TestLinesSizesPagesByBytes(t *testing.T) {
 		if n > 500 {
 			t.Errorf("limits = %v, asked for more than the 500 that worked", api.limits)
 		}
+	}
+	if !slices.Equal(halved, []string{"page"}) {
+		t.Errorf("halved %q, want the page once", halved)
 	}
 }
 
@@ -137,9 +142,19 @@ func (s *slow) Logs(context.Context, string, time.Time, time.Time, int) ([]loki.
 func TestRangeHalvesSlowChunks(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
 	api := &slow{limit: 2 * time.Hour}
-	got, err := query.NewLogs(api).Range(context.Background(), `sum(rate({job="a"}[5m]))`, start, start.Add(12*time.Hour), 5*time.Minute)
+	l := query.NewLogs(api)
+	halved := 0
+	l.Halved = func(what string) {
+		if what == "chunk" {
+			halved++
+		}
+	}
+	got, err := l.Range(context.Background(), `sum(rate({job="a"}[5m]))`, start, start.Add(12*time.Hour), 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if halved == 0 {
+		t.Error("chunks halved without being counted")
 	}
 	if len(got) != 1 || len(got[0].Points) != 12*12+1 {
 		t.Fatalf("got %d series, %d points; want every step from start to end once", len(got), len(got[0].Points))

@@ -64,10 +64,12 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	}
 	client.Log = r.logs.llm
 	client.Observe = r.m.observeLLM
+	client.Paced = r.m.paced
 	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return err
 	}
+	red.Counted = func(mask string) { r.m.redactions.WithLabelValues(mask).Inc() }
 	card := ""
 	if cfg.SystemCard != "" {
 		b, err := os.ReadFile(cfg.SystemCard)
@@ -99,7 +101,9 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
 		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
+		Missing: func(item string) { r.m.evidenceMissing.WithLabelValues(item).Inc() },
 	}
+	w.packed = r.m.packed
 	if r.logsQ != nil {
 		w.builder.Lines = r.logsQ
 	}
@@ -107,6 +111,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	r.work = w
 	r.notifier = finding.NewNotifier(ams, cfg.Notify.Alertmanager)
 	r.notifier.Links = r.alertLinks
+	r.notifier.Posted = r.m.posted
 	// The worker's traces are its own, not the start's.
 	go w.run(trace.ContextWithSpanContext(ctx, trace.SpanContext{}))
 	r.logs.triage.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
@@ -171,6 +176,9 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		}
 		p.inflight = true
 		p.attempts++
+		if p.attempts == 1 {
+			r.m.triageWait.WithLabelValues(judgementKind(p.again)).Observe(now.Sub(p.first).Seconds())
+		}
 		r.logs.triage.DebugContext(ctx, "triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals),
 			"judgement", max(job.judgement, 1))
 		r.work.triage <- job
@@ -315,6 +323,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		usage = t.cs.Usage
 	}
 	r.m.llmUsage("triage", usage, t.err)
+	observe(trace.ContextWithSpanContext(ctx, t.span), r.m.triageSeconds.WithLabelValues(judgementKind(p.again)), t.took)
 	// The finding this judgement follows: an earlier judgement, or one made without the LLM while the candidate
 	// was critical and untriaged. It's in the store when the candidate has ended since.
 	prev := r.findings[id]
@@ -384,14 +393,14 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	} else {
 		err = r.st.SaveFinding(ctx, f, t.cs, now)
 	}
+	kind := judgementKind(p.again)
 	if p.again {
 		r.m.rejudgements.WithLabelValues("done").Inc()
+		if prev != nil {
+			r.m.rejudged(prev.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity), notifiable)
+		}
 	} else {
 		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
-	}
-	kind := "first"
-	if p.again {
-		kind = "again"
 	}
 	r.m.judged(f, kind, r.cfg.Notify.Alertmanager.MinSeverity)
 	if err != nil {
@@ -420,6 +429,14 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if a, ok := r.annIDs[id]; ok {
 		r.annotateWith(ctx, c, a, &f)
 	}
+}
+
+// judgementKind is the kind of judgement for metrics: first, or again after signals joined.
+func judgementKind(again bool) string {
+	if again {
+		return "again"
+	}
+	return "first"
 }
 
 // notify sends finding f to Alertmanager when it qualifies, outside shadow mode: a finding an earlier judgement

@@ -70,6 +70,7 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 	}
 	series, _, err := cat.SeriesLabels(ctx, sels, s.Start.Add(-breakdownGap-breakdownHour), to)
 	if err != nil {
+		b.missed("breakdown")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "breakdown", "err", err)
 		return
 	}
@@ -93,6 +94,7 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 		q, _ = promql.Narrow(q, s.Labels)
 		ss, err := b.Sources.Metrics.Range(ctx, q, before.from, to, time.Minute)
 		if err != nil {
+			b.missed("breakdown")
 			logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "breakdown", "label", l, "err", err)
 			continue
 		}

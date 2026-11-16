@@ -31,6 +31,8 @@ type worker struct {
 	triager    *agent.Triager
 	builder    *agent.Builder
 	maxLLM     config.Severity
+	// packed, when set, is told about each evidence pack built.
+	packed func(*agent.Pack)
 
 	jobs    chan []detect.Unclassified
 	results chan classified
@@ -117,6 +119,9 @@ func (w *worker) doTriage(ctx context.Context, t triageJob) {
 	} else {
 		pack = w.builder.Build(ctx, t.candidate, t.others, t.at)
 	}
+	if w.packed != nil {
+		w.packed(pack)
+	}
 	cs, err := w.triager.Triage(ctx, t.candidate, pack, w.maxLLM)
 	agent.EndTriage(span, cs, err)
 	select {
@@ -180,6 +185,7 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 		r.logs.classify.Warn("template classification", "templates", len(c.asked), "err", c.err)
 		return
 	}
+	r.m.classes(c.asked, c.classes)
 	r.intake.SetClasses(c.classes)
 	now := r.clk.Now()
 	rows := make([]store.Classification, 0, len(c.classes))

@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,12 +23,21 @@ func TestSecrets(t *testing.T) {
 		{`push with ghp_0123456789abcdefghijABCDEFGHIJ0123456789 denied`, `push with <redacted> denied`},
 		{`grafana glsa_0123456789abcdefABCDEF0123456789_0a1b2c3d expired`, `grafana <redacted> expired`},
 		{`aws AKIAIOSFODNN7EXAMPLE used`, `aws <redacted> used`},
+		// A key ending in a hyphen, with a word character right after it: \b holds there only in the whole line.
+		{`maps AIzaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-x used`, `maps <redacted>x used`},
 		{"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBkg\n-----END EC PRIVATE KEY-----", `<redacted>`},
 		// Ordinary words stay.
 		{`level=info msg="token refreshed" tokens=12`, `level=info msg="token refreshed" tokens=12`},
 	} {
 		if got := r.String(tc.in); got != tc.want {
 			t.Errorf("String(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+		// Counting what's masked, as the runner does, masks the same.
+		counting, _ := redact.New(nil, nil)
+		n := 0
+		counting.Counted = func(string) { n++ }
+		if got := counting.String(tc.in); got != tc.want || n != strings.Count(tc.want, redact.Secret) {
+			t.Errorf("counting: String(%q)\n got %q, %d counted\nwant %q", tc.in, got, n, tc.want)
 		}
 	}
 }
@@ -126,5 +136,23 @@ func TestURLs(t *testing.T) {
 	plain, _ := redact.New([]string{"ip"}, nil)
 	if got := plain.String("https://shop.example.com/item/42"); got != "https://shop.example.com/item/42" {
 		t.Errorf("without url: %q", got)
+	}
+}
+
+// TestCounted counts each value masked by its mask, and masks the same with counting as without.
+func TestCounted(t *testing.T) {
+	in := "login as bob@example.org from 192.0.2.7, again from 192.0.2.7, ticket TCK-1234, Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"
+	plain, _ := redact.New([]string{"ip", "email"}, map[string]string{"ticket": `TCK-[0-9]+`})
+	r, _ := redact.New([]string{"ip", "email"}, map[string]string{"ticket": `TCK-[0-9]+`})
+	counted := map[string]int{}
+	r.Counted = func(mask string) { counted[mask]++ }
+	got := r.String(in)
+	if want := map[string]int{"secret": 1, "ip": 2, "email": 1, "ticket": 1}; !maps.Equal(counted, want) {
+		t.Errorf("counted %v, want %v", counted, want)
+	}
+	// Placeholders differ between redactors, so compare with them masked out.
+	ph := regexp.MustCompile(`(ip|email|ticket)_[0-9a-f]{4}`)
+	if a, b := ph.ReplaceAllString(got, "X"), ph.ReplaceAllString(plain.String(in), "X"); a != b {
+		t.Errorf("counting changed what's masked:\n%s\n%s", a, b)
 	}
 }

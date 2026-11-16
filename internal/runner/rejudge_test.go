@@ -64,6 +64,7 @@ func TestRejudge(t *testing.T) {
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
 		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{},
 	}
+	r.notifier.Posted = r.m.posted
 
 	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
 	sig := func(id string, at time.Duration, critical bool) detect.Signal {
@@ -187,9 +188,22 @@ func TestRejudge(t *testing.T) {
 	if got := counter(t, r.m.rejudgements.WithLabelValues("done")); got != 3 {
 		t.Errorf("done = %v, want 3", got)
 	}
+	// Quiet, then notifying at warning and at critical, then quiet again: two switches.
+	if got := series(r.m.rejudgeChanges); len(got) != 2 || got[`from="quiet",to="notify"`] != 1 || got[`from="notify",to="quiet"`] != 1 {
+		t.Errorf("rejudgement changes = %v", got)
+	}
+	if got := series(r.m.triageWait); len(got) != 2 || got[`kind="first"`] != 1 || got[`kind="again"`] != 3 {
+		t.Errorf("triage waits = %v", got)
+	}
+	if got := series(r.m.triageSeconds); got[`kind="first"`] != 1 || got[`kind="again"`] != 3 {
+		t.Errorf("triages timed = %v", got)
+	}
+	if got := series(r.m.amPosts); len(got) != 1 || got[`alertmanager="alertmanager",result="ok"`] != 2 {
+		t.Errorf("posts = %v", got)
+	}
 }
 
-// series collects c's series: each one's labels, as name="value" pairs, and its value.
+// series collects c's series: each one's labels, as name="value" pairs, and its value, or a histogram's count.
 func series(c prometheus.Collector) map[string]float64 {
 	ch := make(chan prometheus.Metric, 100)
 	go func() { c.Collect(ch); close(ch) }()
@@ -201,7 +215,7 @@ func series(c prometheus.Collector) map[string]float64 {
 		for _, l := range d.GetLabel() {
 			labels = append(labels, l.GetName()+`="`+l.GetValue()+`"`)
 		}
-		out[strings.Join(labels, ",")] = d.GetGauge().GetValue() + d.GetCounter().GetValue()
+		out[strings.Join(labels, ",")] = d.GetGauge().GetValue() + d.GetCounter().GetValue() + float64(d.GetHistogram().GetSampleCount())
 	}
 	return out
 }

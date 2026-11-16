@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -100,6 +102,8 @@ type Runner struct {
 	// start.
 	baselinesSavedAt time.Time
 	readWhole        int
+	// storeCountedAt is when what the store holds was last counted, for metrics.
+	storeCountedAt time.Time
 
 	// logs are the components' loggers; levels, the logging levels the API changes; reg, the metrics the summary
 	// reads; evaluations, how many there have been, so the first after a start can be told apart.
@@ -341,6 +345,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	if eps.Loki != nil {
 		logsQ = query.NewLogs(loki.New(eps.Loki))
 		logsQ.Observe = observe
+		logsQ.Halved = func(what string) { r.m.lokiHalved.WithLabelValues(what).Inc() }
 		logsQ.Log = r.logs.query
 		sources.Logs = logsQ
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
@@ -533,6 +538,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.logs.correlate.DebugContext(ctx, "changes read", "changes", len(res.Changes), "kinds", kinds)
 	}
 	for _, j := range r.corr.Joins() {
+		r.m.links.WithLabelValues(cmp.Or(j.Reason, "other")).Inc()
 		r.logs.correlate.DebugContext(cctx, "signal joined candidate", "signal", j.Signal, "candidate", j.Candidate, "why", j.Why)
 	}
 	for _, a := range r.corr.Attached() {
@@ -557,7 +563,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	for _, c := range opened {
 		r.save(ctx, c)
 		r.annotate(ctx, c, 0)
-		r.m.candidates.Inc()
+		r.m.candidates.WithLabelValues(strconv.FormatBool(len(c.Recurrence) > 0)).Inc()
 		span.AddEvent("candidate opened", trace.WithAttributes(tracing.Candidate.String(c.ID), tracing.CandidateName.String(c.Title),
 			attribute.Int("detective.signals", len(c.Signals))))
 		r.logs.correlate.InfoContext(ctx, "candidate opened", "id", c.ID, "title", c.Title, "critical", c.Critical, "signals", len(c.Signals),
@@ -582,6 +588,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 		r.endFinding(ctx, c.ID, c.End, to)
 		r.summary.closed++
+		r.m.candidateSignals.Observe(float64(len(c.Signals)))
 		span.AddEvent("candidate closed", trace.WithAttributes(tracing.Candidate.String(c.ID)))
 		r.logs.correlate.InfoContext(ctx, "candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
@@ -623,7 +630,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	r.log.DebugContext(ctx, "evaluated", "from", from.UTC(), "to", to.UTC(), "duration", took, "signals_active", nActive,
 		"signals_opened", len(res.Opened), "signals_closed", len(res.Closed), "candidates_open", len(r.corr.Open()), "errors", len(errs))
-	r.m.observe(res, started, to, r.engine.Active(), r.corr.Open(), r.intake)
+	r.m.observe(res, started, to, r.clk.Now(), r.engine.Active(), r.corr.Open(), r.intake)
 	r.update(func(s *Status) {
 		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors = r.clk.Now(), to, errs
 		s.OpenCandidates = len(r.corr.Open())
@@ -641,6 +648,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		sctx, sspan := tracing.Start(ctx, "save state")
 		r.saveState(sctx)
 		sspan.End()
+	}
+	if r.clk.Now().Sub(r.storeCountedAt) >= saveStateEvery {
+		r.countStore(ctx)
 	}
 	// History read whole at start is saved at once, so a crash doesn't cost reading it again.
 	if r.clk.Now().Sub(r.baselinesSavedAt) >= saveBaselinesEvery || r.evaluations == 1 && r.readWhole > 0 {
@@ -763,6 +773,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	// to no candidate now, and opens again as new.
 	going := r.engine.KeepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })
 	r.corr.Resume(cands, evaluated, going)
+	r.m.resumed.Add(float64(len(cands)))
 	if len(open) > 0 || len(going) > 0 {
 		r.logs.correlate.InfoContext(ctx, "candidates resumed", "candidates", len(open), "with_findings", withFindings,
 			"signals_going_on", len(going), "evaluated_up_to", evaluated.UTC())
@@ -773,7 +784,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 // unannotate removes the annotation of a candidate that was folded into another.
 func (r *Runner) unannotate(ctx context.Context, candidate string, id int64) {
 	if r.ann != nil && r.annotationOK(ctx, candidate, r.ann.Delete(ctx, id)) {
-		r.m.annotations.Inc()
+		r.m.annotations.WithLabelValues("deleted").Inc()
 		r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", candidate, "annotation", id, "action", "deleted")
 	}
 }
@@ -824,7 +835,7 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 	if !r.annotationOK(ctx, c.ID, err) {
 		return
 	}
-	r.m.annotations.Inc()
+	r.m.annotations.WithLabelValues(action).Inc()
 	r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", c.ID, "annotation", id, "action", action, "with_finding", f != nil,
 		"ended", !c.Open())
 	r.annIDs[c.ID] = id
@@ -834,6 +845,20 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 	if err := r.st.SaveCandidate(ctx, c, id, r.clk.Now()); err != nil {
 		r.storeFailed(ctx, "candidate", err, "candidate", c.ID)
 	}
+}
+
+// countStore sets the metrics of what the store holds.
+func (r *Runner) countStore(ctx context.Context) {
+	r.storeCountedAt = r.clk.Now()
+	ctx, span := tracing.Start(ctx, "count store")
+	defer span.End()
+	st, err := r.st.Stats(ctx)
+	if err != nil {
+		tracing.Fail(span, err)
+		r.storeFailed(ctx, "read", err)
+		return
+	}
+	r.m.stored(st)
 }
 
 func (r *Runner) saveState(ctx context.Context) {

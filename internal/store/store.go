@@ -29,7 +29,8 @@ var migrations embed.FS
 
 // Store is the SQLite database.
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 	// version is the schema's version after Open; applied, the migrations Open applied to reach it.
 	version int
 	applied []string
@@ -51,7 +52,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	// SQLite allows one writer; one connection keeps writes from waiting on each other.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, path: path}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store %s: %w", path, err)
@@ -656,4 +657,58 @@ func (s *Store) Cursor(ctx context.Context, name string) (t time.Time, ok bool, 
 func (s *Store) SetCursor(ctx context.Context, name string, t time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO cursors (name, t_ms) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET t_ms = excluded.t_ms`, name, t.UnixMilli())
 	return err
+}
+
+// Stats is what the store holds, for metrics: the bytes of its files, db and wal; the rows in each table; and the
+// bytes of the snapshots a restart starts from, baselines and log_rates.
+type Stats struct {
+	Files     map[string]int64
+	Rows      map[string]int
+	Snapshots map[string]int64
+}
+
+// Stats counts what the store holds.
+func (s *Store) Stats(ctx context.Context) (Stats, error) {
+	out := Stats{Files: map[string]int64{}, Rows: map[string]int{}, Snapshots: map[string]int64{}}
+	for file, path := range map[string]string{"db": s.path, "wal": s.path + "-wal"} {
+		// A WAL that isn't there, as just after a checkpoint on close, is empty.
+		if fi, err := os.Stat(path); err == nil {
+			out.Files[file] = fi.Size()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return out, err
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'`)
+	if err != nil {
+		return out, err
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return out, err
+		}
+		tables = append(tables, name)
+	}
+	// The store has one connection: the count queries below need it back.
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return out, err
+	}
+	for _, t := range tables {
+		var n int
+		// The table names come from SQLite's own catalogue, not from outside.
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM "`+t+`"`).Scan(&n); err != nil { //nolint:gosec // see above
+			return out, err
+		}
+		out.Rows[t] = n
+	}
+	for kind, where := range map[string]string{"baselines": "name LIKE 'baseline/%'", "log_rates": "name = 'intake'"} {
+		var n sql.NullInt64
+		if err := s.db.QueryRowContext(ctx, `SELECT sum(length(data)) FROM snapshots WHERE `+where).Scan(&n); err != nil { //nolint:gosec // constants
+			return out, err
+		}
+		out.Snapshots[kind] = n.Int64
+	}
+	return out, nil
 }

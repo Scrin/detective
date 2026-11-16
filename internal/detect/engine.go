@@ -196,6 +196,38 @@ type Result struct {
 	Changes []Change
 	// Errors are the reads that failed, each a *ReadError when it's known which part of the evaluation failed.
 	Errors []error
+	// What the evaluation saw, for metrics: the near misses that began, what happened to the series watched (one of
+	// the Series constants each), and each signal's series and how long it took.
+	HeldBack     []NearMiss
+	SeriesEvents []string
+	Signals      []SignalStat
+}
+
+// NearMiss is a series that crossed a detector's threshold without its condition holding: the detector, and why
+// it didn't hold, one of the Held constants.
+type NearMiss struct{ Detector, Reason string }
+
+// Why a near miss didn't hold.
+const (
+	HeldSettled      = "settled"       // the series settled at a new level, and deviation re-arms after an hour back
+	HeldTooSmall     = "too_small"     // the change is below min_delta or min_relative
+	HeldUsualPattern = "usual_pattern" // shift: the new level is within the usual daily pattern
+	HeldInconsistent = "inconsistent"  // shift: the last half hour wasn't consistently past the old level
+)
+
+// What happens to the series a signal watches.
+const (
+	SeriesAppeared = "appeared" // a series the signal didn't have; the start's history read doesn't count
+	SeriesGone     = "gone"     // forgotten after the baseline window without data
+	SeriesRearmed  = "rearmed"  // deviation watches again a series that settled at a new level
+	SeriesSettled  = "settled"  // a lasting deviation is taken as the series' new level
+)
+
+// SignalStat is one signal's part of an evaluation.
+type SignalStat struct {
+	Name   string
+	Series int
+	Took   time.Duration
 }
 
 // ReadError is a failed read for one part of an evaluation: a signal's query, a log scope's lines, or Grafana's
@@ -228,7 +260,9 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 			defer func() { <-sem }()
 			var r Result
 			ctx, span := tracing.Start(ctx, "detect "+w.sig.Name, trace.WithAttributes(tracing.Signal.String(w.sig.Name)))
+			started := time.Now()
 			err := w.evaluate(ctx, w.src, first, last, &r)
+			r.Signals = append(r.Signals, SignalStat{Name: w.sig.Name, Series: len(w.series), Took: time.Since(started)})
 			if err != nil {
 				r.Errors = append(r.Errors, &ReadError{Part: w.sig.Name, Err: err})
 			}
@@ -238,6 +272,9 @@ func (e *Engine) Evaluate(ctx context.Context, from, to time.Time) Result {
 			res.Closed = append(res.Closed, r.Closed...)
 			res.Changes = append(res.Changes, r.Changes...)
 			res.Errors = append(res.Errors, r.Errors...)
+			res.HeldBack = append(res.HeldBack, r.HeldBack...)
+			res.SeriesEvents = append(res.SeriesEvents, r.SeriesEvents...)
+			res.Signals = append(res.Signals, r.Signals...)
 			mu.Unlock()
 		})
 	}
@@ -561,6 +598,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 			continue
 		}
 		if !known {
+			res.SeriesEvents = append(res.SeriesEvents, SeriesAppeared)
 			w.log.DebugContext(ctx, "series appeared", "series", s.key, "entity", s.entity.String())
 		}
 		v := make([]float64, steps)
@@ -598,6 +636,7 @@ func (w *watch) evaluate(ctx context.Context, src Source, first, last time.Time,
 	for key, s := range w.series {
 		s.hist.trim(last.Add(-retain))
 		if s.hist.empty() && last.Sub(s.lastSeen) > retain && !s.active() {
+			res.SeriesEvents = append(res.SeriesEvents, SeriesGone)
 			w.log.DebugContext(ctx, "series gone", "series", s.key, "entity", s.entity.String(), "last_seen", s.lastSeen.UTC())
 			delete(w.series, key)
 		}

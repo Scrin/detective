@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -73,6 +74,24 @@ type Unclassified struct {
 	Workload string
 	Level    string
 	Examples []string
+	// Since is the time of the line that queued it.
+	Since time.Time
+}
+
+// IntakeStats is what the intake did since the last call to Stats, for metrics: by scope, the lines read, the reads
+// that worked and failed, those cut at the line limit, and the templates new to an entity group; the signature
+// matches by signature; and the templates keywords classified after waiting for the classifier.
+type IntakeStats struct {
+	Lines, ReadsOK, ReadsFailed, Truncated, NewTemplates map[string]int
+	Signatures                                           map[string]int
+	FellBack                                             int
+}
+
+func newIntakeStats() IntakeStats {
+	return IntakeStats{
+		Lines: map[string]int{}, ReadsOK: map[string]int{}, ReadsFailed: map[string]int{}, Truncated: map[string]int{},
+		NewTemplates: map[string]int{}, Signatures: map[string]int{},
+	}
 }
 
 // EventKey counts log lines by entity and class, for detective_log_events_total. Class is empty while unknown.
@@ -127,6 +146,10 @@ type Intake struct {
 	// Lines and Truncated count what was read, for reports.
 	Lines     int
 	Truncated int
+	// stats is what Stats returns; scope, the scope being read; lastRead, the end of each scope's last good read.
+	stats    IntakeStats
+	scope    string
+	lastRead map[string]time.Time
 	// Log, when set, gets each scope's read, new templates and keyword decisions at DEBUG, signals at INFO, and
 	// signature matches with their lines at TRACE.
 	Log *slog.Logger
@@ -144,6 +167,7 @@ func NewIntake(set Settings, src LineSource, scopes []config.Scope, mapping inve
 		set: set, src: src, scopes: scopes, mapping: mapping, miner: logmine.New(),
 		known: map[string]bool{}, counts: map[string]map[int64]int{}, recent: map[string][]time.Time{}, active: map[string]*logSignal{},
 		classes: map[string]string{}, pending: map[string]*Unclassified{}, events: map[EventKey]int{}, deferred: map[string]*deferredNew{},
+		stats: newIntakeStats(), lastRead: map[string]time.Time{},
 	}
 }
 
@@ -175,6 +199,7 @@ func (in *Intake) resolve(now time.Time, res *Result) {
 	fellBack := 0
 	defer func() {
 		if fellBack > 0 {
+			in.stats.FellBack += fellBack
 			in.Log.Info("classification fell back to keywords", "templates", fellBack, "waited", in.Wait)
 		}
 	}()
@@ -239,6 +264,25 @@ func (in *Intake) Unclassified(n int) []Unclassified {
 // Waiting returns how many templates wait for the classifier.
 func (in *Intake) Waiting() int { return len(in.order) }
 
+// OldestWaiting returns how long the template that has waited longest for the classifier has waited at now, from
+// its line or from the start of live evaluation, whichever is later: the classifier can't start before that.
+func (in *Intake) OldestWaiting(now time.Time) time.Duration {
+	if len(in.order) == 0 || in.warm.IsZero() {
+		return 0
+	}
+	return max(0, now.Sub(later(in.pending[in.order[0]].Since, in.warm)))
+}
+
+// Stats returns what the intake did since the last call, and starts counting again.
+func (in *Intake) Stats() IntakeStats {
+	out := in.stats
+	in.stats = newIntakeStats()
+	return out
+}
+
+// LastRead returns the end of each scope's last good read, so how far behind its reads are.
+func (in *Intake) LastRead() map[string]time.Time { return maps.Clone(in.lastRead) }
+
 // Events returns the log lines counted by entity and class since the last call.
 func (in *Intake) Events() map[EventKey]int {
 	out := in.events
@@ -267,6 +311,7 @@ func (in *Intake) classOf(template, level string, l query.LogLine, ent inventory
 	} else if len(in.order) < maxPending {
 		in.pending[template] = &Unclassified{
 			Template: template, Group: ent.Group.Value, Workload: ent.Workload.Value, Level: level, Examples: []string{example(l.Line)},
+			Since: l.T,
 		}
 		in.order = append(in.order, template)
 	}
@@ -382,13 +427,19 @@ func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, sig
 			if err != nil {
 				tracing.Fail(span, err)
 				span.End()
+				in.stats.ReadsFailed[sc.Name]++
 				return &ReadError{Part: "logs of scope " + sc.Name, Err: err}
 			}
 			span.SetAttributes(tracing.Lines.Int(len(lines)), attribute.Bool("detective.truncated", truncated))
 			in.Lines += len(lines)
+			in.stats.Lines[sc.Name] += len(lines)
+			in.stats.ReadsOK[sc.Name]++
+			in.lastRead[sc.Name] = end
 			if truncated {
 				in.Truncated++
+				in.stats.Truncated[sc.Name]++
 			}
+			in.scope = sc.Name
 			in.Log.DebugContext(sctx, "logs read", "scope", sc.Name, "phase", phase, "from", start.UTC(), "to", end.UTC(), "lines", len(lines),
 				"truncated", truncated, "duration", time.Since(started))
 			opened := len(res.Opened)
@@ -426,6 +477,7 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 	// in plugin errors that are expected.
 	if signal && level != logmine.LevelInfo && level != logmine.LevelDebug {
 		for _, s := range logmine.MatchSignatures(l.Line) {
+			in.stats.Signatures[s.Name]++
 			in.Log.Log(context.Background(), logging.LevelTrace, "signature matched", "signature", s.Name, "entity", ent.String(),
 				"line", trimText(l.Line, 500))
 			in.hit(res, DetectorSignature, s.Name, ent, l, logFlags{critical: s.Critical, hostWide: s.HostWide}, func(n int) string {
@@ -446,6 +498,7 @@ func (in *Intake) line(l query.LogLine, res *Result, signal bool) {
 	isNew := !in.known[key]
 	in.known[key] = true
 	if isNew && signal && !l.T.Before(in.warm) {
+		in.stats.NewTemplates[in.scope]++
 		in.Log.Debug("new template", "template_id", c.ID, "template", trimText(template, 200), "entity", ent.String(), "level", level,
 			"class", class, "classified", classified)
 	}

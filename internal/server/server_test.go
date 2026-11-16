@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -305,6 +306,22 @@ func TestRequestLog(t *testing.T) {
 	}
 	if refused != 2 {
 		t.Errorf("detective_auth_refused_total = %v, want 2", refused)
+	}
+	requests := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() == "detective_http_requests_total" {
+			for _, m := range mf.GetMetric() {
+				var ls []string
+				for _, l := range m.GetLabel() {
+					ls = append(ls, l.GetValue())
+				}
+				requests[strings.Join(ls, " ")] = m.GetCounter().GetValue()
+			}
+		}
+	}
+	// The labels sort as code, route.
+	if want := map[string]float64{"200 /healthz": 1, "200 /metrics": 1, "200 /api/findings": 1, "401 /api/findings": 1, "401 /api/status": 1}; !maps.Equal(requests, want) {
+		t.Errorf("detective_http_requests_total = %v, want %v", requests, want)
 	}
 	var got []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
