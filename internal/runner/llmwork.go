@@ -181,6 +181,7 @@ func (r *Runner) applyClasses(ctx context.Context, c classified) {
 		delete(r.work.inflight, t)
 	}
 	r.m.llmUsage("classify", c.usage, c.err)
+	r.llmResult("template classification", c.err, r.clk.Now())
 	if c.err != nil {
 		r.logs.classify.Warn("template classification", "templates", len(c.asked), "err", c.err)
 		return

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { useStatus } from '../api/queries'
+import type { Problem } from '../api/types'
 import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatAgo, formatCount, formatFull } from '../lib/format'
@@ -12,6 +13,47 @@ function Stat({ label, children, sub }: { label: string; children: ReactNode; su
       <p className="mt-1 text-lg font-semibold text-zinc-100">{children}</p>
       {sub && <p className="mt-0.5 truncate text-xs text-zinc-500">{sub}</p>}
     </div>
+  )
+}
+
+/** What's wrong now, from the status; empty, it says so. Problem text can quote a backend's error: text only. */
+function Problems({ problems, running, now, tz }: { problems: Problem[]; running: boolean; now: number; tz: string }) {
+  if (problems.length === 0) {
+    // Before the first evaluation, or in detective serve, nothing is known either way: the phase says why.
+    if (!running) return null
+    return (
+      <section aria-label="Problems now" className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-4 py-3">
+        <p className="flex items-center gap-2 text-zinc-300">
+          <span className="size-2 shrink-0 rounded-full bg-emerald-400" />
+          Nothing is wrong now.
+        </p>
+      </section>
+    )
+  }
+  return (
+    <section aria-label="Problems now" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+      <h2 className="text-xs font-semibold tracking-wide text-amber-300 uppercase">
+        Problems now <span className="font-normal text-amber-300/70">· {problems.length}</span>
+      </h2>
+      <ul className="mt-2 space-y-2.5">
+        {problems.map((p, i) => (
+          <li key={`${p.kind}-${i}`} className="text-sm">
+            <p className="break-words text-amber-50">{p.text}</p>
+            {(p.since || p.metric) && (
+              <p className="mt-0.5 text-xs text-amber-200/60">
+                {p.since && <span title={formatFull(p.since, tz)}>since {formatAgo(p.since, now)}</span>}
+                {p.since && p.metric && ' · '}
+                {p.metric && (
+                  <>
+                    graph <span className="font-mono text-amber-200/80">{p.metric}</span>
+                  </>
+                )}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -33,6 +75,8 @@ export default function StatusPage() {
           Started {formatAgo(s.started, now)} · <span className="font-mono">{s.version}</span>
         </p>
       </div>
+
+      <Problems problems={s.problems ?? []} running={running && !!s.last_evaluation} now={now} tz={tz} />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Phase" sub={s.interval && `evaluates every ${s.interval}`}>

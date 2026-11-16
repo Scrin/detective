@@ -1,0 +1,189 @@
+package runner
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/Scrin/detective/internal/llm"
+)
+
+// Problem is something wrong with Detective now, for the Status page: what, in plain words with what to do about
+// it; since when, when that's known; and the metric to graph for its history.
+type Problem struct {
+	Kind   string    `json:"kind"`
+	Text   string    `json:"text"`
+	Since  time.Time `json:"since,omitzero"`
+	Metric string    `json:"metric,omitempty"`
+}
+
+// The kinds of Problem.
+const (
+	ProblemStalled              = "stalled"
+	ProblemReadsFailing         = "reads_failing"
+	ProblemAnnotationsOff       = "annotations_off"
+	ProblemLLMFailing           = "llm_failing"
+	ProblemTriageBehind         = "triage_behind"
+	ProblemNotificationsUnsent  = "notifications_unsent"
+	ProblemClassificationBehind = "classification_behind"
+	ProblemStoreFailing         = "store_failing"
+	ProblemPlainCredential      = "plain_credential" //nolint:gosec // a kind of problem, not a credential
+	ProblemSignalSkipped        = "signal_skipped"
+)
+
+const (
+	// triageBehind and classificationBehind are how long a candidate or a template may wait before it's a problem,
+	// as the shipped rules DetectiveTriageBehind and DetectiveClassificationBehind have it.
+	triageBehind         = 30 * time.Minute
+	classificationBehind = time.Hour
+	// storeFailingFor is how long a failed store operation stays a problem.
+	storeFailingFor = 30 * time.Minute
+)
+
+// failure is a run of failures: when the first and the last were, and the last one's error.
+type failure struct {
+	first, last time.Time
+	what, err   string
+}
+
+// failed records a failure at now. One more than within after the last starts a new run; within 0 never does.
+func (f *failure) failed(now time.Time, within time.Duration, what string, err error) {
+	if f.first.IsZero() || within > 0 && now.Sub(f.last) > within {
+		f.first = now
+	}
+	f.last, f.what, f.err = now, what, err.Error()
+}
+
+// problems lists what's wrong at now, from the loop's own state, worst first: what loses data or findings, then
+// what delays them, then what's weaker than it should be. snapshot adds a stall, which the loop can't report itself.
+func (r *Runner) problems(now time.Time) []Problem {
+	var ps []Problem
+	add := func(p Problem) { ps = append(ps, p) }
+	if f := r.storeFailing; !f.last.IsZero() && now.Sub(f.last) <= storeFailingFor {
+		add(Problem{
+			Kind: ProblemStoreFailing, Since: f.first, Metric: "detective_store_errors_total",
+			Text: fmt.Sprintf("Store operations fail, the last at %s UTC, for %s: %s. What isn't saved is lost at the next "+
+				"restart; check the disk under data_dir.", f.last.UTC().Format(time.TimeOnly), f.what, f.err),
+		})
+	}
+	for _, part := range slices.Sorted(maps.Keys(r.failing)) {
+		f := r.failing[part]
+		add(Problem{
+			Kind: ProblemReadsFailing, Since: f.since, Metric: "detective_reads_failing",
+			Text: fmt.Sprintf("Reads of %s fail, so what it covers sees nothing: %s", part, f.err),
+		})
+	}
+	if f := r.llmFailing; !f.first.IsZero() {
+		add(Problem{
+			Kind: ProblemLLMFailing, Since: f.first, Metric: "detective_llm_errors_total",
+			Text: fmt.Sprintf("LLM requests for %s fail (%s): %s. Run detective probe to check the endpoint.", f.what, f.class, f.err),
+		})
+	}
+	var oldest time.Time
+	for _, p := range r.pending {
+		if oldest.IsZero() || p.first.Before(oldest) {
+			oldest = p.first
+		}
+	}
+	if !oldest.IsZero() && now.Sub(oldest) > triageBehind {
+		add(Problem{
+			Kind: ProblemTriageBehind, Since: oldest, Metric: "detective_triage_oldest_pending_seconds",
+			Text: fmt.Sprintf("A candidate has waited %s for triage: the LLM is down, slow or rate-limited. Candidates get "+
+				"findings without it after 6 hours.", minutes(now.Sub(oldest))),
+		})
+	}
+	if n := len(r.unsent); n > 0 {
+		add(Problem{
+			Kind: ProblemNotificationsUnsent, Since: r.unsentSince, Metric: "detective_notifications_unsent",
+			Text: fmt.Sprintf("%d %s couldn't be sent to Alertmanager; Detective tries again each evaluation. Run "+
+				"detective check to see which Alertmanager fails.", n, plural(n, "finding", "findings")),
+		})
+	}
+	if !r.annotationsOff.IsZero() {
+		add(Problem{
+			Kind: ProblemAnnotationsOff, Since: r.annotationsOff, Metric: "detective_annotations_enabled",
+			Text: "Grafana refused the credential for annotations, so Detective stopped writing them. Give " +
+				"sources.grafana.annotations_http_config a token with the Editor role, and restart Detective.",
+		})
+	}
+	if r.intake != nil {
+		if waited := r.intake.OldestWaiting(now); waited > classificationBehind {
+			add(Problem{
+				Kind: ProblemClassificationBehind, Since: now.Add(-waited), Metric: "detective_unclassified_oldest_seconds",
+				Text: fmt.Sprintf("A log template has waited %s for the classifier; new templates are decided by keywords "+
+					"meanwhile, which is rougher. The LLM may be failing, or busy with triage.", minutes(waited)),
+			})
+		}
+	}
+	custom := map[string]bool{}
+	for _, s := range r.cfg.CustomSignals {
+		custom[s.Name] = true
+	}
+	for _, s := range r.skipped {
+		switch {
+		case s.Failed:
+			add(Problem{
+				Kind: ProblemSignalSkipped, Metric: "detective_signal_skipped",
+				Text: fmt.Sprintf("Signal %s is skipped until Detective restarts: %s.", s.Name, s.Reason),
+			})
+		case custom[s.Name]:
+			add(Problem{
+				Kind: ProblemSignalSkipped, Metric: "detective_signal_skipped",
+				Text: fmt.Sprintf("Your signal %s is skipped: %s. Check its requires and promql.", s.Name, s.Reason),
+			})
+		}
+	}
+	for _, c := range r.plainCredentials {
+		add(Problem{
+			Kind: ProblemPlainCredential,
+			Text: fmt.Sprintf("The credential for %s goes over plain HTTP: use an https:// URL, or reach it over a private network.", c),
+		})
+	}
+	return ps
+}
+
+// stalled is the problem of evaluations that stopped, from health's error.
+func stalled(err error, last time.Time) Problem {
+	return Problem{
+		Kind: ProblemStalled, Since: last, Metric: "detective_last_evaluation_timestamp_seconds",
+		Text: "Evaluations have stopped: " + err.Error() + ". Detective's log says why: usually a source it can't reach.",
+	}
+}
+
+// llmFailure is a run of failed LLM work, with the kind of failure the last one was.
+type llmFailure struct {
+	failure
+	class string
+}
+
+// llmResult records how LLM work for what, such as triage, ended at now: a failure starts or continues a run, and
+// a success ends it.
+func (r *Runner) llmResult(what string, err error, now time.Time) {
+	if err == nil {
+		r.llmFailing = llmFailure{}
+		return
+	}
+	r.llmFailing.failed(now, 0, what, err)
+	r.llmFailing.class = llm.ErrorClass(err)
+}
+
+// minutes writes d in hours and minutes, such as 47 minutes or 1 hour 20 minutes.
+func minutes(d time.Duration) string {
+	m := int(d.Round(time.Minute).Minutes())
+	h, m := m/60, m%60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%d %s", m, plural(m, "minute", "minutes"))
+	case m == 0:
+		return fmt.Sprintf("%d %s", h, plural(h, "hour", "hours"))
+	}
+	return fmt.Sprintf("%d %s %d %s", h, plural(h, "hour", "hours"), m, plural(m, "minute", "minutes"))
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

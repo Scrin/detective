@@ -92,8 +92,17 @@ type Runner struct {
 	capped map[string]int
 	// failing holds the parts of an evaluation whose reads are failing: since when, and the first error.
 	failing map[string]readFailure
-	// unsent holds the open findings whose notification failed to send, to try again each evaluation.
-	unsent map[string]bool
+	// unsent holds the open findings whose notification failed to send, to try again each evaluation; unsentSince
+	// is the evaluation that first found it not empty.
+	unsent      map[string]bool
+	unsentSince time.Time
+	// For the Status page's problems: when Grafana refused annotations; the runs of failed LLM work and store
+	// operations; the endpoints given credentials over plain HTTP; the signals skipped at start.
+	annotationsOff   time.Time
+	llmFailing       llmFailure
+	storeFailing     failure
+	plainCredentials []string
+	skipped          []detect.Skipped
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -146,6 +155,8 @@ type Status struct {
 	ActiveSignals  int              `json:"active_signals"`
 	OpenCandidates int              `json:"open_candidates"`
 	Annotations    string           `json:"annotations"`
+	// Problems are what's wrong now, worst first; none when all is well.
+	Problems []Problem `json:"problems,omitempty"`
 }
 
 // Run runs Detective until ctx ends. log is the root logger; levels controls its levels, for the API.
@@ -362,6 +373,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	skipped := r.engine.Prune(pctx, now)
 	span.SetAttributes(attribute.Int("detective.signals", len(r.engine.Names())), attribute.Int("detective.skipped", len(skipped)))
 	span.End()
+	r.skipped = skipped
 	for _, s := range skipped {
 		r.m.skipped.WithLabelValues(s.Name).Set(1)
 		r.logs.detect.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
@@ -601,6 +613,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	r.m.triageOldest.Set(oldest.Seconds())
 	r.m.unsent.Set(float64(len(r.unsent)))
+	switch {
+	case len(r.unsent) == 0:
+		r.unsentSince = time.Time{}
+	case r.unsentSince.IsZero():
+		r.unsentSince = to
+	}
 	if r.notifier != nil && !r.cfg.Notify.Shadow {
 		r.sendUnsent(ctx, to)
 		r.resend(ctx, to)
@@ -631,8 +649,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	r.log.DebugContext(ctx, "evaluated", "from", from.UTC(), "to", to.UTC(), "duration", took, "signals_active", nActive,
 		"signals_opened", len(res.Opened), "signals_closed", len(res.Closed), "candidates_open", len(r.corr.Open()), "errors", len(errs))
 	r.m.observe(res, started, to, r.clk.Now(), r.engine.Active(), r.corr.Open(), r.intake)
+	problems := r.problems(r.clk.Now())
 	r.update(func(s *Status) {
-		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors = r.clk.Now(), to, errs
+		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors, s.Problems = r.clk.Now(), to, errs, problems
 		s.OpenCandidates = len(r.corr.Open())
 		s.ActiveSignals = len(r.engine.Active())
 		if r.intake != nil {
@@ -687,6 +706,7 @@ func (r *Runner) warnPlainCredentials(eps *conn.Endpoints) {
 	}
 	for _, t := range ts {
 		if conn.PlainCredential(t.u, t.hc) {
+			r.plainCredentials = append(r.plainCredentials, t.name+" at "+t.u.Host)
 			r.log.Warn("credential over plain HTTP", "endpoint", t.name, "host", t.u.Host,
 				"hint", "use an https:// URL, or reach it over a private network")
 		}
@@ -696,6 +716,7 @@ func (r *Runner) warnPlainCredentials(eps *conn.Endpoints) {
 // storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.
 func (r *Runner) storeFailed(ctx context.Context, op string, err error, attrs ...any) {
 	r.m.storeErrors.WithLabelValues(op).Inc()
+	r.storeFailing.failed(r.clk.Now(), storeFailingFor, op, err)
 	r.logs.store.WarnContext(ctx, "store", append([]any{"op", op, "err", err}, attrs...)...)
 }
 
@@ -798,6 +819,7 @@ func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) 
 		r.logs.annotate.ErrorContext(ctx, "annotations turned off", "reason", msg, "err", err)
 		r.update(func(s *Status) { s.Annotations = msg })
 		r.m.annotationsOn.Set(0)
+		r.annotationsOff = r.clk.Now()
 		return false
 	}
 	if err != nil {
@@ -942,10 +964,16 @@ func (r *Runner) update(fn func(*Status)) {
 	fn(&r.status)
 }
 
+// snapshot is the status for the API: the loop's, with a stall first among its problems.
 func (r *Runner) snapshot() any {
+	err := r.checkHealth()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.status
+	s := r.status
+	if err != nil {
+		s.Problems = append([]Problem{stalled(err, s.LastEvaluation)}, s.Problems...)
+	}
+	return s
 }
 
 // health fails once evaluation stalls: no evaluation for five intervals, or ten minutes, whichever is longer.

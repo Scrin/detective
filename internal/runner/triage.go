@@ -323,6 +323,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		usage = t.cs.Usage
 	}
 	r.m.llmUsage("triage", usage, t.err)
+	r.llmResult("triage", t.err, now)
 	observe(trace.ContextWithSpanContext(ctx, t.span), r.m.triageSeconds.WithLabelValues(judgementKind(p.again)), t.took)
 	// The finding this judgement follows: an earlier judgement, or one made without the LLM while the candidate
 	// was critical and untriaged. It's in the store when the candidate has ended since.

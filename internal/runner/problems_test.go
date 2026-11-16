@@ -1,0 +1,109 @@
+package runner
+
+import (
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/detect"
+)
+
+// TestProblems lists what's wrong now, worst first, each with what to do and the metric to graph; and nothing when
+// all is well.
+func TestProblems(t *testing.T) {
+	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	clk := clock.NewManual(t0)
+	cfg := config.Default()
+	cfg.CustomSignals = []config.Signal{{Name: "queue_depth"}}
+	r := &Runner{
+		cfg: &cfg, clk: clk, logs: newLoggers(nil), m: newMetrics(prometheus.NewRegistry()),
+		failing: map[string]readFailure{}, unsent: map[string]bool{}, pending: map[string]*pendingTriage{},
+	}
+	r.log = slog.New(slog.DiscardHandler)
+	if got := r.problems(t0); len(got) != 0 {
+		t.Fatalf("all well: %+v", got)
+	}
+
+	r.storeFailed(t.Context(), "finding", errors.New("disk I/O error"))
+	r.failing["logs of scope web"] = readFailure{since: t0.Add(-5 * time.Minute), err: "client error: 401"}
+	r.llmResult("triage", &conn.HTTPError{StatusCode: 429}, t0.Add(-40*time.Minute))
+	r.llmResult("triage", &conn.HTTPError{StatusCode: 503}, t0.Add(-10*time.Minute))
+	r.pending["c@1"] = &pendingTriage{first: t0.Add(-45 * time.Minute)}
+	r.pending["c@2"] = &pendingTriage{first: t0.Add(-5 * time.Minute)}
+	r.unsent["c@3"], r.unsentSince = true, t0.Add(-2*time.Minute)
+	r.annotationsOff = t0.Add(-time.Hour)
+	r.skipped = []detect.Skipped{
+		{Name: "kube_restarts", Reason: "no kube_pod_container_status_restarts_total series"}, // a catalogue signal for another stack
+		{Name: "queue_depth", Reason: "no queue_depth series"},
+		{Name: "node_cpu", Reason: "can't check for node_cpu_seconds_total: timeout", Failed: true},
+	}
+	r.plainCredentials = []string{"loki at loki.example.com:3100"}
+
+	got := r.problems(t0)
+	var kinds []string
+	for _, p := range got {
+		kinds = append(kinds, p.Kind)
+		if p.Text == "" || p.Kind != ProblemPlainCredential && p.Metric == "" {
+			t.Errorf("%s: no text or metric: %+v", p.Kind, p)
+		}
+	}
+	want := []string{
+		ProblemStoreFailing, ProblemReadsFailing, ProblemLLMFailing, ProblemTriageBehind, ProblemNotificationsUnsent,
+		ProblemAnnotationsOff, ProblemSignalSkipped, ProblemSignalSkipped, ProblemPlainCredential,
+	}
+	if strings.Join(kinds, " ") != strings.Join(want, " ") {
+		t.Fatalf("kinds\n got %v\nwant %v", kinds, want)
+	}
+	if p := got[2]; !p.Since.Equal(t0.Add(-40*time.Minute)) || !strings.Contains(p.Text, "(server)") {
+		t.Errorf("LLM failing since its first failure, with the last one's class: %+v", p)
+	}
+	if p := got[3]; !p.Since.Equal(t0.Add(-45*time.Minute)) || !strings.Contains(p.Text, "waited 45 minutes") {
+		t.Errorf("triage behind, from the oldest candidate: %+v", p)
+	}
+	if !strings.Contains(got[6].Text, "queue_depth") || !strings.Contains(got[7].Text, "node_cpu") {
+		t.Errorf("skipped: your signal, then one whose check failed; not a catalogue signal without series: %+v", got[6:8])
+	}
+
+	// A success ends the LLM's run of failures; a store failure is forgotten half an hour after the last.
+	r.llmResult("template classification", nil, t0)
+	later := t0.Add(storeFailingFor + time.Minute)
+	for _, p := range r.problems(later) {
+		if p.Kind == ProblemLLMFailing || p.Kind == ProblemStoreFailing {
+			t.Errorf("still listed: %+v", p)
+		}
+	}
+}
+
+func TestMinutes(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Minute: "1 minute", 47 * time.Minute: "47 minutes", time.Hour: "1 hour", 80*time.Minute + 20*time.Second: "1 hour 20 minutes",
+		3 * time.Hour: "3 hours",
+	} {
+		if got := minutes(d); got != want {
+			t.Errorf("minutes(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// TestStalledFirst puts stalled evaluations first in the status, which the loop can't report itself.
+func TestStalledFirst(t *testing.T) {
+	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	clk := clock.NewManual(t0)
+	r := &Runner{clk: clk, set: detect.Settings{Interval: time.Minute}}
+	r.status = Status{Phase: "running", LastEvaluation: t0, Problems: []Problem{{Kind: ProblemAnnotationsOff, Text: "x"}}}
+	if s := r.snapshot().(Status); len(s.Problems) != 1 {
+		t.Fatalf("evaluating: %+v", s.Problems)
+	}
+	clk.Set(t0.Add(11 * time.Minute))
+	s := r.snapshot().(Status)
+	if len(s.Problems) != 2 || s.Problems[0].Kind != ProblemStalled || !s.Problems[0].Since.Equal(t0) || len(r.status.Problems) != 1 {
+		t.Errorf("stalled: %+v; the loop's own %+v", s.Problems, r.status.Problems)
+	}
+}

@@ -41,7 +41,9 @@ export interface Call {
 }
 
 /** Answers the UI's API requests with the fixtures, or the responses given instead, and records them. */
-export function mockApi(instead: { detail?: Detail; settings?: Settings; candidate?: CandidateDetail } = {}): Call[] {
+export function mockApi(
+  instead: { detail?: Detail; settings?: Settings; candidate?: CandidateDetail; status?: Status } = {},
+): Call[] {
   const calls: Call[] = []
   const short = fixtures.detail.finding.short_id
   const bodies: Record<string, unknown> = {
@@ -51,7 +53,7 @@ export function mockApi(instead: { detail?: Detail; settings?: Settings; candida
     '/api/candidates': fixtures.candidates,
     [`/api/candidates/${fixtures.candidate.short_id}`]: instead.candidate ?? fixtures.candidate,
     '/api/log': fixtures.log,
-    '/api/status': fixtures.status,
+    '/api/status': instead.status ?? fixtures.status,
   }
   vi.stubGlobal(
     'fetch',

@@ -154,6 +154,8 @@ func ScopeSignals(scopes []config.Scope) []config.Signal {
 type Skipped struct {
 	Name   string `json:"name"`
 	Reason string `json:"reason"`
+	// Failed is set when the check for the metric failed, rather than finding no series.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // Prune drops signals whose required metric has no series at t, and returns them.
@@ -169,9 +171,9 @@ func (e *Engine) Prune(ctx context.Context, t time.Time) []Skipped {
 		ss, err := w.src.Range(ctx, "count("+w.sig.Requires+")", t, t, time.Minute)
 		switch {
 		case err != nil:
-			skipped = append(skipped, Skipped{w.sig.Name, "can't check for " + w.sig.Requires + ": " + err.Error()})
+			skipped = append(skipped, Skipped{Name: w.sig.Name, Reason: "can't check for " + w.sig.Requires + ": " + err.Error(), Failed: true})
 		case len(ss) == 0 || len(ss[0].Points) == 0:
-			skipped = append(skipped, Skipped{w.sig.Name, "no " + w.sig.Requires + " series"})
+			skipped = append(skipped, Skipped{Name: w.sig.Name, Reason: "no " + w.sig.Requires + " series"})
 		default:
 			kept = append(kept, w)
 		}

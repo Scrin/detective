@@ -257,11 +257,32 @@ export interface Status {
   evaluated_up_to?: string
   last_errors?: string[]
   signals: string[] | null
-  skipped?: { name: string; reason: string }[]
+  /** failed: the check for the signal's metric failed, rather than finding no series. */
+  skipped?: { name: string; reason: string; failed?: boolean }[]
   scopes?: string[]
   templates: number
   unclassified_templates: number
   active_signals: number
   open_candidates: number
   annotations: string
+  /** What's wrong now, worst first; absent when all is well, or before the first evaluation. */
+  problems?: Problem[]
+}
+
+/** Something wrong with Detective now: what, with what to do, since when, and the metric to graph. */
+export interface Problem {
+  kind:
+    | 'stalled'
+    | 'store_failing'
+    | 'reads_failing'
+    | 'llm_failing'
+    | 'triage_behind'
+    | 'notifications_unsent'
+    | 'annotations_off'
+    | 'classification_behind'
+    | 'signal_skipped'
+    | 'plain_credential'
+  text: string
+  since?: string
+  metric?: string
 }
