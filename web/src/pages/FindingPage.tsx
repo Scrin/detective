@@ -11,6 +11,7 @@ import {
   feedbackLabels,
 } from '../components/badges'
 import { Signals } from '../components/Signals'
+import { Timeline } from '../components/Timeline'
 import { ErrorBox, GrafanaLink, Kbd, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
 import { numberCauses, otherProblems } from '../lib/causes'
 import {
@@ -23,7 +24,7 @@ import {
   formatRange,
   formatShort,
 } from '../lib/format'
-import { useHotkeys, useNow, useTimezone } from '../lib/hooks'
+import { useHotkeys, useNow, useTimezone, useTitle } from '../lib/hooks'
 
 export default function FindingPage() {
   const { id = '' } = useParams()
@@ -39,6 +40,7 @@ export default function FindingPage() {
   const goNext = () => navigate(next ? `/findings/${next.short_id}` : '/')
 
   useHotkeys({ n: goNext, Escape: () => navigate('/') })
+  useTitle(detail.data?.finding.verdict.title ?? 'Finding')
 
   if (detail.isPending) return <Loading what="the finding" />
   if (detail.isError) return <ErrorBox error={detail.error} what={`finding ${id}`} />
@@ -51,6 +53,8 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
   const tz = useTimezone()
   const now = useNow()
   const settings = useSettings()
+  // Each judgement's moment, oldest first: the earlier ones, then this one.
+  const judged = [...detail.earlier, f].flatMap((j) => (j.judged_at ? [j.judged_at] : []))
   const [openEvidence, setOpenEvidence] = useState<Set<string>>(() => new Set())
   const showEvidence = (eid: string) => {
     setOpenEvidence((prev) => new Set(prev).add(eid))
@@ -66,7 +70,8 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
   const notes = otherProblems(problems, causes)
 
   return (
-    <div>
+    // Labels, IDs and fingerprints run long without spaces: they wrap anywhere rather than widen the page.
+    <div className="[overflow-wrap:anywhere]">
       <div className="mb-4 flex items-center justify-between text-sm">
         <Link to="/" className="text-zinc-400 hover:text-zinc-200">
           ← Findings
@@ -104,7 +109,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-5">
           <Panel title="Summary">
             <p className="text-[15px] leading-relaxed text-zinc-200">{v.summary}</p>
@@ -172,6 +177,17 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
           )}
 
           {detail.candidate && (
+            <Panel title="Timeline">
+              <Timeline
+                candidate={detail.candidate}
+                marks={judged.map((at, i) => ({ at, label: i === 0 ? 'verdict' : 'judged again' }))}
+                now={now}
+                tz={tz}
+              />
+            </Panel>
+          )}
+
+          {detail.candidate && (
             <Signals
               candidate={detail.candidate}
               finding={f}
@@ -217,6 +233,14 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
               <dd className="text-zinc-300">{formatFull(f.start, tz)}</dd>
               <dt className="text-zinc-500">Ended</dt>
               <dd className="text-zinc-300">{f.end ? formatFull(f.end, tz) : 'ongoing'}</dd>
+              {judged[0] && (
+                <>
+                  <dt className="text-zinc-500">Verdict</dt>
+                  <dd className="text-zinc-300">
+                    {formatDuration(new Date(judged[0]).getTime() - new Date(f.start).getTime())} after it started
+                  </dd>
+                </>
+              )}
               <dt className="text-zinc-500">Model</dt>
               <dd className="font-mono break-all text-zinc-300">{f.model || '—'}</dd>
               <dt className="text-zinc-500">Prompt</dt>

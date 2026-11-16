@@ -4,15 +4,17 @@ import { useCandidate, useSettings } from '../api/queries'
 import type { CandidateDetail, Finding, TriageState } from '../api/types'
 import { FeedbackBadge, NotifyMark, SeverityBadge, TriageMark } from '../components/badges'
 import { Signals } from '../components/Signals'
+import { Timeline } from '../components/Timeline'
 import { ErrorBox, GrafanaLink, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
 import { entityPairs, formatDay, formatDuration, formatFull, formatRange } from '../lib/format'
-import { useHotkeys, useNow, useTimezone } from '../lib/hooks'
+import { useHotkeys, useNow, useTimezone, useTitle } from '../lib/hooks'
 
 export default function CandidatePage() {
   const { id = '' } = useParams()
   const detail = useCandidate(id)
   const navigate = useNavigate()
   useHotkeys({ Escape: () => navigate('/candidates') })
+  useTitle(detail.data?.candidate.title ?? 'Candidate')
 
   if (detail.isPending) return <Loading what="the candidate" />
   if (detail.isError) return <ErrorBox error={detail.error} what={`candidate ${id}`} />
@@ -36,7 +38,8 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
   const end = c.end ? new Date(c.end).getTime() : now
 
   return (
-    <div>
+    // Labels, IDs and fingerprints run long without spaces: they wrap anywhere rather than widen the page.
+    <div className="[overflow-wrap:anywhere]">
       <div className="mb-4 text-sm">
         <Link to="/candidates" className="text-zinc-400 hover:text-zinc-200">
           ← Candidates
@@ -69,7 +72,7 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-5">
           <Panel title="Triage">
             {detail.finding ? (
@@ -79,6 +82,14 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
                 {noFinding[detail.triage as Exclude<TriageState, 'done'>] ?? noFinding.missed}
               </p>
             )}
+          </Panel>
+          <Panel title="Timeline">
+            <Timeline
+              candidate={c}
+              marks={detail.finding?.judged_at ? [{ at: detail.finding.judged_at, label: 'verdict' }] : []}
+              now={now}
+              tz={tz}
+            />
           </Panel>
           <Signals
             candidate={c}

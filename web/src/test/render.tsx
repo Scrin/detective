@@ -140,12 +140,18 @@ export interface Call {
 
 /** Answers the UI's API requests with the fixtures, or the responses given instead, and records them. */
 export function mockApi(
-  instead: { detail?: Detail; settings?: Settings; candidate?: CandidateDetail; status?: Status } = {},
+  instead: {
+    detail?: Detail
+    settings?: Settings
+    candidate?: CandidateDetail
+    status?: Status
+    findings?: Finding[]
+  } = {},
 ): Call[] {
   const calls: Call[] = []
   const short = fixtures.detail.finding.short_id
   const bodies: Record<string, unknown> = {
-    '/api/findings': fixtures.findings,
+    '/api/findings': instead.findings ?? fixtures.findings,
     [`/api/findings/${short}`]: instead.detail ?? fixtures.detail,
     '/api/settings': instead.settings ?? fixtures.settings,
     '/api/candidates': fixtures.candidates,

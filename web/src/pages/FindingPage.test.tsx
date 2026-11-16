@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fixtures, mockApi, renderAt } from '../test/render'
@@ -6,6 +6,28 @@ import { fixtures, mockApi, renderAt } from '../test/render'
 describe('FindingPage', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('keeps Findings current in the navigation, as Candidates is on a candidate', async () => {
+    mockApi()
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    await screen.findByRole('heading', { name: fixtures.detail.finding.verdict.title })
+    const nav = screen.getByRole('navigation')
+    expect(within(nav).getByRole('link', { name: 'Findings' })).toHaveAttribute('aria-current', 'page')
+    expect(within(nav).getByRole('link', { name: 'Candidates' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('shows when each signal came and when the verdicts were made, on one timeline', async () => {
+    mockApi()
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    const timeline = (await screen.findByText('Timeline', { selector: 'h2' })).closest('section')!
+    const bars = within(timeline).getAllByRole('img')
+    expect(bars).toHaveLength(2)
+    expect(bars[0]).toHaveAccessibleName(/^shift span_latency, /)
+    expect(bars[1]).toHaveAccessibleName(/^template rate, /)
+    // Judged first on the latency alone, and again when postgres's errors joined.
+    expect(within(timeline).getByText(/^verdict 6 Nov, 11:38, judged again 6 Nov, 11:43$/)).toBeInTheDocument()
+    expect(screen.getByText('3 min after it started')).toBeInTheDocument()
   })
 
   it('shows the verdict with its evidence, signals and history', async () => {

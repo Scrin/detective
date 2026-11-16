@@ -5,7 +5,7 @@ import type { NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../ap
 import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, GrafanaLink, grafanaTitle, Loading, Panel } from '../components/ui'
 import { formatAgo, formatBytes, formatCount, formatDuration, formatFull } from '../lib/format'
-import { useNow, useTimezone } from '../lib/hooks'
+import { useNow, useTimezone, useTitle } from '../lib/hooks'
 
 function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
   return (
@@ -64,6 +64,7 @@ export default function StatusPage() {
   const settings = useSettings()
   const tz = useTimezone()
   const now = useNow(10_000)
+  useTitle('Status')
   if (status.isPending) return <Loading what="the status" />
   if (status.isError) return <ErrorBox error={status.error} what="the status" />
   const s = status.data

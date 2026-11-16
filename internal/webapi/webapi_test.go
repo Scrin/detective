@@ -186,7 +186,8 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify ||
-		items[0].Feedback != "" || items[0].Judgement != 2 || items[1].WouldNotify || items[1].Feedback != finding.Noise {
+		items[0].Feedback != "" || items[0].Judgement != 2 || items[1].WouldNotify || items[1].Feedback != finding.Noise ||
+		!slices.Equal(items[0].Detectors, []string{"shift", "template"}) || !slices.Equal(items[0].SignalNames, []string{"span_latency", "rate"}) {
 		t.Errorf("findings = %+v: want the newest first, its end from its candidate, would notify, judged again and without the "+
 			"feedback its first judgement got; the earlier one not, with its feedback", items)
 	}
@@ -213,7 +214,7 @@ func TestAPI(t *testing.T) {
 		t.Errorf("a missing finding: %v, want server.ErrNotFound", err)
 	}
 	settings, ok := api.Settings(ctx).(webapi.Settings)
-	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 ||
+	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Triage || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 ||
 		settings.Grafana == nil || settings.Grafana.URL != "https://grafana.example.com" || settings.Grafana.OrgID != 1 ||
 		settings.DashboardURL != "https://grafana.example.com/d/detective/detective?orgId=1" {
 		t.Errorf("settings = %+v", settings)

@@ -45,6 +45,8 @@ type API struct {
 type Settings struct {
 	Version  string `json:"version"`
 	Timezone string `json:"timezone"`
+	// Triage is whether an LLM judges candidates: without one, candidates get no findings.
+	Triage bool `json:"triage"`
 	// Shadow, MinSeverity and MaxPerDay decide which findings are notified, for "would notify" and the evaluation.
 	Shadow      bool     `json:"shadow"`
 	MinSeverity string   `json:"min_severity"`
@@ -71,20 +73,32 @@ func (a *API) Findings(ctx context.Context, since time.Duration) ([]server.Item,
 	if err != nil {
 		return nil, err
 	}
-	ends := map[string]time.Time{}
 	cs, err := a.Store.Candidates(ctx, from, to, 1000)
 	if err != nil {
 		return nil, err
 	}
+	byID := make(map[string]correlate.Candidate, len(cs))
 	for _, c := range cs {
-		ends[c.ID] = c.End
+		byID[c.ID] = c.Candidate
 	}
 	items := make([]server.Item, 0, len(fs))
 	for _, f := range fs {
+		c, ok := byID[f.ID]
 		if f.End.IsZero() {
-			f.End = ends[f.ID]
+			f.End = c.End
 		}
-		items = append(items, a.item(f))
+		it := a.item(f)
+		if ok {
+			for _, s := range c.Signals {
+				if !slices.Contains(it.Detectors, s.Detector) {
+					it.Detectors = append(it.Detectors, s.Detector)
+				}
+				if !slices.Contains(it.SignalNames, s.Name) {
+					it.SignalNames = append(it.SignalNames, s.Name)
+				}
+			}
+		}
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -298,6 +312,7 @@ func (a *API) Settings(ctx context.Context) any {
 	s := Settings{
 		Version:     version.String(),
 		Timezone:    a.Config.Location.String(),
+		Triage:      a.Config.LLM != nil,
 		Shadow:      n.Shadow,
 		MinSeverity: string(n.Alertmanager.MinSeverity),
 		MaxPerDay:   n.Alertmanager.MaxPerDay,

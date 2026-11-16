@@ -95,6 +95,10 @@ type Item struct {
 	ShortID string `json:"short_id"`
 	// WouldNotify is whether the finding qualifies for Alertmanager, shadow mode and the daily cap aside.
 	WouldNotify bool `json:"would_notify"`
+	// Detectors and SignalNames are its candidate's signals' detectors and names, each once, for filtering a list;
+	// missing in a finding's detail, and when the candidate is gone.
+	Detectors   []string `json:"detectors,omitempty"`
+	SignalNames []string `json:"signal_names,omitempty"`
 }
 
 // Detail is a finding with the case and candidate behind it, its earlier judgements when signals joined its

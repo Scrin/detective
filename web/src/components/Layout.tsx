@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router'
+import { Link, NavLink, Outlet, useMatch } from 'react-router'
 import { useSettings } from '../api/queries'
 
 function Logo() {
@@ -25,6 +25,11 @@ const navLink = ({ isActive }: { isActive: boolean }) =>
 
 export default function Layout() {
   const settings = useSettings()
+  // The findings list is the root, so a NavLink to it can't also match a finding's page under /findings: Findings
+  // is current on both, as Candidates is on its list and its pages.
+  const list = useMatch({ path: '/', end: true })
+  const finding = useMatch('/findings/*')
+  const atFindings = !!(list || finding)
   return (
     <div className="min-h-screen">
       <div className="h-0.5 bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-500" />
@@ -36,9 +41,9 @@ export default function Layout() {
             Detective
           </NavLink>
           <nav className="order-last flex w-full gap-5 sm:order-none sm:w-auto">
-            <NavLink to="/" end className={navLink}>
+            <Link to="/" className={navLink({ isActive: atFindings })} aria-current={atFindings ? 'page' : undefined}>
               Findings
-            </NavLink>
+            </Link>
             <NavLink to="/candidates" className={navLink}>
               Candidates
             </NavLink>
@@ -51,14 +56,19 @@ export default function Layout() {
           </nav>
           <div className="ml-auto flex items-center gap-3 text-xs text-zinc-500">
             {settings.data?.shadow && (
-              <span
-                className="rounded-full px-2 py-0.5 font-medium text-violet-300 ring-1 ring-violet-500/40 ring-inset"
-                title="Findings are stored and annotated, but not sent to Alertmanager"
+              <Link
+                to="/overview"
+                className="rounded-full px-2 py-0.5 font-medium text-violet-300 ring-1 ring-violet-500/40 ring-inset hover:bg-violet-500/10"
+                title="Findings are stored and annotated, but not sent to Alertmanager. The Overview shows how many would notify."
               >
                 Shadow mode
-              </span>
+              </Link>
             )}
-            {settings.data && <span className="hidden font-mono md:inline">{settings.data.version}</span>}
+            {settings.data && (
+              <Link to="/status" className="hidden font-mono hover:text-zinc-300 md:inline" title="Detective's status">
+                {settings.data.version}
+              </Link>
+            )}
           </div>
         </div>
       </header>

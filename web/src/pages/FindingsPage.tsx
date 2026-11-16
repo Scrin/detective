@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { ranges, useFindings, useSettings, type Range } from '../api/queries'
+import { pageRows, ranges, useFindings, useSettings, type Range } from '../api/queries'
 import type { Finding, Severity, VerdictName } from '../api/types'
 import { ConfidenceMeter, FeedbackBadge, NotifyMark, SeverityBadge, VerdictBadge } from '../components/badges'
 import { ErrorBox, Kbd, Loading } from '../components/ui'
+import { byDay } from '../lib/days'
 import { entityPairs, formatDuration, formatFull, formatShort } from '../lib/format'
-import { useHotkeys, useNow, useTimezone } from '../lib/hooks'
+import { useHotkeys, useNow, useTimezone, useTitle, useWide } from '../lib/hooks'
 
 const verdicts: VerdictName[] = ['anomaly', 'expected', 'inconclusive', 'untriaged']
 const severities: Severity[] = ['critical', 'warning', 'info']
@@ -20,6 +21,8 @@ function useFilters() {
     notify: params.get('notify') === '1',
     verdict: params.get('verdict') ?? '',
     severity: params.get('severity') ?? '',
+    detector: params.get('detector') ?? '',
+    signal: params.get('signal') ?? '',
     q: params.get('q') ?? '',
   }
   const set = (key: keyof typeof filters, value: string | boolean) => {
@@ -42,6 +45,8 @@ function matches(f: Finding, filters: ReturnType<typeof useFilters>['filters']):
   if (filters.notify && !(f.would_notify || f.notified)) return false
   if (filters.verdict && f.verdict.verdict !== filters.verdict) return false
   if (filters.severity && f.verdict.severity !== filters.severity) return false
+  if (filters.detector && !f.detectors?.includes(filters.detector)) return false
+  if (filters.signal && !f.signal_names?.includes(filters.signal)) return false
   if (filters.q) {
     const q = filters.q.toLowerCase()
     const text = `${f.verdict.title} ${entityPairs(f.entity).join(' ')} ${f.short_id}`.toLowerCase()
@@ -59,9 +64,14 @@ export default function FindingsPage() {
   const navigate = useNavigate()
   const search = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState(0)
+  const [limit, setLimit] = useState(pageRows)
+  useTitle('Findings')
 
   const all = useMemo(() => findings.data ?? [], [findings.data])
-  const shown = useMemo(() => all.filter((f) => matches(f, filters)), [all, filters])
+  const matching = useMemo(() => all.filter((f) => matches(f, filters)), [all, filters])
+  const shown = matching.slice(0, limit)
+  const detectors = [...new Set(all.flatMap((f) => f.detectors ?? []))].sort()
+  const signalNames = [...new Set(all.flatMap((f) => f.signal_names ?? []))].sort()
   const unreviewed = all.filter((f) => !f.feedback).length
   const wouldNotify = all.filter((f) => f.would_notify || f.notified).length
   const current = Math.min(selected, Math.max(shown.length - 1, 0))
@@ -130,7 +140,9 @@ export default function FindingsPage() {
         </button>
         <Select value={filters.verdict} onChange={(v) => set('verdict', v)} all="Any verdict" options={verdicts} />
         <Select value={filters.severity} onChange={(v) => set('severity', v)} all="Any severity" options={severities} />
-        <div className="relative ml-auto w-72">
+        <Select value={filters.detector} onChange={(v) => set('detector', v)} all="Any detector" options={detectors} />
+        <Select value={filters.signal} onChange={(v) => set('signal', v)} all="Any signal" options={signalNames} />
+        <div className="relative w-full sm:ml-auto sm:w-72">
           <input
             ref={search}
             value={filters.q}
@@ -147,8 +159,13 @@ export default function FindingsPage() {
       {findings.isPending && <Loading what="findings" />}
       {findings.isError && <ErrorBox error={findings.error} what="the findings" />}
       {findings.data && shown.length === 0 && (
-        <div className="rounded-lg border border-dashed border-zinc-800 py-12 text-center text-zinc-400">
-          {!filters.all && all.length > 0 && unreviewed === 0 ? (
+        <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-12 text-center text-zinc-400">
+          {all.length === 0 ? (
+            <Empty
+              triage={settings.data?.triage ?? true}
+              range={ranges.find((r) => r.value === filters.range)?.label}
+            />
+          ) : !filters.all && unreviewed === 0 ? (
             <>
               All caught up: every finding in this range has feedback.{' '}
               <button onClick={() => set('all', true)} className="text-indigo-300 hover:text-indigo-200">
@@ -162,33 +179,48 @@ export default function FindingsPage() {
       )}
       {shown.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-zinc-800">
+          {/* On a narrow screen only the start and the finding keep columns; its badges go under its title. */}
           <table className="w-full table-fixed text-left">
             <thead className="bg-zinc-900 text-xs text-zinc-500">
               <tr>
-                <th className="w-36 px-3 py-2 font-medium">Started</th>
-                <th className="w-24 px-3 py-2 font-medium">Severity</th>
-                <th className="w-28 px-3 py-2 font-medium">Verdict</th>
+                <th className="w-28 px-3 py-2 font-medium md:w-36">Started</th>
+                <th className="hidden w-24 px-3 py-2 font-medium md:table-cell">Severity</th>
+                <th className="hidden w-28 px-3 py-2 font-medium md:table-cell">Verdict</th>
                 <th className="px-3 py-2 font-medium">Finding</th>
-                <th className="w-28 px-3 py-2 font-medium">Confidence</th>
-                <th className="w-28 px-3 py-2 font-medium">Notify</th>
-                <th className="w-28 px-3 py-2 font-medium">Feedback</th>
+                <th className="hidden w-28 px-3 py-2 font-medium md:table-cell">Confidence</th>
+                <th className="hidden w-28 px-3 py-2 font-medium md:table-cell">Notify</th>
+                <th className="hidden w-28 px-3 py-2 font-medium md:table-cell">Feedback</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-800/70">
-              {shown.map((f, i) => (
-                <Row
-                  key={f.id}
-                  finding={f}
-                  selected={i === current}
-                  onSelect={() => setSelected(i)}
-                  tz={tz}
-                  now={now}
-                  shadow={settings.data?.shadow ?? true}
-                />
-              ))}
-            </tbody>
+            {byDay(shown, (f) => f.start, tz, now).map((g) => (
+              <tbody key={g.day} className="divide-y divide-zinc-800/70 border-t border-zinc-800">
+                <DayHeader label={g.label} rows={g.rows} />
+                {g.rows.map((f) => {
+                  const i = shown.indexOf(f)
+                  return (
+                    <Row
+                      key={f.id}
+                      finding={f}
+                      selected={i === current}
+                      onSelect={() => setSelected(i)}
+                      tz={tz}
+                      now={now}
+                      shadow={settings.data?.shadow ?? true}
+                    />
+                  )
+                })}
+              </tbody>
+            ))}
           </table>
         </div>
+      )}
+      {matching.length > shown.length && (
+        <button
+          onClick={() => setLimit(limit + pageRows)}
+          className="mt-3 w-full rounded-md py-2 text-xs text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-200"
+        >
+          Show {Math.min(pageRows, matching.length - shown.length)} more of the {matching.length - shown.length} left
+        </button>
       )}
       {shown.length > 0 && (
         <p className="mt-3 flex gap-4 text-xs text-zinc-600">
@@ -204,6 +236,52 @@ export default function FindingsPage() {
         </p>
       )}
     </div>
+  )
+}
+
+/** A day's heading row in the list: the day, its findings, and how many were anomalies or would notify. */
+function DayHeader({ label, rows }: { label: string; rows: Finding[] }) {
+  // It spans the columns there are: the hidden ones would otherwise still take room in a fixed table.
+  const wide = useWide()
+  const anomalies = rows.filter((f) => f.verdict.verdict === 'anomaly').length
+  const notify = rows.filter((f) => f.would_notify || f.notified).length
+  return (
+    <tr className="bg-zinc-900/70">
+      <th colSpan={wide ? 7 : 2} className="px-3 py-1.5 text-left text-xs font-medium text-zinc-400">
+        <span className="text-zinc-200">{label}</span>
+        <span className="font-normal">
+          {' · '}
+          {rows.length} {rows.length === 1 ? 'finding' : 'findings'}
+          {anomalies > 0 && ` · ${anomalies} ${anomalies === 1 ? 'anomaly' : 'anomalies'}`}
+          {notify > 0 && ` · ${notify} would notify`}
+        </span>
+      </th>
+    </tr>
+  )
+}
+
+/** What an empty list means: no LLM to judge candidates, or nothing found yet. */
+function Empty({ triage, range }: { triage: boolean; range?: string }) {
+  if (!triage)
+    return (
+      <p className="mx-auto max-w-xl">
+        Without an <code className="font-mono text-zinc-300">llm</code> section in the configuration, candidates aren’t
+        triaged, so they get no findings. The{' '}
+        <Link to="/candidates" className="text-indigo-300 hover:text-indigo-200">
+          Candidates
+        </Link>{' '}
+        page lists what detection found.
+      </p>
+    )
+  return (
+    <p className="mx-auto max-w-xl">
+      No findings in the last {range}. Detective evaluates every minute: a candidate opens when something changes
+      against its baseline, and gets a finding once the LLM has judged it. The{' '}
+      <Link to="/candidates" className="text-indigo-300 hover:text-indigo-200">
+        Candidates
+      </Link>{' '}
+      page shows what detection found.
+    </p>
   )
 }
 
@@ -247,14 +325,14 @@ function Row({
           )}
         </span>
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="hidden px-3 py-2 align-top md:table-cell">
         <SeverityBadge severity={f.verdict.severity} />
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="hidden px-3 py-2 align-top md:table-cell">
         <VerdictBadge verdict={f.verdict.verdict} />
       </td>
       <td className="px-3 py-2 align-top">
-        <p className="truncate font-medium text-zinc-100 group-hover:text-white" title={f.verdict.title}>
+        <p className="font-medium text-zinc-100 group-hover:text-white md:truncate" title={f.verdict.title}>
           {(f.judgement ?? 1) > 1 && (
             <span
               className="mr-1.5 text-xs font-normal text-amber-300/90"
@@ -266,14 +344,20 @@ function Row({
           {f.verdict.title}
         </p>
         <p className="truncate font-mono text-xs text-zinc-500">{entityPairs(f.entity).join('  ')}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
+          <SeverityBadge severity={f.verdict.severity} />
+          <VerdictBadge verdict={f.verdict.verdict} />
+          <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} />
+          {f.feedback && <FeedbackBadge feedback={f.feedback} />}
+        </div>
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="hidden px-3 py-2 align-top md:table-cell">
         <ConfidenceMeter confidence={f.verdict.confidence} />
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="hidden px-3 py-2 align-top md:table-cell">
         <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} />
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="hidden px-3 py-2 align-top md:table-cell">
         {f.feedback ? <FeedbackBadge feedback={f.feedback} /> : <span className="text-xs text-zinc-600">—</span>}
       </td>
     </tr>
@@ -295,6 +379,7 @@ function Select({
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
+      aria-label={all}
       className={`rounded-md bg-zinc-900 px-2 py-1 text-xs ring-1 ring-zinc-800 focus:outline-none ${
         value ? 'text-zinc-100' : 'text-zinc-400'
       }`}

@@ -1,6 +1,7 @@
 {
   "version": "edge (0123456789ab)",
   "timezone": "Europe/Helsinki",
+  "triage": true,
   "shadow": true,
   "min_severity": "warning",
   "max_per_day": 3,

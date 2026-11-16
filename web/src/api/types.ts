@@ -42,6 +42,9 @@ export interface Finding {
   feedback_at?: string
   /** Whether it qualifies for Alertmanager, shadow mode and the daily cap aside. */
   would_notify: boolean
+  /** Its candidate's detectors and signal names, each once: in the findings list only, while the candidate exists. */
+  detectors?: string[]
+  signal_names?: string[]
   /** The triage's trace, when Detective's tracing is on. */
   trace_id?: string
   /**
@@ -222,6 +225,8 @@ export interface CandidateDetail {
 export interface Settings {
   version: string
   timezone: string
+  /** Whether an LLM judges candidates; without one, candidates get no findings. */
+  triage: boolean
   shadow: boolean
   min_severity: Severity
   max_per_day: number

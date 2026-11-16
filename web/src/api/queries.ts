@@ -7,6 +7,9 @@ export type Range = '24h' | '7d' | '30d'
 
 const since: Record<Range, string> = { '24h': '24h', '7d': '168h', '30d': '720h' }
 
+/** How many rows a list shows at first, and how many more each "Show more" adds. */
+export const pageRows = 200
+
 /** The ranges a list offers, with their labels. */
 export const ranges: { value: Range; label: string }[] = [
   { value: '24h', label: '24 h' },

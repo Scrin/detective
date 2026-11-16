@@ -47,7 +47,15 @@
       "template/rate/41/host=db1.example.com/container_name=postgres"
     ],
     "short_id": "868c954e",
-    "would_notify": true
+    "would_notify": true,
+    "detectors": [
+      "shift",
+      "template"
+    ],
+    "signal_names": [
+      "span_latency",
+      "rate"
+    ]
   },
   {
     "id": "shift/span_latency/service=checkout@1793698500",
@@ -73,6 +81,14 @@
     "feedback_note": "the nightly batch",
     "feedback_at": "2026-11-03T10:35:00Z",
     "short_id": "613e33fb",
-    "would_notify": false
+    "would_notify": false,
+    "detectors": [
+      "shift",
+      "template"
+    ],
+    "signal_names": [
+      "span_latency",
+      "rate"
+    ]
   }
 ]

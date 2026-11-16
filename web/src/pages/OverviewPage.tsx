@@ -5,7 +5,7 @@ import type { FeedbackCounts, NoiseSource, Overview, OverviewDay, Spread } from 
 import { ColumnChart, type Series } from '../components/ColumnChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatCount, formatDay, formatDuration } from '../lib/format'
-import { useTimezone } from '../lib/hooks'
+import { useTimezone, useTitle } from '../lib/hooks'
 
 const verdictSeries: Series[] = [
   { key: 'anomaly', label: 'anomaly', color: 'var(--chart-anomaly)' },
@@ -73,6 +73,7 @@ export default function OverviewPage() {
   const tz = useTimezone()
   const settings = useSettings()
   const { period, from, prompt, query, set } = usePeriod()
+  useTitle('Overview')
   const overview = useOverview(query)
 
   if (overview.isPending) return <Loading what="the overview" />

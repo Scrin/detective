@@ -40,3 +40,27 @@ export function useHotkeys(handlers: Record<string, (e: KeyboardEvent) => void>)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 }
+
+/** Sets the browser tab's title to "title · Detective" while the page shows, or "Detective" without one. */
+export function useTitle(title: string | undefined) {
+  useEffect(() => {
+    document.title = title ? `${title} · Detective` : 'Detective'
+  }, [title])
+}
+
+/**
+ * Whether the screen is at least Tailwind's md breakpoint wide: for what CSS can't switch, such as how many columns
+ * a table cell spans. Without matchMedia, as in tests, it's wide.
+ */
+export function useWide(): boolean {
+  const query = '(min-width: 48rem)'
+  const [wide, setWide] = useState(() => typeof window.matchMedia !== 'function' || window.matchMedia(query).matches)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const m = window.matchMedia(query)
+    const on = () => setWide(m.matches)
+    m.addEventListener('change', on)
+    return () => m.removeEventListener('change', on)
+  }, [])
+  return wide
+}
