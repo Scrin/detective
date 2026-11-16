@@ -128,6 +128,16 @@ type Controller struct {
 	override *Levels
 	until    time.Time
 	current  atomic.Pointer[effective]
+	// lines, when set, is told about every line written, for metrics.
+	lines atomic.Pointer[LineCounter]
+}
+
+// LineCounter is told about every line a logger writes: its level's name and its component, or "" for none.
+type LineCounter func(level, component string)
+
+// CountLines has f told about every line written from now on.
+func (c *Controller) CountLines(f LineCounter) {
+	c.lines.Store(&f)
 }
 
 type effective struct {
@@ -253,6 +263,9 @@ func (h *handler) Enabled(_ context.Context, l slog.Level) bool {
 // Handle writes the record, with the trace and span it was logged in when that trace is sampled, so a log line
 // leads to its trace.
 func (h *handler) Handle(ctx context.Context, r slog.Record) error {
+	if count := h.ctl.lines.Load(); count != nil {
+		(*count)(Name(r.Level), h.component)
+	}
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && sc.IsSampled() {
 		r = r.Clone()
 		r.AddAttrs(slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()))

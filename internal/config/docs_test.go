@@ -1,8 +1,11 @@
 package config_test
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -61,4 +64,67 @@ func yamlKeys(t reflect.Type, prefix string) []string {
 		}
 	}
 	return out
+}
+
+// metricRE finds a metric's name where it's defined, and labelsRE the label names after it.
+var (
+	metricRE = regexp.MustCompile(`Name:\s*"(detective_[a-z_]+)"`)
+	labelsRE = regexp.MustCompile(`\[\]string\{([^}]*)\}`)
+)
+
+// TestMetricsDocumented fails when docs/metrics.md misses a metric Detective defines, or one of its labels, so the
+// reference can't fall behind the code. It reads the definitions from the source of internal and cmd.
+func TestMetricsDocumented(t *testing.T) {
+	b, err := os.ReadFile("../../docs/metrics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if m := regexp.MustCompile("^\\| `(detective_[a-z_]+)` \\|").FindStringSubmatch(line); m != nil {
+			rows[m[1]] = line
+		}
+	}
+	found := 0
+	walk := func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(src)
+		for _, m := range metricRE.FindAllStringSubmatchIndex(text, -1) {
+			name := text[m[2]:m[3]]
+			found++
+			row, ok := rows[name]
+			if !ok {
+				t.Errorf("docs/metrics.md doesn't describe %s, defined in %s", name, path)
+				continue
+			}
+			// The labels are the first []string{…} before the next metric's name.
+			rest := text[m[1]:]
+			if next := metricRE.FindStringIndex(rest); next != nil {
+				rest = rest[:next[0]]
+			}
+			if l := labelsRE.FindStringSubmatch(rest); l != nil {
+				for _, label := range strings.Split(l[1], ",") {
+					label = strings.Trim(strings.TrimSpace(label), `"`)
+					if label != "" && !strings.Contains(row, "`"+label+"`") {
+						t.Errorf("docs/metrics.md doesn't name %s's label %s", name, label)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	for _, dir := range []string{"../../internal", "../../cmd"} {
+		if err := filepath.WalkDir(dir, walk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found < 40 {
+		t.Errorf("found %d metric definitions; the scan must have missed some", found)
+	}
 }

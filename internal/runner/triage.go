@@ -94,6 +94,8 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	}
 	w.triager = agent.NewTriager(client, cfg.LLM, tools, red, card)
 	w.triager.Log = r.logs.triage
+	w.triager.Observer = r.m
+	r.m.llmInfo.WithLabelValues(cfg.LLM.Model, cfg.LLM.ClassifyModel, w.triager.PromptName()).Set(1)
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
 		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
@@ -387,6 +389,11 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	} else {
 		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
 	}
+	kind := "first"
+	if p.again {
+		kind = "again"
+	}
+	r.m.judged(f, kind, r.cfg.Notify.Alertmanager.MinSeverity)
 	if err != nil {
 		r.storeFailed(ctx, "finding", err, "finding", f.Short())
 	}
@@ -420,14 +427,21 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 // each evaluation (sendUnsent). An alert an earlier judgement sent stays as it was when f doesn't qualify, until the
 // candidate ends.
 func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) {
-	switch {
-	case !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity) || r.cfg.Notify.Shadow:
+	decide := func(d string) { r.m.notifyDecisions.WithLabelValues(d).Inc() }
+	switch why := f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity); {
+	case why != "":
+		decide(why)
+	case r.cfg.Notify.Shadow:
+		decide("shadow")
 	case f.Notified:
+		decide("changed")
 		r.realert(ctx, f, now)
 	case !r.withinDailyLimit(now):
+		decide("daily_cap")
 		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
 			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
 	default:
+		decide("notify")
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.m.notifications.WithLabelValues("error").Inc()
 			r.unsent[f.ID] = true
@@ -496,6 +510,7 @@ func (r *Runner) notifyUntriaged(ctx context.Context, now time.Time, open []corr
 			r.storeFailed(ctx, "finding", err, "finding", f.Short())
 		}
 		r.m.findings.WithLabelValues(f.Verdict.Verdict, f.Verdict.Severity).Inc()
+		r.m.judged(f, "untriaged", r.cfg.Notify.Alertmanager.MinSeverity)
 		r.logs.triage.Log(ctx, logging.LevelNotice, "finding", "id", f.Short(), "candidate", c.ID, "verdict", f.Verdict.Verdict,
 			"severity", f.Verdict.Severity, "notified", f.Notified, "would_notify", true, "title", f.Verdict.Title, "judgement", 1,
 			"waited", now.Sub(p.first).Round(time.Minute), "attempts", p.attempts)

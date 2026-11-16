@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,6 +187,23 @@ func TestRejudge(t *testing.T) {
 	if got := counter(t, r.m.rejudgements.WithLabelValues("done")); got != 3 {
 		t.Errorf("done = %v, want 3", got)
 	}
+}
+
+// series collects c's series: each one's labels, as name="value" pairs, and its value.
+func series(c prometheus.Collector) map[string]float64 {
+	ch := make(chan prometheus.Metric, 100)
+	go func() { c.Collect(ch); close(ch) }()
+	out := map[string]float64{}
+	for m := range ch {
+		var d dto.Metric
+		_ = m.Write(&d)
+		var labels []string
+		for _, l := range d.GetLabel() {
+			labels = append(labels, l.GetName()+`="`+l.GetValue()+`"`)
+		}
+		out[strings.Join(labels, ",")] = d.GetGauge().GetValue() + d.GetCounter().GetValue()
+	}
+	return out
 }
 
 func counter(t *testing.T, c prometheus.Counter) float64 {

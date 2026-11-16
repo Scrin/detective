@@ -42,7 +42,7 @@ func (t *Triager) Rejudge(ctx context.Context, stored *Case, c correlate.Candida
 	raw, _ := json.Marshal(v)
 	req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: string(raw)})
 	cs.Transcript = req.Messages
-	if err := t.verify(ctx, cs, &v, p, c, maxLLM); err != nil {
+	if _, err := t.verify(ctx, cs, &v, p, c, maxLLM); err != nil {
 		cs.Error = err.Error()
 		return cs, err
 	}

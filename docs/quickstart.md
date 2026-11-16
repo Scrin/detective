@@ -214,7 +214,8 @@ README's [Web UI](../README.md#web-ui) section has the options.
 
 Watch Detective itself: scrape `/metrics`, load
 [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import
-[`deploy/grafana/detective.json`](../deploy/grafana/detective.json) into Grafana.
+[`deploy/grafana/detective.json`](../deploy/grafana/detective.json) into Grafana. The
+[metrics reference](metrics.md) says what each metric means.
 
 ## 9. Review the findings
 
@@ -249,5 +250,6 @@ short `finding` ID; route them as you route any alert.
 ## Next
 
 - The [configuration reference](configuration.md): every key, its default and what it does.
+- The [metrics reference](metrics.md): what Detective says about itself at `/metrics`.
 - [Comparing models and prompts](../README.md#comparing-models-and-prompts), with the findings you've labelled.
 - [Logging](../README.md#logging) and [tracing](../README.md#tracing), to see what Detective does.

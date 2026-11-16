@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -163,6 +164,14 @@ func TestNotifyUntriaged(t *testing.T) {
 	if a := r.notifier.Alert(ctx, *f, t0.Add(32*time.Minute)); a.Labels["severity"] != "critical" || !a.EndsAt.Equal(t0.Add(32*time.Minute+time.Hour)) {
 		t.Errorf("the alert sent again: %+v", a)
 	}
+	// Both judgements counted: the untriaged one, notifying, and the LLM's first triage, not.
+	want := map[string]float64{
+		`kind="untriaged",prompt="none",verdict="untriaged",would_notify="true"`: 1,
+		`kind="first",prompt="none",verdict="expected",would_notify="false"`:     1,
+	}
+	if got := series(r.m.judgements); !maps.Equal(got, want) {
+		t.Errorf("judgements %v, want %v", got, want)
+	}
 }
 
 // TestReadErrorsLogged logs a part's failing reads when they start and when they recover, not every evaluation.
@@ -172,14 +181,20 @@ func TestReadErrorsLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{logs: newLoggers(log), failing: map[string]readFailure{}}
+	r := &Runner{logs: newLoggers(log), failing: map[string]readFailure{}, m: newMetrics(prometheus.NewRegistry())}
 	r.log = r.logs.runner
 	t0 := time.Date(2026, 11, 9, 14, 50, 0, 0, time.UTC)
 	refused := &detect.ReadError{Part: "node_cpu", Err: errors.New("client error: 401")}
 	for i := range 3 {
 		r.logReadErrors(context.Background(), t0.Add(time.Duration(i)*time.Minute), []error{refused})
 	}
+	if got := series(r.m.readsFailing); len(got) != 1 || got[`part="node_cpu"`] != 1 {
+		t.Errorf("while node_cpu's reads fail: detective_reads_failing %v", got)
+	}
 	r.logReadErrors(context.Background(), t0.Add(3*time.Minute), nil)
+	if got := series(r.m.readsFailing); len(got) != 0 {
+		t.Errorf("after they recovered: detective_reads_failing %v, want none", got)
+	}
 	var msgs []string
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 		var line map[string]any
@@ -204,5 +219,34 @@ func TestStoreErrorsCounted(t *testing.T) {
 	r.save(context.Background(), correlate.Candidate{ID: "c@1", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}})
 	if got := counter(t, r.m.storeErrors.WithLabelValues("candidate")); got != 1 {
 		t.Errorf("store errors = %v, want 1", got)
+	}
+}
+
+// TestNotifyDecisionsCounted counts what the notification gate decides for each kind of finding.
+func TestNotifyDecisionsCounted(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	r := notifyRunner(t, &alertSink{}, t0)
+	r.cfg.Notify.Alertmanager.MaxPerDay = 1
+	f := func(id, verdict, severity, confidence string) *finding.Finding {
+		return &finding.Finding{ID: id, Start: t0, Verdict: agent.Verdict{Verdict: verdict, Severity: severity, Confidence: confidence, Title: id}}
+	}
+	r.notify(ctx, f("expected@1", "expected", "info", "high"), t0)
+	r.notify(ctx, f("unsure@1", "anomaly", "warning", "low"), t0)
+	r.notify(ctx, f("minor@1", "anomaly", "info", "high"), t0)
+	r.cfg.Notify.Shadow = true
+	r.notify(ctx, f("shadowed@1", "anomaly", "warning", "high"), t0)
+	r.cfg.Notify.Shadow = false
+	sent := f("sent@1", "anomaly", "warning", "high")
+	r.notify(ctx, sent, t0)
+	sent.Verdict.Severity = "critical"
+	r.notify(ctx, sent, t0.Add(time.Minute)) // judged again: the alert changes
+	r.notify(ctx, f("capped@1", "anomaly", "warning", "high"), t0.Add(2*time.Minute))
+	want := map[string]float64{
+		`decision="not_anomaly"`: 1, `decision="low_confidence"`: 1, `decision="below_min_severity"`: 1, `decision="shadow"`: 1,
+		`decision="notify"`: 1, `decision="changed"`: 1, `decision="daily_cap"`: 1,
+	}
+	if got := series(r.m.notifyDecisions); !maps.Equal(got, want) {
+		t.Errorf("decisions %v, want %v", got, want)
 	}
 }

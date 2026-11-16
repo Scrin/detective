@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -118,7 +119,37 @@ type Triager struct {
 	prompt, promptName string
 	// Log, when set, gets each triage's start, tool calls and verifier problems at DEBUG.
 	Log *slog.Logger
+	// Observer, when set, is told what each triage decided, for metrics.
+	Observer Observer
 }
+
+// Observer is told what triages decide, for metrics. Triages may run at once, so its methods must be safe for that.
+type Observer interface {
+	// ToolCall is one tool call the model asked for: the tool, or "other" for one that doesn't exist, and one of the
+	// ToolOutcome constants.
+	ToolCall(tool, outcome string)
+	// Ended is how a triage's conversation ended, one of the Ending constants.
+	Ended(ending string)
+	// Verified is what the verifier did to a triage's answer.
+	Verified(v Verification)
+}
+
+// What came of a tool call.
+const (
+	ToolOK      = "ok"      // an answer
+	ToolEmpty   = "empty"   // nothing found: no series, lines, traces or alerts
+	ToolCut     = "cut"     // an answer cut at the size a result may have
+	ToolError   = "error"   // the tool failed, or its arguments were wrong
+	ToolRefused = "refused" // not run: past the calls one answer may make
+)
+
+// How a triage's conversation ended.
+const (
+	EndingAnswered    = "answered"     // the model gave its verdict
+	EndingForcedFinal = "forced_final" // it was asked for its verdict after the tool rounds ran out, or after an answer that wasn't one
+	EndingRepaired    = "repaired"     // its verdict was unusable, and one repair fixed it
+	EndingFailed      = "failed"       // no usable verdict: the LLM failed, or the repair didn't fix it
+)
 
 // NewTriager returns a triager with cfg's main model. card is the system card, if there is one.
 func NewTriager(c Chatter, cfg *config.LLM, tools *Tools, r *redact.Redactor, card string) *Triager {
@@ -163,20 +194,34 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		log.DebugContext(ctx, "triage started", "candidate", c.ID, "evidence", len(p.Items), "evidence_kinds", kinds,
 			"evidence_bytes", len(p.String()), "native_tools", native)
 	}
-	v, err := t.converse(ctx, cs, native)
+	v, ending, err := t.converse(ctx, cs, native)
 	if err != nil {
 		cs.Error = err.Error()
+		t.ended(EndingFailed)
 		return cs, err
 	}
-	if err := t.verify(ctx, cs, v, p, c, maxLLM); err != nil {
+	repaired, err := t.verify(ctx, cs, v, p, c, maxLLM)
+	switch {
+	case err != nil:
 		cs.Error = err.Error()
+		t.ended(EndingFailed)
 		return cs, err
+	case repaired:
+		t.ended(EndingRepaired)
+	default:
+		t.ended(ending)
 	}
 	return cs, nil
 }
 
+func (t *Triager) ended(ending string) {
+	if t.Observer != nil {
+		t.Observer.Ended(ending)
+	}
+}
+
 // verify checks the answer, asks once for a repair when it's unusable, and keeps what the evidence bears out.
-func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (err error) {
+func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (repaired bool, err error) {
 	ctx, span := tracing.Start(ctx, "verify")
 	defer func() {
 		span.SetAttributes(tracing.Problems.StringSlice(cs.Problems))
@@ -187,11 +232,15 @@ func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c c
 		span.AddEvent("repair asked", trace.WithAttributes(tracing.Problems.StringSlice(problems)))
 		v, err = t.repair(ctx, cs, problems)
 		if err != nil {
-			return err
+			return false, err
 		}
+		repaired = true
 	}
 	cs.Answer = v
-	kept, notes := Verify(*v, p, c, maxLLM)
+	kept, notes, did := verifyAll(*v, p, c, maxLLM)
+	if t.Observer != nil {
+		t.Observer.Verified(did)
+	}
 	cs.Verdict, cs.Problems = &kept, append(cs.Problems, notes...)
 	if v.Severity != kept.Severity {
 		span.SetAttributes(attribute.String("detective.severity.asked", v.Severity), tracing.Severity.String(kept.Severity))
@@ -200,7 +249,7 @@ func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c c
 	for _, problem := range cs.Problems {
 		t.log().DebugContext(ctx, "verifier", "candidate", c.ID, "problem", problem)
 	}
-	return nil
+	return repaired, nil
 }
 
 func (t *Triager) log() *slog.Logger { return logging.Or(t.Log) }
@@ -232,7 +281,7 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 	saved := t.rounds
 	t.rounds = rounds
 	defer func() { t.rounds = saved }()
-	v, err := t.converse(ctx, cs, native)
+	v, _, err := t.converse(ctx, cs, native)
 	if err == nil {
 		if problems := check(v); len(problems) > 0 {
 			cs.Problems = append(cs.Problems, problems...)
@@ -255,9 +304,12 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 	return cs, nil
 }
 
-// converse runs the tool rounds and returns the model's verdict.
-func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict, error) {
+// converse runs the tool rounds and returns the model's verdict, and whether the model gave it or was asked for it
+// when the rounds ran out.
+func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict, string, error) {
+	ending := EndingAnswered // without tool rounds, the one answer is the model's own
 	for round := 0; round < t.rounds && t.tools != nil; round++ {
+		ending = EndingForcedFinal
 		req := llm.Request{Model: t.model, Messages: cs.Transcript, Extra: t.extra, Purpose: purpose(cs)}
 		if native {
 			req.Tools = t.tools.Definitions()
@@ -267,7 +319,7 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 		}
 		resp, err := t.llm.Chat(ctx, req)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		cs.Usage.add(resp)
 		msg := resp.Message()
@@ -280,7 +332,7 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 			var v Verdict
 			if resp.Choices[0].FinishReason != "length" && decodeObject(msg.Content, &v) == nil && v.Verdict != "" {
 				cs.Transcript = append(cs.Transcript, msg)
-				return &v, nil
+				return &v, EndingAnswered, nil
 			}
 			break
 		}
@@ -289,6 +341,8 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 			result := "not run: at most 4 tools per answer"
 			if i < maxCallsPerRound {
 				result = t.run(ctx, cs, call)
+			} else {
+				t.toolCall(call.Function.Name, ToolRefused)
 			}
 			if native {
 				cs.Transcript = append(cs.Transcript, llm.Message{Role: "tool", ToolCallID: call.ID, Content: result})
@@ -304,12 +358,36 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 	}
 	var v Verdict
 	if err := answer(ctx, t.llm, t.features, req, "verdict", verdictSchema, &v, &cs.Usage); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	raw, _ := json.Marshal(v)
 	req.Messages = append(req.Messages, llm.Message{Role: "assistant", Content: string(raw)})
 	cs.Transcript = req.Messages
-	return &v, nil
+	return &v, ending, nil
+}
+
+// toolCall tells the observer about a tool call, naming a tool that doesn't exist "other".
+func (t *Triager) toolCall(name, outcome string) {
+	if t.Observer == nil {
+		return
+	}
+	if !slices.ContainsFunc(t.tools.Definitions(), func(d llm.Tool) bool { return d.Function.Name == name }) {
+		name = "other"
+	}
+	t.Observer.ToolCall(name, outcome)
+}
+
+// toolOutcome says what came of a tool call from its answer and error, before the answer is cut.
+func toolOutcome(out string, err error) string {
+	switch {
+	case err != nil:
+		return ToolError
+	case len(out) > maxToolResult:
+		return ToolCut
+	case strings.HasPrefix(out, "no "):
+		return ToolEmpty // "no series", "no lines", "no traces", "no alerts", "no metric has series…"
+	}
+	return ToolOK
 }
 
 // run calls one tool and records its answer as evidence.
@@ -330,6 +408,7 @@ func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) (answer 
 	}()
 	t.log().DebugContext(ctx, "tool call", "candidate", cs.Candidate, "tool", call.Function.Name, "arguments", trim(call.Function.Arguments, 300),
 		"result_bytes", len(out), "duration", time.Since(started), "err", err)
+	t.toolCall(call.Function.Name, toolOutcome(out, err))
 	if err != nil {
 		out = "error: " + err.Error()
 	}

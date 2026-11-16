@@ -33,13 +33,13 @@ groups:
           description: "{{ $labels.instance }} had {{ $value | humanize }} failed LLM requests in the last hour and none succeeded. Candidates wait for triage and expire untriaged after 6 hours. Check the endpoint with `detective probe`."
 
       - alert: DetectiveTriageBehind
-        expr: max by (job, instance) (detective_triage_pending) > 10
-        for: 30m
+        expr: max by (job, instance) (detective_triage_oldest_pending_seconds) > 1800
+        for: 10m
         labels:
           severity: warning
         annotations:
           summary: Detective's triage is falling behind
-          description: "{{ $labels.instance }} has {{ $value }} candidates waiting for triage. The LLM endpoint may be slow or rate-limited."
+          description: "A candidate on {{ $labels.instance }} has waited {{ $value | humanizeDuration }} for triage. The LLM endpoint may be down, slow or rate-limited; candidates expire untriaged after 6 hours."
 
       - alert: DetectiveQueriesFailing
         expr: sum by (job, instance) (increase(detective_evaluations_total{result="error"}[30m])) > 10
@@ -56,3 +56,47 @@ groups:
         annotations:
           summary: Detective can't write to its store
           description: "{{ $labels.instance }} had {{ $value | humanize }} failed store operations in 30 minutes. What it couldn't save, such as candidates and findings, is lost at its next restart. Check the disk under its data_dir."
+
+      - alert: DetectiveAnnotationsOff
+        # The gauge is absent when annotations aren't configured, so this fires only when Grafana refused them.
+        expr: max by (job, instance) (detective_annotations_enabled) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective stopped writing Grafana annotations
+          description: "Grafana refused {{ $labels.instance }}'s credential for annotations, so it stopped writing them. Give sources.grafana.annotations_http_config a token with the Editor role, and restart Detective."
+
+      - alert: DetectiveNotificationsFailing
+        expr: max by (job, instance) (detective_notifications_unsent) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective can't send notifications
+          description: "{{ $value }} findings on {{ $labels.instance }} couldn't be sent to Alertmanager for half an hour; Detective tries again each evaluation. Run `detective check` to see which Alertmanager fails."
+
+      - alert: DetectiveErrorsLogged
+        expr: sum by (job, instance) (increase(detective_logged_lines_total{level=~"ERROR|CRITICAL"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective logged errors
+          description: "{{ $labels.instance }} logged {{ $value | humanize }} ERROR or CRITICAL lines in 15 minutes: a part of it stopped working. Their component and msg say which."
+
+      - alert: DetectiveAuthGuessing
+        expr: sum by (job, instance) (rate(detective_auth_refused_total{reason="wrong credential"}[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective refuses many wrong credentials
+          description: "{{ $labels.instance }} refuses {{ $value | humanize }} wrong credentials a second: someone guessing the password, or a client with an old one. Its log's `wrong credentials` lines say from where."
+
+      - alert: DetectiveDailyCapHit
+        expr: sum by (job, instance) (increase(detective_notify_decisions_total{decision="daily_cap"}[1d])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: Detective held findings back at its daily cap
+          description: "notify.alertmanager.max_per_day held back {{ $value | humanize }} findings on {{ $labels.instance }} in the last day. They're in the web UI, not in Alertmanager; many at once usually share a cause."

@@ -97,6 +97,26 @@ func (f Finding) Notifiable(min config.Severity) bool {
 	return f.Verdict.Verdict == "anomaly" && f.Verdict.Confidence != "low" && atLeast(config.Severity(f.Verdict.Severity), min)
 }
 
+// Why a finding isn't notifiable, from Unnotifiable.
+const (
+	NotAnomaly       = "not_anomaly"
+	LowConfidence    = "low_confidence"
+	BelowMinSeverity = "below_min_severity"
+)
+
+// Unnotifiable says why f isn't notifiable at min, as one of the constants above, or "" when it is.
+func (f Finding) Unnotifiable(min config.Severity) string {
+	switch {
+	case f.Notifiable(min):
+		return ""
+	case f.Verdict.Verdict != "anomaly":
+		return NotAnomaly
+	case f.Verdict.Confidence == "low":
+		return LowConfidence
+	}
+	return BelowMinSeverity
+}
+
 // VerdictUntriaged is the verdict of a finding the LLM didn't judge: one it couldn't reach in time.
 const VerdictUntriaged = "untriaged"
 

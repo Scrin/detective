@@ -63,19 +63,19 @@ func TestAlert(t *testing.T) {
 
 func TestNotifiable(t *testing.T) {
 	f := sample()
-	if !f.Notifiable(config.SeverityWarning) {
+	if !f.Notifiable(config.SeverityWarning) || f.Unnotifiable(config.SeverityWarning) != "" {
 		t.Error("a confident warning anomaly isn't notifiable at warning")
 	}
-	if f.Notifiable(config.SeverityCritical) {
-		t.Error("a warning is notifiable at critical")
+	if f.Notifiable(config.SeverityCritical) || f.Unnotifiable(config.SeverityCritical) != finding.BelowMinSeverity {
+		t.Error("a warning is notifiable at critical, or not for the right reason")
 	}
 	f.Verdict.Confidence = "low"
-	if f.Notifiable(config.SeverityInfo) {
-		t.Error("a low-confidence finding is notifiable")
+	if f.Notifiable(config.SeverityInfo) || f.Unnotifiable(config.SeverityInfo) != finding.LowConfidence {
+		t.Error("a low-confidence finding is notifiable, or not for the right reason")
 	}
 	f.Verdict.Confidence, f.Verdict.Verdict = "high", "expected"
-	if f.Notifiable(config.SeverityInfo) {
-		t.Error("an expected finding is notifiable")
+	if f.Notifiable(config.SeverityInfo) || f.Unnotifiable(config.SeverityInfo) != finding.NotAnomaly {
+		t.Error("an expected finding is notifiable, or not for the right reason")
 	}
 }
 

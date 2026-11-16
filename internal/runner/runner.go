@@ -267,6 +267,12 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	r.logs.store.InfoContext(ctx, "store opened", "path", path, "bytes", size, "schema", schema, "migrations_applied", applied)
 
 	r.m = newMetrics(r.reg)
+	r.m.shadow.Set(flag(cfg.Notify.Shadow))
+	r.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "detective_healthy", Help: "1 while /healthz answers healthy."},
+		func() float64 { return flag(r.checkHealth() == nil) }))
+	if r.levels != nil {
+		r.levels.CountLines(r.m.loggedLine)
+	}
 	// Until the first evaluation, the last one is as old as the process: startup reads history for minutes, and
 	// 0 would make "time since the last evaluation" decades and fire stall alerts.
 	r.m.lastEvaluation.Set(float64(r.clk.Now().Unix()))
@@ -434,6 +440,8 @@ func (r *Runner) setup(ctx context.Context) error {
 		} else {
 			r.ann = finding.NewAnnotator(ep, cfg.Notify.GrafanaAnnotations.Tags, cfg.Server.ExternalURL)
 			r.update(func(s *Status) { s.Annotations = "on" })
+			r.reg.MustRegister(r.m.annotationsOn)
+			r.m.annotationsOn.Set(1)
 		}
 	}
 
@@ -580,6 +588,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
 	r.m.pendingTriage.Set(float64(len(r.pending)))
+	var oldest time.Duration
+	for _, p := range r.pending {
+		oldest = max(oldest, to.Sub(p.first))
+	}
+	r.m.triageOldest.Set(oldest.Seconds())
+	r.m.unsent.Set(float64(len(r.unsent)))
 	if r.notifier != nil && !r.cfg.Notify.Shadow {
 		r.sendUnsent(ctx, to)
 		r.resend(ctx, to)
@@ -602,6 +616,8 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	if r.evaluations == 1 {
 		r.load.Ready(r.clk.Now())
+		r.m.ready.Set(1)
+		r.m.startSeconds.Set(r.clk.Now().Sub(r.status.Started).Seconds())
 		// The first evaluation after a start reads every signal's baseline history, for minutes on a big stack.
 		r.log.InfoContext(ctx, "first evaluation done", "duration", took.Round(time.Second), "signals_active", nActive, "errors", len(errs))
 	}
@@ -689,11 +705,13 @@ func (r *Runner) logReadErrors(ctx context.Context, now time.Time, errs []error)
 			continue
 		}
 		r.failing[part] = readFailure{since: now, err: err.Error()}
+		r.m.readsFailing.WithLabelValues(part).Set(1)
 		r.log.WarnContext(ctx, "reads failing", "part", part, "err", err)
 	}
 	for part, f := range r.failing {
 		if !failed[part] {
 			delete(r.failing, part)
+			r.m.readsFailing.DeleteLabelValues(part)
 			r.log.Log(ctx, logging.LevelNotice, "reads recovered", "part", part, "failed_for", now.Sub(f.since).Round(time.Minute),
 				"first_err", f.err)
 		}
@@ -768,6 +786,7 @@ func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) 
 		msg := "off: the Grafana credential may not write annotations; set sources.grafana.annotations_http_config to a token with the Editor role"
 		r.logs.annotate.ErrorContext(ctx, "annotations turned off", "reason", msg, "err", err)
 		r.update(func(s *Status) { s.Annotations = msg })
+		r.m.annotationsOn.Set(0)
 		return false
 	}
 	if err != nil {
@@ -859,6 +878,8 @@ func (r *Runner) restoreBaselines(ctx context.Context, now time.Time) error {
 	r.logs.detect.InfoContext(ctx, "baselines restored", "signals", len(res.Signals), "read_whole", len(res.Cold), "why_read_whole", reasons,
 		"signals_open", res.Active)
 	r.baselinesSavedAt, r.readWhole = now, len(res.Cold)
+	r.m.startHistory.WithLabelValues("restored").Set(float64(len(res.Signals) - len(res.Cold)))
+	r.m.startHistory.WithLabelValues("read_whole").Set(float64(len(res.Cold)))
 	return nil
 }
 

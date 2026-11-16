@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -238,6 +239,21 @@ func TestVerifyScaledNumbers(t *testing.T) {
 	}
 }
 
+// TestVerifyPercentOfOne checks that a percentage matches a fraction, not a 1 that's a count or part of a name.
+func TestVerifyPercentOfOne(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "disk / on web1 is 91.2% full", "1 filesystem, share in use 0.912", false)
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "t", Summary: "s", Causes: []agent.Cause{
+		{Text: "It's 91% full", Evidence: []string{"E1"}},
+		{Text: "It's 99% full", Evidence: []string{"E1"}},
+	}}
+	kept, notes := agent.Verify(v, p, candidate(false), config.SeverityWarning)
+	if len(kept.Causes) != 1 || !slices.Equal(notes, []string{"cause 2 dropped: the number 99 isn't in E1"}) {
+		t.Errorf("kept %+v, notes %q", kept.Causes, notes)
+	}
+}
+
 // TestTriageSpans traces a triage as an agent: gathering the evidence, the tool it called and the verifier go under
 // it, and it ends with the verdict.
 func TestTriageSpans(t *testing.T) {
@@ -281,5 +297,113 @@ func TestTriageSpans(t *testing.T) {
 	}
 	if v := tracingtest.Named(rec, "verify")[0]; tracingtest.Attr(v, "detective.severity.asked") != "critical" {
 		t.Errorf("verify span = %v, want the lowered severity", v.Attributes())
+	}
+}
+
+// observed records what a triager tells its observer.
+type observed struct {
+	tools    []string
+	endings  []string
+	verified []agent.Verification
+}
+
+func (o *observed) ToolCall(tool, outcome string) { o.tools = append(o.tools, tool+" "+outcome) }
+func (o *observed) Ended(ending string)           { o.endings = append(o.endings, ending) }
+func (o *observed) Verified(v agent.Verification) { o.verified = append(o.verified, v) }
+
+// script answers each request with its next reply: tool calls when it has names, else the text.
+type script struct {
+	replies [][]string
+	n       int
+}
+
+func (s *script) Chat(_ context.Context, req llm.Request) (*llm.Response, error) {
+	reply := s.replies[min(s.n, len(s.replies)-1)]
+	s.n++
+	if len(req.Tools) > 0 && len(reply) > 0 && !strings.HasPrefix(reply[0], "{") {
+		var calls []llm.ToolCall
+		for i, name := range reply {
+			calls = append(calls, llm.ToolCall{ID: fmt.Sprint("c", i), Type: "function", Function: llm.FunctionCall{Name: name, Arguments: `{"query":"up"}`}})
+		}
+		return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", ToolCalls: calls}, FinishReason: "tool_calls"}}}, nil
+	}
+	return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: reply[len(reply)-1]}, FinishReason: "stop"}}}, nil
+}
+
+// none answers every range query with nothing.
+type none struct{}
+
+func (none) Range(context.Context, string, time.Time, time.Time, time.Duration) ([]query.Series, error) {
+	return nil, nil
+}
+
+// TestTriageObserved checks what a triage tells its observer: each tool call's outcome, how the conversation ended,
+// and what the verifier did.
+func TestTriageObserved(t *testing.T) {
+	answer := `{"verdict":"anomaly","severity":"critical","confidence":"high","title":"Disk on web1 filling",` +
+		`"summary":"The root disk on web1 is 91.2% full.","causes":[{"text":"It's 91.2% full","evidence":["E1"],"quotes":["91.2% full"]},` +
+		`{"text":"It's 99% full","evidence":["E1"]}],"next_checks":[]}`
+	native := config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema}
+	pack := func() *agent.Pack {
+		r, _ := redact.New(nil, nil)
+		p := &agent.Pack{Candidate: "c1"}
+		p.Add(r, "signal", "disk / on web1 is 91.2% full and rising", "disk / on web1 is 91.2% full and rising", false)
+		return p
+	}
+
+	// A tool with an answer, one finding nothing, a tool that doesn't exist, and a fifth call past the limit; then the
+	// verdict, with one cause the verifier drops and critical lowered.
+	o := &observed{}
+	tr := triager(t, &script{replies: [][]string{{"query_metrics", "query_metrics", "magic", "query_metrics", "query_metrics"}, {answer}}}, native)
+	tr.Observer = o
+	if _, err := tr.Triage(context.Background(), candidate(false), pack(), config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"query_metrics ok", "query_metrics ok", "other error", "query_metrics ok", "query_metrics refused"}; !slices.Equal(o.tools, want) {
+		t.Errorf("tool calls %q, want %q", o.tools, want)
+	}
+	if !slices.Equal(o.endings, []string{agent.EndingAnswered}) || len(o.verified) != 1 {
+		t.Fatalf("endings %q, verifications %+v", o.endings, o.verified)
+	}
+	if v := o.verified[0]; v.Kept != 1 || !slices.Equal(v.Drops, []string{agent.DropNumber}) || !slices.Equal(v.Lowered, []string{agent.LoweredNotDeterministic}) {
+		t.Errorf("verification %+v: want one kept, one dropped for its number, critical lowered", v)
+	}
+
+	// Tools until the rounds run out, then the verdict asked for; an empty answer from the metrics store.
+	o = &observed{}
+	r, _ := redact.New(nil, nil)
+	empty := &agent.Tools{Sources: detect.Sources{Metrics: none{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	tr = agent.NewTriager(&script{replies: [][]string{{"query_metrics"}, {"query_metrics"}, {"query_metrics"}, {answer}}},
+		&config.LLM{Model: "m", Features: native, MaxToolRounds: 3}, empty, r, "")
+	tr.Observer = o
+	if _, err := tr.Triage(context.Background(), candidate(false), pack(), config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.endings, []string{agent.EndingForcedFinal}) || len(o.tools) != 3 || o.tools[0] != "query_metrics empty" {
+		t.Errorf("endings %q, tool calls %q: want the verdict asked for after three empty answers", o.endings, o.tools)
+	}
+
+	// An unusable verdict, repaired.
+	bad := `{"verdict":"broken","severity":"warning","confidence":"high","title":"x","summary":"s","causes":[],"next_checks":[]}`
+	good := `{"verdict":"expected","severity":"warning","confidence":"medium","title":"Nightly backup","summary":"A backup.","causes":[],"next_checks":[]}`
+	o = &observed{}
+	tr = triager(t, &fake{replies: []string{bad, good}}, config.LLMFeatures{Tools: config.ToolsPrompt, ResponseFormat: config.ResponseFormatNone})
+	tr.Observer = o
+	if _, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.endings, []string{agent.EndingRepaired}) || !slices.Equal(o.verified[0].Lowered, []string{agent.LoweredNotAnomaly}) {
+		t.Errorf("endings %q, verification %+v", o.endings, o.verified)
+	}
+
+	// A repair that doesn't fix it.
+	o = &observed{}
+	tr = triager(t, &fake{replies: []string{bad, bad}}, config.LLMFeatures{Tools: config.ToolsPrompt, ResponseFormat: config.ResponseFormatNone})
+	tr.Observer = o
+	if _, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning); err == nil {
+		t.Fatal("a repair that didn't fix the answer passed")
+	}
+	if !slices.Equal(o.endings, []string{agent.EndingFailed}) || len(o.verified) != 0 {
+		t.Errorf("endings %q, verifications %+v", o.endings, o.verified)
 	}
 }

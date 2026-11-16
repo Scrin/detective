@@ -82,62 +82,108 @@ func quantities(s string) []quantity {
 	return out
 }
 
+// Verification is what the verifier did to one answer, for metrics: how many causes it kept, why it dropped the
+// others, the citations it added and why it lowered the severity, each as one of the constants below.
+type Verification struct {
+	Kept    int
+	Drops   []string
+	Added   []string
+	Lowered []string
+}
+
+// Why the verifier drops a cause.
+const (
+	DropCitation   = "citation"    // it cites an item that doesn't exist
+	DropNoEvidence = "no_evidence" // it cites nothing
+	DropQuote      = "quote"       // a quote isn't in what it cites
+	DropNumber     = "number"      // a number isn't in what it cites
+)
+
+// What the verifier found in an item a cause didn't cite, and so added to its citations.
+const (
+	AddedQuote  = "quote"
+	AddedTime   = "time"
+	AddedNumber = "number"
+)
+
+// Why the verifier lowers a severity.
+const (
+	LoweredNotAnomaly       = "not_anomaly"       // the verdict isn't anomaly, so the severity is info
+	LoweredNotDeterministic = "not_deterministic" // critical without a signal critical on its own
+	LoweredLLMCap           = "llm_cap"           // above the most an LLM's judgement may give
+	LoweredUntrusted        = "untrusted"         // everything it cites is text outsiders control
+)
+
 // Verify checks a verdict against the evidence and the candidate, the model proposing and code disposing. It drops
 // causes whose citations, quotes or numbers the evidence doesn't bear out, after adding the items holding quotes and
 // numbers a cause cited from the wrong item. It caps the severity: critical only on deterministic evidence, no
 // higher than maxLLM otherwise, and info when everything cited is text outsiders control. It returns what's kept and
 // notes on what wasn't.
 func Verify(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (Verdict, []string) {
+	kept, notes, _ := verifyAll(v, p, c, maxLLM)
+	return kept, notes
+}
+
+// verifyAll is Verify, also telling what it did.
+func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (Verdict, []string, Verification) {
 	var notes []string
 	var kept []Cause
+	var did Verification
 	for i, cause := range v.Causes {
-		cause, added := recite(cause, p)
+		cause, added, kinds := recite(cause, p)
 		for _, a := range added {
 			notes = append(notes, fmt.Sprintf("cause %d: %s", i+1, a))
 		}
-		if problem := verifyCause(cause, p); problem != "" {
+		did.Added = append(did.Added, kinds...)
+		if reason, problem := verifyCause(cause, p); problem != "" {
 			notes = append(notes, fmt.Sprintf("cause %d dropped: %s", i+1, problem))
+			did.Drops = append(did.Drops, reason)
 			continue
 		}
 		kept = append(kept, cause)
 	}
 	v.Causes = kept
+	did.Kept = len(kept)
 
 	if v.Verdict != "anomaly" && v.Severity != string(config.SeverityInfo) {
 		notes = append(notes, fmt.Sprintf("severity %s lowered to info: the verdict is %s", v.Severity, v.Verdict))
 		v.Severity = string(config.SeverityInfo)
+		did.Lowered = append(did.Lowered, LoweredNotAnomaly)
 	}
 	if v.Severity == string(config.SeverityCritical) && !c.Critical {
 		notes = append(notes, fmt.Sprintf("severity critical lowered to %s: no signal justifies critical on its own", maxLLM))
 		v.Severity = string(maxLLM)
+		did.Lowered = append(did.Lowered, LoweredNotDeterministic)
 	}
 	if !c.Critical && rank(v.Severity) > rank(string(maxLLM)) {
 		notes = append(notes, fmt.Sprintf("severity %s lowered to %s, the most an LLM's judgement may give", v.Severity, maxLLM))
 		v.Severity = string(maxLLM)
+		did.Lowered = append(did.Lowered, LoweredLLMCap)
 	}
 	if len(v.Causes) > 0 && v.Severity != string(config.SeverityInfo) && allUntrusted(v.Causes, p) {
 		notes = append(notes, fmt.Sprintf("severity %s lowered to info: all its evidence is text outsiders control", v.Severity))
 		v.Severity = string(config.SeverityInfo)
+		did.Lowered = append(did.Lowered, LoweredUntrusted)
 	}
-	return v, notes
+	return v, notes, did
 }
 
 func rank(severity string) int {
 	return len(Severities) - slices.Index(Severities, severity)
 }
 
-// verifyCause returns why a cause doesn't hold, or "".
-func verifyCause(c Cause, p *Pack) string {
+// verifyCause returns why a cause doesn't hold, as one of the Drop constants and in words, or "" twice.
+func verifyCause(c Cause, p *Pack) (reason, problem string) {
 	var cited []Evidence
 	for _, id := range c.Evidence {
 		e, ok := p.Item(strings.TrimSpace(id))
 		if !ok {
-			return fmt.Sprintf("it cites %s, which doesn't exist", id)
+			return DropCitation, fmt.Sprintf("it cites %s, which doesn't exist", id)
 		}
 		cited = append(cited, e)
 	}
 	if len(cited) == 0 {
-		return "it cites no evidence"
+		return DropNoEvidence, "it cites no evidence"
 	}
 	var text strings.Builder
 	for _, e := range cited {
@@ -146,16 +192,16 @@ func verifyCause(c Cause, p *Pack) string {
 	have := normalise(text.String())
 	for _, q := range c.Quotes {
 		if !quoted(have, q) {
-			return fmt.Sprintf("the quote ‘%s’ isn't in %s", normalise(q), strings.Join(c.Evidence, ", "))
+			return DropQuote, fmt.Sprintf("the quote ‘%s’ isn't in %s", normalise(q), strings.Join(c.Evidence, ", "))
 		}
 	}
 	evidence := numbers(have)
 	for _, q := range claimed(c) {
 		if !slices.ContainsFunc(evidence, func(e float64) bool { return matches(q, e) }) {
-			return fmt.Sprintf("the number %s isn't in %s", strconv.FormatFloat(q.n, 'f', -1, 64), strings.Join(c.Evidence, ", "))
+			return DropNumber, fmt.Sprintf("the number %s isn't in %s", strconv.FormatFloat(q.n, 'f', -1, 64), strings.Join(c.Evidence, ", "))
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // claimed returns the numbers a cause states, in its text and quotes, which the evidence must bear out.
@@ -200,7 +246,7 @@ func quoted(have, q string) bool {
 
 // recite adds to a cause's evidence the items holding the quotes and numbers its citations don't, so a wrong
 // citation doesn't throw away a true quote or number. It returns notes on what it added.
-func recite(c Cause, p *Pack) (Cause, []string) {
+func recite(c Cause, p *Pack) (_ Cause, added, kinds []string) {
 	cited := func() string {
 		var b strings.Builder
 		for _, id := range c.Evidence {
@@ -210,7 +256,6 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 		}
 		return normalise(b.String())
 	}
-	var added []string
 	for _, q := range c.Quotes {
 		if quoted(cited(), q) {
 			continue
@@ -219,6 +264,7 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 			if quoted(normalise(e.Title+"\n"+e.Text), q) {
 				c.Evidence = append(slices.Clone(c.Evidence), e.ID)
 				added = append(added, fmt.Sprintf("its quote is in %s, which it didn't cite; added", e.ID))
+				kinds = append(kinds, AddedQuote)
 				break
 			}
 		}
@@ -233,6 +279,7 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 			if slices.Contains(stampRE.FindAllString(normalise(e.Title+"\n"+e.Text), -1), stamp) {
 				c.Evidence = append(slices.Clone(c.Evidence), e.ID)
 				added = append(added, fmt.Sprintf("its time %s is in %s, which it didn't cite; added", stamp, e.ID))
+				kinds = append(kinds, AddedTime)
 				break
 			}
 		}
@@ -244,9 +291,10 @@ func recite(c Cause, p *Pack) (Cause, []string) {
 		if id, ok := holding(p, q.n); ok {
 			c.Evidence = append(slices.Clone(c.Evidence), id)
 			added = append(added, fmt.Sprintf("its number %s is in %s, which it didn't cite; added", strconv.FormatFloat(q.n, 'f', -1, 64), id))
+			kinds = append(kinds, AddedNumber)
 		}
 	}
-	return c, added
+	return c, added, kinds
 }
 
 // stampRE finds clock times and dates.
@@ -321,7 +369,7 @@ func matches(q quantity, e float64) bool {
 func inUnit(unit string, e float64) []float64 {
 	switch unit {
 	case "%":
-		if e != 0 && math.Abs(e) <= 1 {
+		if e != 0 && math.Abs(e) < 1 { // a fraction: 1 is as often a count or part of a name
 			return []float64{e * 100}
 		}
 	case "ms":

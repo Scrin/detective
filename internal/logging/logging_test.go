@@ -87,6 +87,36 @@ func TestComponents(t *testing.T) {
 	}
 }
 
+// TestCountLines checks that every line written is counted by its level and component, and only lines written.
+func TestCountLines(t *testing.T) {
+	var buf bytes.Buffer
+	levels, err := logging.ParseLevels("info", map[string]string{"llm": "debug"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, ctl, err := logging.New(logging.Options{Writer: &buf, Levels: levels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := map[string]int{}
+	ctl.CountLines(func(level, component string) { counted[level+" "+component]++ })
+	llm, query := log.With("component", "llm"), log.With("component", "query")
+	llm.Debug("llm request")
+	query.Debug("query") // below query's level: not written, not counted
+	query.Warn("query slow")
+	query.Warn("query slow")
+	log.Error("no component")
+	want := map[string]int{"DEBUG llm": 1, "WARN query": 2, "ERROR ": 1}
+	if len(counted) != len(want) {
+		t.Errorf("counted %v, want %v", counted, want)
+	}
+	for k, n := range want {
+		if counted[k] != n {
+			t.Errorf("counted %v, want %v", counted, want)
+		}
+	}
+}
+
 // TestRuntimeChange changes the levels for an hour and checks that they revert by themselves, with a NOTICE for
 // each change.
 func TestRuntimeChange(t *testing.T) {
