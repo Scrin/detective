@@ -257,6 +257,8 @@ type FakeGrafana struct {
 	// Proxied maps a datasource UID to the handler behind it.
 	Proxied     map[string]http.Handler
 	Permissions map[string][]string
+	// Dashboards maps a dashboard's UID to its URL path, such as /d/detective/detective.
+	Dashboards map[string]string
 }
 
 func (f *FakeGrafana) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -296,6 +298,14 @@ func (f *FakeGrafana) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"message": "Data source not found"})
 	case p == "/api/access-control/user/permissions":
 		writeJSON(w, f.Permissions)
+	case strings.HasPrefix(p, "/api/dashboards/uid/"):
+		u, ok := f.Dashboards[strings.TrimPrefix(p, "/api/dashboards/uid/")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, map[string]string{"message": "Dashboard not found"})
+			return
+		}
+		writeJSON(w, map[string]any{"meta": map[string]string{"url": u}})
 	default:
 		http.NotFound(w, r)
 	}

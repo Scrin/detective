@@ -9,6 +9,7 @@ import type {
   Overview,
   Settings,
   Status,
+  StoreInfo,
 } from './types'
 
 /** An API response that wasn't a success, with the server's own explanation. */
@@ -46,6 +47,7 @@ export const api = {
   overview: (query: string) => get<Overview>(`/api/overview${query ? `?${query}` : ''}`),
   settings: () => get<Settings>('/api/settings'),
   status: () => get<Status>('/api/status'),
+  store: () => get<StoreInfo>('/api/store'),
   log: () => get<LogState>('/api/log'),
   setLog: async (levels: LogLevels) =>
     (

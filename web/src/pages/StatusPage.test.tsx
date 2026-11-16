@@ -41,6 +41,48 @@ describe('StatusPage', () => {
     expect(screen.queryByText('Nothing is wrong now.')).not.toBeInTheDocument()
   })
 
+  it('shows how Detective is set up and what it counted, with the dashboard for their history', async () => {
+    mockApi()
+    renderAt('/status')
+    const setup = (await screen.findByText('This Detective')).closest('section')!
+    expect(within(setup).getByText('metrics.example.com')).toBeInTheDocument()
+    expect(within(setup).getByText('example-model')).toBeInTheDocument()
+    const triage = screen.getByText('Triage and the LLM').closest('section')!
+    expect(within(triage).getByRole('link', { name: 'anomaly, warning' })).toHaveAttribute('href', '/findings/868c954e')
+    expect(within(triage).getByText('rate_limited 1')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Detective dashboard in Grafana/ })).toHaveAttribute(
+      'href',
+      'https://grafana.example.com/d/detective/detective?orgId=1',
+    )
+  })
+
+  it("lists every signal with the runner's numbers and the store's candidates, sortable, and the skipped ones", async () => {
+    mockApi()
+    renderAt('/status')
+    const table = (await screen.findByText('Signals', { selector: 'h2' })).closest('section')!
+    const rows = () => within(table).getAllByRole('row').slice(1) as HTMLTableRowElement[]
+    // By candidates in the store first: span_latency took part in 2, container_stopped in 2 too; then by name.
+    expect(rows().map((r) => r.cells[0]?.textContent)).toEqual(['container_stopped', 'span_latency', 'kube_restarts'])
+    expect(rows()[1]).toHaveTextContent('deviation, shift')
+    expect(rows()[2]).toHaveTextContent('skipped: no kube_pod_container_status_restarts_total series')
+    await userEvent.click(within(table).getByRole('button', { name: 'Series' }))
+    expect(rows().map((r) => r.cells[0]?.textContent)).toEqual(['container_stopped', 'span_latency', 'kube_restarts'])
+    await userEvent.click(within(table).getByRole('button', { name: 'Time' }))
+    expect(rows()[0]?.cells[0]?.textContent).toBe('span_latency')
+  })
+
+  it('under detective serve, shows what the store holds and says the rest needs a running Detective', async () => {
+    mockApi({
+      status: { ...fixtures.status, phase: 'serve: showing a store, not watching', stats: undefined, signals: null },
+    })
+    renderAt('/status')
+    expect(await screen.findByText(/detective serve shows a store/)).toBeInTheDocument()
+    expect(screen.queryByText('This Detective')).not.toBeInTheDocument()
+    const store = (await screen.findByText('The store', { selector: 'h2' })).closest('section')!
+    expect(within(store).getByText('judgements')).toBeInTheDocument()
+    expect(screen.getByText('span_latency')).toBeInTheDocument()
+  })
+
   it('shows the log levels and changes them for a while, marked as the web UI', async () => {
     const calls = mockApi()
     renderAt('/status')

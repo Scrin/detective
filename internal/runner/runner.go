@@ -104,6 +104,13 @@ type Runner struct {
 	storeFailing     failure
 	plainCredentials []string
 	skipped          []detect.Skipped
+	// For the Status page's stats: how Detective is set up, each signal's configuration by name, the last
+	// evaluation's per-signal numbers, the last triage, and each Alertmanager's last post.
+	setupInfo   Setup
+	signalInfo  map[string]config.Signal
+	lastSignals []detect.SignalStat
+	lastTriage  *LastTriage
+	amPosts     map[string]lastPost
 	// recheckedAt is when the skipped signals were last checked again.
 	recheckedAt time.Time
 
@@ -160,6 +167,8 @@ type Status struct {
 	Annotations    string           `json:"annotations"`
 	// Problems are what's wrong now, worst first; none when all is well.
 	Problems []Problem `json:"problems,omitempty"`
+	// Stats are the runner's numbers as of the last evaluation; missing before it, and under detective serve.
+	Stats *Stats `json:"stats,omitempty"`
 }
 
 // Run runs Detective until ctx ends. log is the root logger; levels controls its levels, for the API.
@@ -337,6 +346,7 @@ func (r *Runner) setup(ctx context.Context) error {
 		return errors.New("the config has no sources.prometheus, which the detectors read")
 	}
 	r.warnPlainCredentials(eps)
+	r.setupInfo = setupOf(cfg, eps)
 	pc, err := prom.New(eps.Prometheus)
 	if err != nil {
 		return err
@@ -372,6 +382,10 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
+	r.signalInfo = map[string]config.Signal{}
+	for _, s := range signals {
+		r.signalInfo[s.Name] = s
+	}
 	pctx, span := tracing.Start(ctx, "prune signals")
 	skipped := r.engine.Prune(pctx, now)
 	span.SetAttributes(attribute.Int("detective.signals", len(r.engine.Names())), attribute.Int("detective.skipped", len(skipped)))
@@ -654,8 +668,12 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		"signals_opened", len(res.Opened), "signals_closed", len(res.Closed), "candidates_open", len(r.corr.Open()), "errors", len(errs))
 	r.m.observe(res, started, to, r.clk.Now(), r.engine.Active(), r.corr.Open(), r.intake)
 	problems := r.problems(r.clk.Now())
+	if len(res.Signals) > 0 {
+		r.lastSignals = res.Signals
+	}
+	stats := r.stats(r.clk.Now(), r.lastSignals)
 	r.update(func(s *Status) {
-		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors, s.Problems = r.clk.Now(), to, errs, problems
+		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors, s.Problems, s.Stats = r.clk.Now(), to, errs, problems, &stats
 		s.OpenCandidates = len(r.corr.Open())
 		s.ActiveSignals = len(r.engine.Active())
 		if r.intake != nil {

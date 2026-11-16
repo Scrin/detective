@@ -228,6 +228,8 @@ export interface Settings {
   feedbacks: Feedback[]
   /** Where links into Grafana open; missing without Grafana. */
   grafana?: { url: string; org_id: number }
+  /** Opens Detective's own dashboard in Grafana, when Grafana has it. */
+  dashboard_url?: string
 }
 
 /** Logging levels by name: one for everything and some for single components. */
@@ -267,6 +269,101 @@ export interface Status {
   annotations: string
   /** What's wrong now, worst first; absent when all is well, or before the first evaluation. */
   problems?: Problem[]
+  /** The runner's numbers as of the last evaluation; missing before it, and under detective serve. */
+  stats?: RunnerStats
+}
+
+/** The runner's numbers: how it's set up, and what it counted since it started, as /metrics has them. */
+export interface RunnerStats {
+  setup: {
+    /** Each backend's name and host, and what it's reached through; no paths or credentials. */
+    sources: { name: string; host: string; via?: string }[]
+    lag: string
+    model?: string
+    classify_model?: string
+    prompt?: string
+    min_severity: string
+    max_per_day: number
+  }
+  start: { seconds: number; restored: number; read_whole: number }
+  evaluation: {
+    /** How long the last evaluation took. */
+    seconds: number
+    ok: number
+    failed: number
+    read_errors: number
+    queries: { backend: string; ok: number; errors: number }[]
+  }
+  signals: {
+    name: string
+    detectors: string[] | null
+    source: 'metrics' | 'logs'
+    series: number
+    seconds: number
+    active: number
+  }[]
+  scopes: {
+    name: string
+    lines: number
+    reads: number
+    reads_failed: number
+    truncated: number
+    templates_created: number
+    last_read?: string
+    /** Seconds from the end of the last good read to now. */
+    lag: number
+  }[]
+  templates: {
+    known: number
+    waiting: number
+    oldest_wait: number
+    classified: Record<string, number> | null
+    fell_back: number
+  }
+  triage: {
+    waiting: number
+    judging: number
+    oldest?: string
+    last?: {
+      at: string
+      seconds: number
+      short_id: string
+      verdict: string
+      severity: string
+      error?: string
+    }
+    judgements: Record<string, number> | null
+  }
+  llm: {
+    purposes: { purpose: string; ok: number; errors: number; retries: number; tokens: number }[]
+    errors: Record<string, number> | null
+    /** The mean wait for requests_per_minute, in seconds, over paced attempts. */
+    pacing_wait: number
+    paced: number
+  }
+  delivery: {
+    sent: number
+    failed: number
+    unsent: number
+    /** Notifications in the last 24 hours, which max_per_day caps. */
+    last_day: number
+    decisions: Record<string, number> | null
+    alertmanagers: { name: string; posts: number; errors: number; last?: string; last_error?: string }[]
+    annotations: string
+    annotations_written: Record<string, number> | null
+    annotation_errors: number
+  }
+  /** Lines Detective logged since it started, by level. */
+  logged: Record<string, number> | null
+}
+
+/** What the store holds, and the candidates each signal took part in over its last days. */
+export interface StoreInfo {
+  files: Record<string, number>
+  rows: Record<string, number>
+  snapshots: Record<string, number>
+  days: number
+  signals: NoiseSource[]
 }
 
 /** Something wrong with Detective now: what, with what to do, since when, and the metric to graph. */

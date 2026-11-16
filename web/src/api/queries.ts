@@ -39,6 +39,8 @@ export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api
 
 export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: api.status, refetchInterval: 15_000 })
 
+export const useStore = () => useQuery({ queryKey: ['store'], queryFn: api.store, refetchInterval: 60_000 })
+
 export const useLogLevels = () => useQuery({ queryKey: ['log'], queryFn: api.log, refetchInterval: 30_000 })
 
 export function useChangeLogLevels() {

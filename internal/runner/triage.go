@@ -98,6 +98,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.triager.Log = r.logs.triage
 	w.triager.Observer = r.m
 	r.m.llmInfo.WithLabelValues(cfg.LLM.Model, cfg.LLM.ClassifyModel, w.triager.PromptName()).Set(1)
+	r.setupInfo.Prompt = w.triager.PromptName()
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
 		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
@@ -111,7 +112,17 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	r.work = w
 	r.notifier = finding.NewNotifier(ams, cfg.Notify.Alertmanager)
 	r.notifier.Links = r.alertLinks
-	r.notifier.Posted = r.m.posted
+	r.notifier.Posted = func(alertmanager string, err error) {
+		r.m.posted(alertmanager, err)
+		p := lastPost{at: r.clk.Now()}
+		if err != nil {
+			p.err = err.Error()
+		}
+		if r.amPosts == nil {
+			r.amPosts = map[string]lastPost{}
+		}
+		r.amPosts[alertmanager] = p
+	}
 	// The worker's traces are its own, not the start's.
 	go w.run(trace.ContextWithSpanContext(ctx, trace.SpanContext{}))
 	r.logs.triage.Info("triaging candidates", "model", w.triager.Model(), "shadow", cfg.Notify.Shadow)
@@ -324,6 +335,10 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	}
 	r.m.llmUsage("triage", usage, t.err)
 	r.llmResult("triage", t.err, now)
+	r.lastTriage = &LastTriage{At: now, Seconds: t.took.Seconds(), ShortID: correlate.ShortID(id)}
+	if t.err != nil {
+		r.lastTriage.Error = t.err.Error()
+	}
 	observe(trace.ContextWithSpanContext(ctx, t.span), r.m.triageSeconds.WithLabelValues(judgementKind(p.again)), t.took)
 	// The finding this judgement follows: an earlier judgement, or one made without the LLM while the candidate
 	// was critical and untriaged. It's in the store when the candidate has ended since.
@@ -370,6 +385,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		c = last
 	}
 	f := finding.New(c, t.cs)
+	r.lastTriage.Verdict, r.lastTriage.Severity = f.Verdict.Verdict, f.Verdict.Severity
 	if t.span.IsValid() && t.span.IsSampled() {
 		f.TraceID = t.span.TraceID().String()
 	}

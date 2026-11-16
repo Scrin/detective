@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -177,6 +178,43 @@ type Resolver struct {
 	mu    sync.Mutex
 	b     *Builder
 	retry time.Time
+
+	// dashboard is the URL of Detective's dashboard in Grafana, or "" when there's none; dashboardAt, when it was last
+	// looked up.
+	dashboard   string
+	dashboardAt time.Time
+}
+
+// DashboardUID is the UID of the dashboard Detective ships, deploy/grafana/detective.json.
+const DashboardUID = "detective"
+
+// dashboardAgain is how long a Resolver keeps the answer to whether the dashboard exists: one imported later shows
+// up within the hour.
+const dashboardAgain = time.Hour
+
+// Dashboard returns where Detective's own dashboard opens in Grafana, in the org links open in, or "" when Grafana
+// has no dashboard with its UID or can't say. A nil Resolver returns "".
+func (r *Resolver) Dashboard(ctx context.Context) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clk.Now()
+	if !r.dashboardAt.IsZero() && now.Sub(r.dashboardAt) < dashboardAgain {
+		return r.dashboard
+	}
+	r.dashboardAt, r.dashboard = now, ""
+	path, err := r.cl.DashboardURL(ctx, DashboardUID)
+	if err != nil || path == "" {
+		r.log.DebugContext(ctx, "grafana dashboard", "uid", DashboardUID, "found", false, "err", err)
+		return ""
+	}
+	u := r.base.JoinPath(path)
+	u.RawQuery = url.Values{"orgId": {strconv.FormatInt(r.cfg.Sources.Grafana.LinksOrgID(), 10)}}.Encode()
+	r.dashboard = u.String()
+	r.log.DebugContext(ctx, "grafana dashboard", "uid", DashboardUID, "found", true)
+	return r.dashboard
 }
 
 // NewResolver returns a Resolver for cfg's Grafana, or nil when there's none.

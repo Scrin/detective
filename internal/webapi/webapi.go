@@ -52,6 +52,8 @@ type Settings struct {
 	Feedbacks   []string `json:"feedbacks"`
 	// Grafana is where links into Grafana open, when it's configured.
 	Grafana *GrafanaSettings `json:"grafana,omitempty"`
+	// DashboardURL opens Detective's own dashboard in Grafana, when Grafana has it.
+	DashboardURL string `json:"dashboard_url,omitempty"`
 }
 
 // GrafanaSettings says where links into Grafana open: the URL browsers reach it at, and the org.
@@ -291,7 +293,7 @@ func levels(l logging.Levels) server.LogLevels {
 }
 
 // Settings returns what the web UI needs to know about the configuration.
-func (a *API) Settings() any {
+func (a *API) Settings(ctx context.Context) any {
 	n := a.Config.Notify
 	s := Settings{
 		Version:     version.String(),
@@ -303,6 +305,7 @@ func (a *API) Settings() any {
 	}
 	if g := a.Config.Sources.Grafana; g != nil {
 		s.Grafana = &GrafanaSettings{URL: g.LinksURL(), OrgID: g.LinksOrgID()}
+		s.DashboardURL = a.Links.Dashboard(ctx)
 	}
 	return s
 }

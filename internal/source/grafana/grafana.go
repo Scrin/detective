@@ -94,3 +94,15 @@ func (c *Client) Annotations(ctx context.Context, from, to time.Time, limit int)
 	err := c.ep.GetJSON(ctx, "/api/annotations", q, &out)
 	return out, err
 }
+
+// DashboardURL returns the path of the dashboard with uid, such as /d/detective/detective, as Grafana links it
+// under its root. It needs dashboards:read on the dashboard.
+func (c *Client) DashboardURL(ctx context.Context, uid string) (string, error) {
+	var d struct {
+		Meta struct {
+			URL string `json:"url"`
+		} `json:"meta"`
+	}
+	err := c.ep.GetJSON(ctx, "/api/dashboards/uid/"+url.PathEscape(uid), nil, &d)
+	return d.Meta.URL, err
+}

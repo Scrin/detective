@@ -1,0 +1,59 @@
+{
+  "files": {
+    "db": 4096,
+    "wal": 0
+  },
+  "rows": {
+    "candidates": 4,
+    "classifications": 0,
+    "cursors": 0,
+    "findings": 2,
+    "judgements": 1,
+    "known_templates": 0,
+    "snapshots": 0,
+    "templates": 0
+  },
+  "snapshots": {
+    "baselines": 0,
+    "log_rates": 0
+  },
+  "days": 7,
+  "signals": [
+    {
+      "name": "container_stopped",
+      "candidates": 2,
+      "findings": 0,
+      "would_notify": 0,
+      "feedback": {
+        "useful": 0,
+        "noise": 0,
+        "wrong-cause": 0,
+        "none": 0
+      }
+    },
+    {
+      "name": "rate",
+      "candidates": 2,
+      "findings": 2,
+      "would_notify": 1,
+      "feedback": {
+        "useful": 0,
+        "noise": 1,
+        "wrong-cause": 0,
+        "none": 1
+      }
+    },
+    {
+      "name": "span_latency",
+      "candidates": 2,
+      "findings": 2,
+      "would_notify": 1,
+      "feedback": {
+        "useful": 0,
+        "noise": 1,
+        "wrong-cause": 0,
+        "none": 1
+      }
+    }
+  ]
+}

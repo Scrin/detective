@@ -51,7 +51,9 @@ type API interface {
 	Candidate(ctx context.Context, id string) (CandidateDetail, error)
 	// Overview returns what Detective found over a period, and how well it judged it.
 	Overview(ctx context.Context, q OverviewQuery) (any, error)
-	Settings() any
+	// StoreInfo returns what the store holds, and what each signal took part in lately.
+	StoreInfo(ctx context.Context) (any, error)
+	Settings(ctx context.Context) any
 	LogLevels() (LogState, error)
 	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
 	SetLogLevels(l LogLevels, via string) (LogState, error)
@@ -274,8 +276,16 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			writeJSON(w, o)
 		})))
-		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, api.Settings())
+		mux.Handle("GET /api/store", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			info, err := api.StoreInfo(r.Context())
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, info)
+		})))
+		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, api.Settings(r.Context()))
 		})))
 		mux.Handle("POST /api/findings/{id}/feedback", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !sameSiteJSON(w, r, "feedback") {

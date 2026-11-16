@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"maps"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil"
 	"github.com/Scrin/detective/internal/webapi"
 )
 
@@ -157,8 +159,10 @@ func TestAPI(t *testing.T) {
 
 	loc, _ := time.LoadLocation("Europe/Helsinki")
 	cfg := &config.Config{Location: loc, LLM: &config.LLM{}, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
-	// Links name every datasource, so finding them needs no request to Grafana.
-	cfg.Sources.Grafana = &config.Grafana{URL: "http://grafana:3000", OrgID: 1, Links: &config.GrafanaLinks{
+	// Links name every datasource, so finding them needs no request to Grafana; the Grafana here only has the dashboard.
+	grafana := httptest.NewServer(&testutil.FakeGrafana{OrgID: 1, Dashboards: map[string]string{links.DashboardUID: "/d/detective/detective"}})
+	defer grafana.Close()
+	cfg.Sources.Grafana = &config.Grafana{URL: grafana.URL, OrgID: 1, Links: &config.GrafanaLinks{
 		URL: "https://grafana.example.com", DatasourceUIDs: map[string]string{"prometheus": "mimir-uid", "loki": "loki-uid", "tempo": "tempo-uid"},
 	}}
 	var given []string
@@ -208,9 +212,10 @@ func TestAPI(t *testing.T) {
 	if _, err := api.Finding(ctx, "nope"); !errors.Is(err, server.ErrNotFound) {
 		t.Errorf("a missing finding: %v, want server.ErrNotFound", err)
 	}
-	settings, ok := api.Settings().(webapi.Settings)
+	settings, ok := api.Settings(ctx).(webapi.Settings)
 	if !ok || settings.Timezone != "Europe/Helsinki" || !settings.Shadow || settings.MinSeverity != "warning" || len(settings.Feedbacks) != 3 ||
-		settings.Grafana == nil || settings.Grafana.URL != "https://grafana.example.com" || settings.Grafana.OrgID != 1 {
+		settings.Grafana == nil || settings.Grafana.URL != "https://grafana.example.com" || settings.Grafana.OrgID != 1 ||
+		settings.DashboardURL != "https://grafana.example.com/d/detective/detective?orgId=1" {
 		t.Errorf("settings = %+v", settings)
 	}
 	settings.Version = "edge (0123456789ab)" // the real one depends on the build
@@ -253,6 +258,20 @@ func TestAPI(t *testing.T) {
 		t.Errorf("feedback = %+v", fb)
 	}
 	golden(t, "overview.json", o)
+
+	// What the store holds, and the candidates each signal took part in over the last 7 days.
+	si, err := api.StoreInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := si.(webapi.StoreInfo)
+	if info.Rows["candidates"] != 4 || info.Rows["findings"] != 2 || info.Rows["judgements"] != 1 || info.Files["db"] == 0 || info.Days != 7 ||
+		len(info.Signals) != 3 || info.Signals[2].Name != "span_latency" || info.Signals[2].Candidates != 2 || info.Signals[2].Findings != 2 ||
+		info.Signals[2].WouldNotify != 1 || info.Signals[2].Feedback != (webapi.FeedbackCounts{Noise: 1, None: 1}) {
+		t.Errorf("store = %+v", info)
+	}
+	info.Files = map[string]int64{"db": 4096, "wal": 0} // their sizes vary with SQLite
+	golden(t, "store.json", info)
 	// Narrowed to a prompt version: only the candidate it judged. From a day: midnight in the configured time zone, so
 	// the candidate that started at 23:35 UTC the day before counts.
 	if ov, _ := api.Overview(ctx, server.OverviewQuery{Since: 7 * 24 * time.Hour, Prompt: "triage/2"}); ov.(webapi.Overview).Totals.Candidates != 1 ||

@@ -161,6 +161,42 @@ func TestResolverRetries(t *testing.T) {
 	}
 }
 
+// TestDashboard finds Detective's dashboard by its UID and links it in the org links open in, browsers' Grafana URL
+// first; asks again an hour after it found none.
+func TestDashboard(t *testing.T) {
+	g := &testutil.FakeGrafana{OrgID: 1}
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/dashboards/") {
+			asked.Add(1)
+		}
+		g.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	clk := clock.NewManual(time.Unix(1_800_000_000, 0))
+	r, err := NewResolver(parse(t, "sources:\n  grafana: { url: "+srv.URL+", links: { url: https://grafana.example.com/sub } }\n"), clk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if got := r.Dashboard(ctx); got != "" || asked.Load() != 1 {
+		t.Errorf("without the dashboard: %q, %d asked", got, asked.Load())
+	}
+	g.Dashboards = map[string]string{DashboardUID: "/d/detective/detective"}
+	clk.Advance(30 * time.Minute)
+	if got := r.Dashboard(ctx); got != "" || asked.Load() != 1 {
+		t.Errorf("asked again within the hour: %q, %d asked", got, asked.Load())
+	}
+	clk.Advance(time.Hour)
+	if got := r.Dashboard(ctx); got != "https://grafana.example.com/sub/d/detective/detective?orgId=1" || asked.Load() != 2 {
+		t.Errorf("after the hour: %q, %d asked", got, asked.Load())
+	}
+	var none *Resolver
+	if none.Dashboard(ctx) != "" {
+		t.Error("a nil Resolver has a dashboard")
+	}
+}
+
 // explorePane is one pane of an Explore link.
 type explorePane struct {
 	Datasource string           `json:"datasource"`

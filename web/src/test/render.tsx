@@ -11,6 +11,7 @@ import type {
   Overview,
   Settings,
   Status,
+  StoreInfo,
 } from '../api/types'
 import { routes } from '../router'
 // Real API responses, written by the Go tests (go test ./internal/webapi -update).
@@ -21,6 +22,7 @@ import findings from '../../../internal/webapi/testdata/findings.json'
 import log from '../../../internal/webapi/testdata/log.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
+import store from '../../../internal/webapi/testdata/store.json'
 
 export const fixtures = {
   findings: findings as unknown as Finding[],
@@ -30,6 +32,7 @@ export const fixtures = {
   settings: settings as unknown as Settings,
   log: log as unknown as LogState,
   overview: overview as unknown as Overview,
+  store: store as unknown as StoreInfo,
   // The runner's status has no golden file: this is its shape while running.
   status: {
     version: 'edge (0123456789ab)',
@@ -37,12 +40,96 @@ export const fixtures = {
     phase: 'running',
     interval: '1m0s',
     last_evaluation: '2026-11-06T12:34:00Z',
-    signals: ['node_cpu', 'span_latency'],
+    signals: ['span_latency', 'container_stopped'],
+    skipped: [{ name: 'kube_restarts', reason: 'no kube_pod_container_status_restarts_total series' }],
     templates: 2551,
     unclassified_templates: 0,
     active_signals: 1,
     open_candidates: 1,
     annotations: 'on',
+    stats: {
+      setup: {
+        sources: [
+          { name: 'prometheus', host: 'metrics.example.com' },
+          { name: 'loki', host: 'grafana.example.com', via: 'grafana' },
+        ],
+        lag: '2m0s',
+        model: 'example-model',
+        classify_model: 'example-classifier',
+        prompt: 'triage/2',
+        min_severity: 'warning',
+        max_per_day: 3,
+      },
+      start: { seconds: 20.3, restored: 2, read_whole: 0 },
+      evaluation: {
+        seconds: 1.4,
+        ok: 210,
+        failed: 2,
+        read_errors: 3,
+        queries: [
+          { backend: 'loki', ok: 420, errors: 3 },
+          { backend: 'prometheus', ok: 1890, errors: 0 },
+        ],
+      },
+      signals: [
+        {
+          name: 'span_latency',
+          detectors: ['deviation', 'shift'],
+          source: 'metrics',
+          series: 10,
+          seconds: 0.04,
+          active: 1,
+        },
+        { name: 'container_stopped', detectors: ['health'], source: 'metrics', series: 27, seconds: 0.02, active: 0 },
+      ],
+      scopes: [
+        {
+          name: 'web',
+          lines: 18000,
+          reads: 212,
+          reads_failed: 1,
+          truncated: 0,
+          templates_created: 4,
+          last_read: '2026-11-06T12:32:00Z',
+          lag: 120,
+        },
+      ],
+      templates: { known: 2551, waiting: 0, oldest_wait: 0, classified: { info: 40, error: 3 }, fell_back: 1 },
+      triage: {
+        waiting: 1,
+        judging: 1,
+        oldest: '2026-11-06T12:20:00Z',
+        last: {
+          at: '2026-11-06T12:30:00Z',
+          seconds: 31,
+          short_id: '868c954e',
+          verdict: 'anomaly',
+          severity: 'warning',
+        },
+        judgements: { anomaly: 1, expected: 4 },
+      },
+      llm: {
+        purposes: [
+          { purpose: 'classify', ok: 5, errors: 0, retries: 0, tokens: 4200 },
+          { purpose: 'triage', ok: 20, errors: 1, retries: 2, tokens: 96000 },
+        ],
+        errors: { rate_limited: 1 },
+        pacing_wait: 2.5,
+        paced: 25,
+      },
+      delivery: {
+        sent: 0,
+        failed: 0,
+        unsent: 0,
+        last_day: 0,
+        decisions: { shadow: 1, not_anomaly: 4 },
+        alertmanagers: [],
+        annotations: 'on',
+        annotations_written: { created: 6, updated: 9 },
+        annotation_errors: 0,
+      },
+      logged: { INFO: 40, NOTICE: 2 },
+    },
   } satisfies Status,
 }
 
@@ -65,6 +152,7 @@ export function mockApi(
     [`/api/candidates/${fixtures.candidate.short_id}`]: instead.candidate ?? fixtures.candidate,
     '/api/log': fixtures.log,
     '/api/overview': fixtures.overview,
+    '/api/store': fixtures.store,
     '/api/status': instead.status ?? fixtures.status,
   }
   vi.stubGlobal(

@@ -53,7 +53,9 @@ func (*fakeAPI) Candidate(_ context.Context, id string) (server.CandidateDetail,
 	return server.CandidateDetail{ShortID: "1234abcd", Triage: server.TriageWaiting}, nil
 }
 
-func (*fakeAPI) Settings() any { return map[string]string{"timezone": "UTC"} }
+func (*fakeAPI) Settings(context.Context) any { return map[string]string{"timezone": "UTC"} }
+
+func (*fakeAPI) StoreInfo(context.Context) (any, error) { return map[string]int{"days": 7}, nil }
 
 func (f *fakeAPI) Overview(_ context.Context, q server.OverviewQuery) (any, error) {
 	if q.From == "someday" {

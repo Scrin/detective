@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
-import { useStatus } from '../api/queries'
-import type { Problem } from '../api/types'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+import { useSettings, useStatus, useStore } from '../api/queries'
+import type { NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
 import { LoggingPanel } from '../components/LoggingPanel'
-import { ErrorBox, Loading, Panel } from '../components/ui'
-import { formatAgo, formatCount, formatFull } from '../lib/format'
+import { ErrorBox, GrafanaLink, grafanaTitle, Loading, Panel } from '../components/ui'
+import { formatAgo, formatBytes, formatCount, formatDuration, formatFull } from '../lib/format'
 import { useNow, useTimezone } from '../lib/hooks'
 
 function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
@@ -59,6 +60,8 @@ function Problems({ problems, running, now, tz }: { problems: Problem[]; running
 
 export default function StatusPage() {
   const status = useStatus()
+  const store = useStore()
+  const settings = useSettings()
   const tz = useTimezone()
   const now = useNow(10_000)
   if (status.isPending) return <Loading what="the status" />
@@ -66,10 +69,12 @@ export default function StatusPage() {
   const s = status.data
   const running = s.phase === 'running'
   const errors = s.last_errors ?? []
+  const st = s.stats
+  const dashboard = settings.data?.dashboard_url
 
   return (
     <div className="space-y-5">
-      <div className="flex items-baseline gap-4">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h1 className="text-lg font-semibold text-zinc-50">Status</h1>
         <p className="text-zinc-400">
           Started {formatAgo(s.started, now)} · <span className="font-mono">{s.version}</span>
@@ -115,52 +120,475 @@ export default function StatusPage() {
         </section>
       )}
 
-      <LoggingPanel />
+      <p className="text-xs text-zinc-500">
+        {st
+          ? `The counts below are since Detective started, ${formatAgo(s.started, now)}, as of the last evaluation.`
+          : running
+            ? 'The counts below appear after the first evaluation.'
+            : 'detective serve shows a store, not a running Detective: only what the store holds is below.'}{' '}
+        {dashboard && (
+          <GrafanaLink href={dashboard} title={grafanaTitle(settings.data?.grafana)}>
+            Their history is on the Detective dashboard in Grafana
+          </GrafanaLink>
+        )}
+      </p>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Panel title="Skipped signals">
-          {(s.skipped?.length ?? 0) === 0 ? (
-            <p className="text-xs text-zinc-500">None: every signal has the series it needs.</p>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <tbody className="divide-y divide-zinc-800">
-                {s.skipped!.map((k) => (
-                  <tr key={k.name}>
-                    <td className="py-1.5 pr-3 font-mono text-zinc-300">{k.name}</td>
-                    <td className="py-1.5 text-zinc-500">{k.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+      {st && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <Panel title="This Detective">
+            <Setup s={s} st={st} tz={tz} />
+          </Panel>
+          <Panel title="Evaluation">
+            <Evaluation st={st} />
+          </Panel>
+          <Panel title="Triage and the LLM">
+            <Triage st={st} now={now} tz={tz} />
+          </Panel>
+          <Panel title="Logs">
+            <Logs st={st} />
+          </Panel>
+          <Panel title="Delivery">
+            <Delivery st={st} now={now} tz={tz} />
+          </Panel>
+          <Panel title="The store and Detective's own log">
+            <StoreAndLog store={store.data} st={st} />
+          </Panel>
+        </div>
+      )}
+
+      <Panel title="Signals">
+        <Signals s={s} st={st} store={store.data} />
+      </Panel>
+
+      {!st && store.data && (
+        <Panel title="The store">
+          <StoreAndLog store={store.data} />
         </Panel>
-        <Panel title="Watching">
-          {(s.scopes?.length ?? 0) > 0 && (
-            <>
-              <h3 className="text-xs text-zinc-500">Log scopes</h3>
-              <div className="mt-1 mb-3 flex flex-wrap gap-1.5">
-                {s.scopes!.map((x) => (
-                  <span
-                    key={x}
-                    className="rounded bg-violet-500/10 px-1.5 py-px font-mono text-xs text-violet-200 ring-1 ring-violet-500/25 ring-inset"
-                  >
-                    {x}
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
-          <h3 className="text-xs text-zinc-500">Signals</h3>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {(s.signals ?? []).map((x) => (
-              <span key={x} className="rounded bg-zinc-800 px-1.5 py-px font-mono text-xs text-zinc-300">
-                {x}
-              </span>
+      )}
+
+      <LoggingPanel />
+    </div>
+  )
+}
+
+/** A label and its value, one row of a panel. */
+function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-t border-zinc-800/70 py-1.5 first:border-t-0">
+      <dt className="text-zinc-400">{label}</dt>
+      <dd className="min-w-0 text-right break-words text-zinc-100 tabular-nums">{children}</dd>
+    </div>
+  )
+}
+
+/** A small table of counts: a header row, then one row each. */
+function Counts({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm tabular-nums">
+        <thead className="text-xs text-zinc-500">
+          <tr>
+            {head.map((h, i) => (
+              <th key={h} className={`py-1 pr-4 font-medium last:pr-0 ${i > 0 ? 'text-right' : ''}`}>
+                {h}
+              </th>
             ))}
-            {(s.signals?.length ?? 0) === 0 && <span className="text-xs text-zinc-500">none</span>}
-          </div>
-        </Panel>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i} className="border-t border-zinc-800/70 text-zinc-100">
+              {r.map((c, j) => (
+                <td key={j} className={`py-1.5 pr-4 last:pr-0 ${j > 0 ? 'text-right whitespace-nowrap' : ''}`}>
+                  {c}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** "anomaly 3, expected 12": a breakdown in words, largest first, or a dash when empty. */
+function breakdown(counts: Record<string, number> | null | undefined): string {
+  const entries = Object.entries(counts ?? {})
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  return entries.length ? entries.map(([k, v]) => `${k} ${formatCount(v)}`).join(', ') : '—'
+}
+
+const seconds = (s: number) =>
+  s < 1 ? `${Math.round(s * 1000)} ms` : s < 60 ? `${s.toFixed(1)} s` : formatDuration(s * 1000)
+
+function Setup({ s, st, tz }: { s: Status; st: RunnerStats; tz: string }) {
+  const u = st.setup
+  return (
+    <div className="space-y-4">
+      <dl className="text-sm">
+        <Row label="Started">{formatFull(s.started, tz)}</Row>
+        <Row label="The start took">
+          {seconds(st.start.seconds)}
+          <span className="text-zinc-400">
+            ; history restored for {st.start.restored}
+            {st.start.read_whole > 0 && `, read whole for ${st.start.read_whole}`}
+          </span>
+        </Row>
+        <Row label="Evaluates">
+          every {s.interval}, {u.lag} behind now
+        </Row>
+        <Row label="Triage">
+          {u.model ? (
+            <>
+              <span className="font-mono">{u.model}</span>
+              {u.prompt && <span className="text-zinc-400"> with {u.prompt}</span>}
+            </>
+          ) : (
+            <span className="text-zinc-400">off: no llm section</span>
+          )}
+        </Row>
+        {u.classify_model && (
+          <Row label="Template classes">
+            <span className="font-mono">{u.classify_model}</span>
+          </Row>
+        )}
+        <Row label="Notifies">
+          {u.min_severity} and above, at most {u.max_per_day ? `${u.max_per_day} a day` : 'any number a day'}
+        </Row>
+        {(s.scopes?.length ?? 0) > 0 && <Row label="Log scopes">{s.scopes!.join(', ')}</Row>}
+      </dl>
+      <Counts
+        head={['Source', 'Host', 'Through']}
+        rows={u.sources.map((x) => [
+          <span className="font-mono text-zinc-300">{x.name}</span>,
+          <span className="font-mono text-xs break-all">{x.host}</span>,
+          <span className="text-zinc-400">{x.via || '—'}</span>,
+        ])}
+      />
+    </div>
+  )
+}
+
+function Evaluation({ st }: { st: RunnerStats }) {
+  const e = st.evaluation
+  const slowest = [...st.signals].sort((a, b) => b.seconds - a.seconds).slice(0, 5)
+  return (
+    <div className="space-y-4">
+      <dl className="text-sm">
+        <Row label="The last one took">{seconds(e.seconds)}</Row>
+        <Row label="Evaluations">
+          {formatCount(e.ok + e.failed)}
+          {e.failed > 0 && <span className="text-amber-300"> ({formatCount(e.failed)} with failed reads)</span>}
+        </Row>
+        <Row label="Reads that failed">{formatCount(e.read_errors)}</Row>
+      </dl>
+      <Counts
+        head={['Backend', 'Requests', 'Failed']}
+        rows={e.queries.map((q) => [
+          <span className="font-mono text-zinc-300">{q.backend}</span>,
+          formatCount(q.ok + q.errors),
+          q.errors ? <span className="text-amber-300">{formatCount(q.errors)}</span> : '0',
+        ])}
+      />
+      <div>
+        <h3 className="mb-1 text-xs text-zinc-500">The slowest signals at the last evaluation</h3>
+        <Counts
+          head={['Signal', 'Time', 'Series']}
+          rows={slowest.map((x) => [
+            <span className="font-mono text-xs text-zinc-300">{x.name}</span>,
+            seconds(x.seconds),
+            formatCount(x.series),
+          ])}
+        />
       </div>
+    </div>
+  )
+}
+
+function Triage({ st, now, tz }: { st: RunnerStats; now: number; tz: string }) {
+  const t = st.triage
+  const l = st.llm
+  return (
+    <div className="space-y-4">
+      <dl className="text-sm">
+        <Row label="Waiting for triage">
+          {t.waiting}
+          {t.judging > 0 && <span className="text-zinc-400">, {t.judging} being judged</span>}
+          {t.oldest && <span className="text-zinc-400">; the oldest since {formatAgo(t.oldest, now)}</span>}
+        </Row>
+        <Row label="The last triage">
+          {t.last ? (
+            <>
+              <span title={formatFull(t.last.at, tz)}>{formatAgo(t.last.at, now)}</span>
+              <span className="text-zinc-400">, took {seconds(t.last.seconds)}; </span>
+              {t.last.error ? (
+                <span className="text-amber-300">failed: {t.last.error}</span>
+              ) : (
+                <Link to={`/findings/${t.last.short_id}`} className="text-indigo-300 hover:text-indigo-200">
+                  {t.last.verdict}, {t.last.severity}
+                </Link>
+              )}
+            </>
+          ) : (
+            <span className="text-zinc-400">none since the start</span>
+          )}
+        </Row>
+        <Row label="Verdicts">{breakdown(t.judgements)}</Row>
+        <Row label="LLM failures">{breakdown(l.errors)}</Row>
+        <Row label="Waiting for requests_per_minute">
+          {l.paced ? `${seconds(l.pacing_wait)} on average, over ${formatCount(l.paced)} requests` : '—'}
+        </Row>
+      </dl>
+      <Counts
+        head={['LLM requests', 'Answered', 'Failed', 'Retried', 'Tokens']}
+        rows={l.purposes.map((p) => [
+          <span className="text-zinc-300">{p.purpose}</span>,
+          formatCount(p.ok),
+          p.errors ? <span className="text-amber-300">{formatCount(p.errors)}</span> : '0',
+          formatCount(p.retries),
+          formatCount(p.tokens),
+        ])}
+      />
+    </div>
+  )
+}
+
+function Logs({ st }: { st: RunnerStats }) {
+  const t = st.templates
+  if (st.scopes.length === 0) return <p className="text-xs text-zinc-500">No log scopes: Detective reads no logs.</p>
+  return (
+    <div className="space-y-4">
+      <Counts
+        head={['Scope', 'Lines', 'Reads', 'Failed', 'Cut', 'New templates', 'Behind']}
+        rows={st.scopes.map((x) => [
+          <span className="font-mono text-zinc-300">{x.name}</span>,
+          formatCount(x.lines),
+          formatCount(x.reads),
+          x.reads_failed ? <span className="text-amber-300">{formatCount(x.reads_failed)}</span> : '0',
+          formatCount(x.truncated),
+          formatCount(x.templates_created),
+          x.last_read ? seconds(x.lag) : '—',
+        ])}
+      />
+      <dl className="text-sm">
+        <Row label="Templates">
+          {formatCount(t.known)}
+          <span className="text-zinc-400">
+            ; {formatCount(t.waiting)} waiting for a class
+            {t.waiting > 0 && `, the oldest for ${seconds(t.oldest_wait)}`}
+          </span>
+        </Row>
+        <Row label="Classes the LLM gave">{breakdown(t.classified)}</Row>
+        <Row label="Decided by keywords instead">{formatCount(t.fell_back)}</Row>
+      </dl>
+    </div>
+  )
+}
+
+function Delivery({ st, now, tz }: { st: RunnerStats; now: number; tz: string }) {
+  const d = st.delivery
+  return (
+    <div className="space-y-4">
+      <dl className="text-sm">
+        <Row label="Notifications sent">
+          {formatCount(d.sent)}
+          {d.failed > 0 && <span className="text-amber-300"> ({formatCount(d.failed)} failed)</span>}
+        </Row>
+        <Row label="Waiting to be sent again">{d.unsent}</Row>
+        <Row label="In the last 24 hours">
+          {d.last_day}
+          <span className="text-zinc-400">{st.setup.max_per_day ? ` of at most ${st.setup.max_per_day}` : ''}</span>
+        </Row>
+        <Row label="What the gate decided">{breakdown(d.decisions)}</Row>
+        <Row label="Annotations">
+          <span className={d.annotations === 'on' ? '' : 'text-zinc-400'}>{d.annotations}</span>
+          <span className="text-zinc-400">
+            ; {breakdown(d.annotations_written)}
+            {d.annotation_errors > 0 && `; ${formatCount(d.annotation_errors)} failed`}
+          </span>
+        </Row>
+      </dl>
+      {d.alertmanagers.length > 0 && (
+        <Counts
+          head={['Alertmanager', 'Posts', 'Failed', 'Last']}
+          rows={d.alertmanagers.map((a) => [
+            <span className="font-mono text-zinc-300">{a.name}</span>,
+            formatCount(a.posts),
+            a.errors ? <span className="text-amber-300">{formatCount(a.errors)}</span> : '0',
+            a.last ? (
+              <span title={a.last_error ?? formatFull(a.last, tz)} className={a.last_error ? 'text-amber-300' : ''}>
+                {formatAgo(a.last, now)}
+                {a.last_error ? ', failed' : ''}
+              </span>
+            ) : (
+              '—'
+            ),
+          ])}
+        />
+      )}
+    </div>
+  )
+}
+
+function StoreAndLog({ store, st }: { store?: StoreInfo; st?: RunnerStats }) {
+  return (
+    <div className="space-y-4">
+      {store ? (
+        <>
+          <dl className="text-sm">
+            <Row label="Files">
+              {formatBytes(store.files.db ?? 0)}
+              <span className="text-zinc-400">, with {formatBytes(store.files.wal ?? 0)} of write-ahead log</span>
+            </Row>
+            <Row label="What a restart starts from">
+              <span className="text-zinc-400">baselines </span>
+              {formatBytes(store.snapshots.baselines ?? 0)}
+              <span className="text-zinc-400">, log rates </span>
+              {formatBytes(store.snapshots.log_rates ?? 0)}
+            </Row>
+          </dl>
+          <Counts
+            head={['Table', 'Rows']}
+            rows={Object.entries(store.rows)
+              .sort((a, b) => b[1] - a[1])
+              .map(([k, v]) => [<span className="font-mono text-zinc-300">{k}</span>, formatCount(v)])}
+          />
+        </>
+      ) : (
+        <p className="text-xs text-zinc-500">Reading the store…</p>
+      )}
+      {st && (
+        <dl className="text-sm">
+          <Row label="Lines Detective logged">{breakdown(st.logged)}</Row>
+        </dl>
+      )}
+    </div>
+  )
+}
+
+type SortKey = 'name' | 'series' | 'seconds' | 'active' | 'candidates' | 'noise'
+
+/**
+ * Every signal: the runner's numbers at the last evaluation, joined by name with the candidates it took part in
+ * lately and their feedback, from the store. Under detective serve only the store's half.
+ */
+function Signals({ s, st, store }: { s: Status; st?: RunnerStats; store?: StoreInfo }) {
+  const [sort, setSort] = useState<SortKey>('candidates')
+  const counts = new Map((store?.signals ?? []).map((x) => [x.name, x]))
+  const names = st ? st.signals.map((x) => x.name) : [...counts.keys()]
+  const live = new Map((st?.signals ?? []).map((x) => [x.name, x]))
+  const empty: NoiseSource = {
+    name: '',
+    candidates: 0,
+    findings: 0,
+    would_notify: 0,
+    feedback: { useful: 0, noise: 0, 'wrong-cause': 0, none: 0 },
+  }
+  const rows = names.map((name) => ({ name, live: live.get(name), store: counts.get(name) ?? empty }))
+  const key = (r: (typeof rows)[number]): number | string => {
+    switch (sort) {
+      case 'name':
+        return r.name
+      case 'series':
+        return -(r.live?.series ?? 0)
+      case 'seconds':
+        return -(r.live?.seconds ?? 0)
+      case 'active':
+        return -(r.live?.active ?? 0)
+      case 'candidates':
+        return -r.store.candidates
+      case 'noise':
+        return -(r.store.feedback.noise + r.store.feedback['wrong-cause'])
+    }
+  }
+  rows.sort((a, b) => {
+    const x = key(a)
+    const y = key(b)
+    return (
+      (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) ||
+      a.name.localeCompare(b.name)
+    )
+  })
+  const head = (k: SortKey | undefined, label: string, right = true) => (
+    <th className={`py-1 pr-4 font-medium whitespace-nowrap last:pr-0 ${right ? 'w-px text-right' : ''}`}>
+      {k ? (
+        <button
+          onClick={() => setSort(k)}
+          aria-pressed={sort === k}
+          className={`hover:text-zinc-300 ${sort === k ? 'text-zinc-200' : ''}`}
+        >
+          {label}
+          {sort === k ? ' ↓' : ''}
+        </button>
+      ) : (
+        label
+      )}
+    </th>
+  )
+  const days = store?.days ?? 7
+  return (
+    <div className="space-y-3">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm tabular-nums">
+          <thead className="text-xs text-zinc-500">
+            <tr>
+              {head('name', 'Signal', false)}
+              {st && head(undefined, 'Detectors', false)}
+              {st && head('series', 'Series')}
+              {st && head('seconds', 'Time')}
+              {st && head('active', 'Active')}
+              {head('candidates', `Candidates, ${days} d`)}
+              {head(undefined, 'Would notify')}
+              {head(undefined, 'Useful')}
+              {head('noise', 'Noise')}
+              {head(undefined, 'Not reviewed')}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name} className="border-t border-zinc-800/70 text-zinc-100">
+                <td className="py-1.5 pr-4 font-mono text-xs whitespace-nowrap text-zinc-300">{r.name}</td>
+                {st && (
+                  <td className="py-1.5 pr-4 text-xs text-zinc-400">
+                    {(r.live?.detectors ?? []).join(', ')}
+                    {r.live?.source === 'logs' && <span className="text-zinc-500"> · logs</span>}
+                  </td>
+                )}
+                {st && <td className="py-1.5 pr-4 text-right whitespace-nowrap">{formatCount(r.live?.series ?? 0)}</td>}
+                {st && (
+                  <td className="py-1.5 pr-4 text-right whitespace-nowrap">{r.live ? seconds(r.live.seconds) : '—'}</td>
+                )}
+                {st && (
+                  <td className="py-1.5 pr-4 text-right whitespace-nowrap">
+                    {r.live?.active ? <span className="text-violet-300">{r.live.active}</span> : '0'}
+                  </td>
+                )}
+                <td className="py-1.5 pr-4 text-right whitespace-nowrap">{formatCount(r.store.candidates)}</td>
+                <td className="py-1.5 pr-4 text-right whitespace-nowrap">{r.store.would_notify}</td>
+                <td className="py-1.5 pr-4 text-right whitespace-nowrap">{r.store.feedback.useful}</td>
+                <td className="py-1.5 pr-4 text-right whitespace-nowrap">
+                  {r.store.feedback.noise + r.store.feedback['wrong-cause']}
+                </td>
+                <td className="py-1.5 text-right text-zinc-500">{r.store.feedback.none}</td>
+              </tr>
+            ))}
+            {(s.skipped ?? []).map((k) => (
+              <tr key={k.name} className="border-t border-zinc-800/70 text-zinc-500">
+                <td className="py-1.5 pr-4 font-mono text-xs whitespace-nowrap">{k.name}</td>
+                <td colSpan={st ? 9 : 5} className="py-1.5 text-xs">
+                  skipped: {k.reason}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-[11px] text-zinc-500">
+        {st ? 'Series, time and active signals are from the last evaluation. ' : ''}Candidates are those the signal took
+        part in over the last {days} days, with the feedback their findings got; noise includes wrong cause. A signal
+        with many candidates, mostly noise, is the one to tune first.
+      </p>
     </div>
   )
 }

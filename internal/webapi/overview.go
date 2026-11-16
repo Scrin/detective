@@ -347,11 +347,9 @@ func (in overviewInput) compute() Overview {
 
 	// Candidates and signals. With a prompt version chosen, only the candidates it judged count.
 	byCandidate := map[string]correlate.Candidate{}
-	sources := map[string]*Source{}
-	entities := map[string]*Source{}
+	var started []correlate.Candidate
 	for _, c := range in.candidates {
-		f, judged := findings[c.ID]
-		if in.prompt != "" && !judged {
+		if _, judged := findings[c.ID]; in.prompt != "" && !judged {
 			continue
 		}
 		byCandidate[c.ID] = c
@@ -373,38 +371,10 @@ func (in overviewInput) compute() Overview {
 				d.Recurring++
 			}
 		}
-		count := func(src *Source) {
-			src.Candidates++
-			if judged {
-				src.Findings++
-				src.Feedback.add(f.Feedback)
-				if f.Notifiable(in.min) {
-					src.WouldNotify++
-				}
-			}
-		}
-		names := map[string]bool{}
-		for _, s := range c.Signals {
-			if names[s.Name] {
-				continue
-			}
-			names[s.Name] = true
-			if sources[s.Name] == nil {
-				sources[s.Name] = &Source{Name: s.Name}
-			}
-			count(sources[s.Name])
-		}
-		if len(c.Signals) > 0 {
-			ent := c.Primary().Entity
-			key := ent.String()
-			if entities[key] == nil {
-				entities[key] = &Source{Name: strings.Join(pairs(ent.Labels()), " "), Entity: ent.Labels()}
-			}
-			count(entities[key])
-		}
+		started = append(started, c)
 	}
-	o.Noise.Signals = top(sources)
-	o.Noise.Entities = top(entities)
+	signals, entities := sources(started, findings, in.min)
+	o.Noise.Signals, o.Noise.Entities = top(signals, topSources), top(entities, topSources)
 	// A candidate folded into another is gone from the store, but its finding stays: count it, so the funnel's
 	// candidates are never fewer than its findings.
 	for id, f := range findings {
@@ -623,14 +593,56 @@ func addTo(m map[string]FeedbackCounts, key, feedback string) {
 	m[key] = c
 }
 
-// top returns the sources with the most candidates, at most topSources.
-func top(m map[string]*Source) []Source {
+// sources counts the candidates each signal took part in, and those of each main entity, with their findings'
+// feedback.
+func sources(cands []correlate.Candidate, findings map[string]finding.Finding, min config.Severity) (signals, entities map[string]*Source) {
+	signals, entities = map[string]*Source{}, map[string]*Source{}
+	for _, c := range cands {
+		f, judged := findings[c.ID]
+		count := func(src *Source) {
+			src.Candidates++
+			if judged {
+				src.Findings++
+				src.Feedback.add(f.Feedback)
+				if f.Notifiable(min) {
+					src.WouldNotify++
+				}
+			}
+		}
+		names := map[string]bool{}
+		for _, s := range c.Signals {
+			if names[s.Name] {
+				continue
+			}
+			names[s.Name] = true
+			if signals[s.Name] == nil {
+				signals[s.Name] = &Source{Name: s.Name}
+			}
+			count(signals[s.Name])
+		}
+		if len(c.Signals) > 0 {
+			ent := c.Primary().Entity
+			key := ent.String()
+			if entities[key] == nil {
+				entities[key] = &Source{Name: strings.Join(pairs(ent.Labels()), " "), Entity: ent.Labels()}
+			}
+			count(entities[key])
+		}
+	}
+	return signals, entities
+}
+
+// top returns the sources with the most candidates, at most n of them; all of them when n is 0.
+func top(m map[string]*Source, n int) []Source {
 	out := make([]Source, 0, len(m))
 	for _, s := range m {
 		out = append(out, *s)
 	}
 	slices.SortFunc(out, func(a, b Source) int { return cmp.Or(b.Candidates-a.Candidates, strings.Compare(a.Name, b.Name)) })
-	return out[:min(len(out), topSources)]
+	if n > 0 {
+		out = out[:min(len(out), n)]
+	}
+	return out
 }
 
 // prompts lists the prompt versions findings were judged with, oldest version first, with how many each judged.

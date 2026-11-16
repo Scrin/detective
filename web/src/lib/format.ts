@@ -78,3 +78,16 @@ export const formatCount = (v: number) => counts.format(v)
 
 /** A finding's entity, as "label=value" pairs in the API's order. */
 export const entityPairs = (entity: Record<string, string>) => Object.entries(entity).map(([k, v]) => `${k}=${v}`)
+
+const sizes = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 })
+
+/** A size in bytes: "512 B", "46.2 kB", "16.9 MB". */
+export function formatBytes(v: number): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB']
+  let i = 0
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000
+    i++
+  }
+  return `${sizes.format(v)} ${units[i]}`
+}
