@@ -38,7 +38,7 @@ metrics.
 | `detective_signal_series` | gauge | `signal` | Series each signal watched at the last evaluation, counting those seen within the baseline window: what Detective actually watches. A health signal whose query keeps only bad values, such as `rate(...) > 0`, is at 0 while all is well; another signal at 0 sees nothing |
 | `detective_signal_evaluation_seconds` | gauge | `signal` | How long each signal took at the last evaluation, its queries included: which one makes evaluations slow |
 | `detective_series_events_total` | counter | `event`: `appeared` (new to a signal after the start), `gone` (no data for the baseline window), `rearmed` (deviation watches a settled series again), `settled` (a lasting deviation taken as the series' new level) | Churn in what's watched. A burst of `appeared` and `gone` together: a relabelling or a scrape change renamed series |
-| `detective_signal_skipped` | gauge | `signal` | 1 for each catalogue signal skipped because its metric has no series |
+| `detective_signal_skipped` | gauge | `signal` | 1 for each signal skipped because its metric has no series, or the check for it failed; gone once a check finds it |
 | `detective_changes_total` | counter | `kind`: `restart`, `version`, `reload`, `annotation` | Changes recorded, which triage sees as possible causes |
 | `detective_queries_total` | counter | `backend`: `prometheus`, `loki`; `result`: `ok`, `error` | Requests to the metrics store and Loki, triage's tools included |
 | `detective_query_duration_seconds` | histogram | `backend` | How long those requests took, with the trace as exemplar |

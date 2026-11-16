@@ -130,7 +130,9 @@ type Signal struct {
 	PromQL string `yaml:"promql"`
 	// LogQL is a Loki metric query, instead of PromQL. It takes the same placeholders.
 	LogQL string `yaml:"logql"`
-	// Requires names a metric the query needs. The signal is skipped, and says so, when it has no series.
+	// Requires names a metric that shows the signal applies: the one its query reads or, when that one appears only
+	// with its first event, as a counter with labels does, one the component always has, such as its build_info. The
+	// signal is skipped, and says so, while it has no series; Detective checks again every 10 minutes.
 	Requires  string   `yaml:"requires"`
 	Detectors []string `yaml:"detectors"`
 	// Direction is which way a change matters for deviation and shift: up, down or both.

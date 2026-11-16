@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -103,6 +104,8 @@ type Runner struct {
 	storeFailing     failure
 	plainCredentials []string
 	skipped          []detect.Skipped
+	// recheckedAt is when the skipped signals were last checked again.
+	recheckedAt time.Time
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -373,7 +376,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	skipped := r.engine.Prune(pctx, now)
 	span.SetAttributes(attribute.Int("detective.signals", len(r.engine.Names())), attribute.Int("detective.skipped", len(skipped)))
 	span.End()
-	r.skipped = skipped
+	r.skipped, r.recheckedAt = skipped, now
 	for _, s := range skipped {
 		r.m.skipped.WithLabelValues(s.Name).Set(1)
 		r.logs.detect.Info("signal skipped", "signal", s.Name, "reason", s.Reason)
@@ -517,6 +520,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		attribute.Bool("detective.first", r.evaluations == 0)))
 	defer span.End()
 	r.classify(ctx)
+	r.recheckSkipped(ctx)
 	res := r.engine.Evaluate(ctx, from, to)
 	if r.intake != nil {
 		lr := r.intake.Evaluate(ctx, from, to)
@@ -711,6 +715,33 @@ func (r *Runner) warnPlainCredentials(eps *conn.Endpoints) {
 				"hint", "use an https:// URL, or reach it over a private network")
 		}
 	}
+}
+
+// recheckEvery is how often the signals skipped for want of their metric are checked again. One whose check failed
+// is checked again each evaluation.
+const recheckEvery = 10 * time.Minute
+
+// recheckSkipped checks the skipped signals again when it's time, and watches those whose metric has series now.
+func (r *Runner) recheckSkipped(ctx context.Context) {
+	now := r.clk.Now()
+	failed := slices.ContainsFunc(r.skipped, func(s detect.Skipped) bool { return s.Failed })
+	if len(r.skipped) == 0 || !failed && now.Sub(r.recheckedAt) < recheckEvery {
+		return
+	}
+	r.recheckedAt = now
+	ctx, span := tracing.Start(ctx, "recheck skipped signals", trace.WithAttributes(attribute.Int("detective.skipped", len(r.skipped))))
+	defer span.End()
+	back := r.engine.Recheck(ctx, now)
+	r.skipped = r.engine.Skipped()
+	if len(back) == 0 {
+		return
+	}
+	for _, name := range back {
+		r.m.skipped.DeleteLabelValues(name)
+		r.logs.detect.InfoContext(ctx, "signal watched", "signal", name, "reason", "its metric has series now")
+	}
+	span.SetAttributes(attribute.Int("detective.watched", len(back)))
+	r.update(func(s *Status) { s.Signals, s.Skipped = r.engine.Names(), r.skipped })
 }
 
 // storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.

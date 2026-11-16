@@ -125,12 +125,12 @@ func (r *Runner) problems(now time.Time) []Problem {
 		case s.Failed:
 			add(Problem{
 				Kind: ProblemSignalSkipped, Metric: "detective_signal_skipped",
-				Text: fmt.Sprintf("Signal %s is skipped until Detective restarts: %s.", s.Name, s.Reason),
+				Text: fmt.Sprintf("Signal %s is skipped: %s. Detective checks again each evaluation.", s.Name, s.Reason),
 			})
 		case custom[s.Name]:
 			add(Problem{
 				Kind: ProblemSignalSkipped, Metric: "detective_signal_skipped",
-				Text: fmt.Sprintf("Your signal %s is skipped: %s. Check its requires and promql.", s.Name, s.Reason),
+				Text: fmt.Sprintf("Your signal %s is skipped: %s. Check its requires; Detective checks again every 10 minutes.", s.Name, s.Reason),
 			})
 		}
 	}

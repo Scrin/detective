@@ -159,7 +159,9 @@ The presets:
 
 Detective ships a catalogue of PromQL signals for common exporters, in
 [`internal/detect/catalogue.yaml`](../internal/detect/catalogue.yaml). A signal whose metric has no series is skipped
-at start; the log (INFO `signal skipped`) and the web UI's Status page say which. A custom signal with a shipped signal's name replaces it.
+at start; the log (INFO `signal skipped`) and the web UI's Status page say which. Skipped signals are checked again
+every 10 minutes, or at each evaluation when the check failed, as when the metrics store was restarting; one whose
+metric has series by then is watched from then on (INFO `signal watched`), its history read whole. A custom signal with a shipped signal's name replaces it.
 
 | Signal | What it watches | Detectors |
 |---|---|---|
@@ -240,7 +242,7 @@ Signals of your own, in the shipped catalogue's schema. One with a shipped signa
 | `custom_signals[].description` | none | What the value is, in a few words, such as `requests waiting in a service's queue`. Signal summaries, annotations and triage use it. |
 | `custom_signals[].promql` | — | The query. Set this or `logql`. |
 | `custom_signals[].logql` | — | A Loki metric query instead, such as `sum by (<by>) (count_over_time({job="access", status="500"}[<window>]))`. Needs `sources.loki`. |
-| `custom_signals[].requires` | none | A metric the query needs. The signal is skipped, and says why, when it has no series. |
+| `custom_signals[].requires` | none | A metric that shows the signal applies: the one its query reads or, when that one appears only with its first event (a counter with labels, such as discards by reason), one the component always has, such as its `build_info`. The signal is skipped, and says why, while it has no series; Detective checks again every 10 minutes, and at each evaluation when the check itself failed. |
 | `custom_signals[].detectors` | `[deviation]` | Which detectors watch it (below). |
 | `custom_signals[].direction` | `both` | Which way a change matters to deviation and shift: `up`, `down` or `both`. |
 | `custom_signals[].min_delta` | `0` | The smallest absolute change that counts, however unusual it is. For the health detector, the smallest value that counts. |

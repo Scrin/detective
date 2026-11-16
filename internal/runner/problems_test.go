@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
 )
 
 // TestProblems lists what's wrong now, worst first, each with what to do and the metric to graph; and nothing when
@@ -105,5 +109,71 @@ func TestStalledFirst(t *testing.T) {
 	s := r.snapshot().(Status)
 	if len(s.Problems) != 2 || s.Problems[0].Kind != ProblemStalled || !s.Problems[0].Since.Equal(t0) || len(r.status.Problems) != 1 {
 		t.Errorf("stalled: %+v; the loop's own %+v", s.Problems, r.status.Problems)
+	}
+}
+
+// checkSource answers a signal's requires check from present, or fails while down.
+type checkSource struct {
+	present map[string]bool
+	down    bool
+}
+
+func (c *checkSource) Range(_ context.Context, q string, start, _ time.Time, _ time.Duration) ([]query.Series, error) {
+	switch {
+	case c.down:
+		return nil, errors.New("connection refused")
+	case !c.present[strings.TrimSuffix(strings.TrimPrefix(q, "count("), ")")]:
+		return nil, nil
+	}
+	return []query.Series{{Points: []query.Point{{T: start, V: 1}}}}, nil
+}
+
+// TestRecheckSkipped checks a failed check again at the next evaluation, and a metric without series every 10
+// minutes, and watches a signal once its metric is there: off the skipped gauge, the status and the problems.
+func TestRecheckSkipped(t *testing.T) {
+	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	clk := clock.NewManual(t0)
+	cfg := config.Default()
+	src := &checkSource{present: map[string]bool{}, down: true}
+	sigs := []config.Signal{
+		{Name: "mimir_discarded", PromQL: "x", Requires: "cortex_build_info", Detectors: []string{config.DetectorHealth}},
+		{Name: "kube_restarts", PromQL: "y", Requires: "kube_pod_info", Detectors: []string{config.DetectorHealth}},
+	}
+	r := &Runner{
+		cfg: &cfg, clk: clk, logs: newLoggers(nil), m: newMetrics(prometheus.NewRegistry()),
+		engine: detect.New(detect.Settings{Interval: time.Minute}, detect.Sources{Metrics: src}, inventory.NewMapping(config.Entities{Preset: "compose"}), sigs, nil),
+	}
+	r.skipped, r.recheckedAt = r.engine.Prune(t.Context(), t0), t0
+	for _, s := range r.skipped {
+		r.m.skipped.WithLabelValues(s.Name).Set(1)
+	}
+	if got := r.problems(t0); len(got) != 2 || got[0].Kind != ProblemSignalSkipped {
+		t.Fatalf("checks failed: %+v", got)
+	}
+
+	src.down, src.present["cortex_build_info"] = false, true
+	clk.Set(t0.Add(time.Minute))
+	r.recheckSkipped(t.Context())
+	if got := series(r.m.skipped); len(got) != 1 || got[`signal="kube_restarts"`] != 1 {
+		t.Errorf("skipped gauge after the backend came back: %v", got)
+	}
+	if s := r.snapshot().(Status); !slices.Equal(s.Signals, []string{"mimir_discarded"}) || len(s.Skipped) != 1 {
+		t.Errorf("status: watching %v, skipped %+v", s.Signals, s.Skipped)
+	}
+	if got := r.problems(clk.Now()); len(got) != 0 {
+		t.Errorf("a catalogue signal without series is no problem: %+v", got)
+	}
+
+	// No more failed checks: the next is 10 minutes after the last.
+	src.present["kube_pod_info"] = true
+	clk.Set(t0.Add(5 * time.Minute))
+	r.recheckSkipped(t.Context())
+	if len(r.skipped) != 1 {
+		t.Errorf("checked again before 10 minutes: %+v", r.skipped)
+	}
+	clk.Set(t0.Add(11 * time.Minute))
+	r.recheckSkipped(t.Context())
+	if len(r.skipped) != 0 || len(series(r.m.skipped)) != 0 || len(r.engine.Names()) != 2 {
+		t.Errorf("after 10 minutes: skipped %+v, watching %v", r.skipped, r.engine.Names())
 	}
 }

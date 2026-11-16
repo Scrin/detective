@@ -105,10 +105,20 @@ const (
 
 // Engine runs the detectors over every signal.
 type Engine struct {
-	set     Settings
-	src     Sources
+	set Settings
+	src Sources
+	// mu guards watches, which Split reads from triage's goroutine while Recheck adds to them. The loop's own reads
+	// need no lock: it's the only writer.
+	mu      sync.RWMutex
 	watches []*watch
+	// skipped are the watches Prune and Recheck left out, with why, for Recheck to check again.
+	skipped []skippedWatch
 	log     *slog.Logger
+}
+
+type skippedWatch struct {
+	w   *watch
+	why Skipped
 }
 
 // New returns an engine for signals, resolving entities with mapping. Signals whose source is missing are skipped.
@@ -158,28 +168,73 @@ type Skipped struct {
 	Failed bool `json:"failed,omitempty"`
 }
 
-// Prune drops signals whose required metric has no series at t, and returns them.
+// Prune drops signals whose required metric has no series at t, or couldn't be checked, and returns them. Recheck
+// checks them again.
 func (e *Engine) Prune(ctx context.Context, t time.Time) []Skipped {
 	ctx = tracing.Bulk(ctx) // counting every series of a metric
-	var skipped []Skipped
-	kept := e.watches[:0]
+	var kept []*watch
+	e.skipped = nil
 	for _, w := range e.watches {
-		if w.sig.Requires == "" {
+		if why, ok := w.check(ctx, t); ok {
 			kept = append(kept, w)
-			continue
-		}
-		ss, err := w.src.Range(ctx, "count("+w.sig.Requires+")", t, t, time.Minute)
-		switch {
-		case err != nil:
-			skipped = append(skipped, Skipped{Name: w.sig.Name, Reason: "can't check for " + w.sig.Requires + ": " + err.Error(), Failed: true})
-		case len(ss) == 0 || len(ss[0].Points) == 0:
-			skipped = append(skipped, Skipped{Name: w.sig.Name, Reason: "no " + w.sig.Requires + " series"})
-		default:
-			kept = append(kept, w)
+		} else {
+			e.skipped = append(e.skipped, skippedWatch{w, why})
 		}
 	}
+	e.mu.Lock()
 	e.watches = kept
-	return skipped
+	e.mu.Unlock()
+	return e.Skipped()
+}
+
+// Recheck checks the skipped signals again at t. Those whose metric has series now are evaluated from the next
+// evaluation on, which reads their whole history, and Recheck returns their names; the rest stay skipped. A backend
+// that was down at the start, or a metric that appears with its first event, so costs a signal until the next check,
+// not until a restart.
+func (e *Engine) Recheck(ctx context.Context, t time.Time) []string {
+	ctx = tracing.Bulk(ctx)
+	var back []string
+	var add []*watch
+	still := e.skipped[:0]
+	for _, s := range e.skipped {
+		if why, ok := s.w.check(ctx, t); ok {
+			add = append(add, s.w)
+			back = append(back, s.w.sig.Name)
+		} else {
+			still = append(still, skippedWatch{s.w, why})
+		}
+	}
+	e.skipped = still
+	if len(add) > 0 {
+		e.mu.Lock()
+		e.watches = append(e.watches, add...)
+		e.mu.Unlock()
+	}
+	return back
+}
+
+// Skipped returns the signals the engine doesn't evaluate, and why.
+func (e *Engine) Skipped() []Skipped {
+	out := make([]Skipped, len(e.skipped))
+	for i, s := range e.skipped {
+		out[i] = s.why
+	}
+	return out
+}
+
+// check reports whether the signal's required metric has series at t, and why not when it hasn't.
+func (w *watch) check(ctx context.Context, t time.Time) (Skipped, bool) {
+	if w.sig.Requires == "" {
+		return Skipped{}, true
+	}
+	ss, err := w.src.Range(ctx, "count("+w.sig.Requires+")", t, t, time.Minute)
+	switch {
+	case err != nil:
+		return Skipped{Name: w.sig.Name, Reason: "can't check for " + w.sig.Requires + ": " + err.Error(), Failed: true}, false
+	case len(ss) == 0 || len(ss[0].Points) == 0:
+		return Skipped{Name: w.sig.Name, Reason: "no " + w.sig.Requires + " series"}, false
+	}
+	return Skipped{}, true
 }
 
 // Names returns the signals the engine evaluates.
@@ -373,6 +428,8 @@ func (e *Engine) KeepActive(keep func(Signal) bool) []Signal {
 // label gets its own series: what the signal's total is made of. ok is false for an unknown or log signal, and for
 // one whose query doesn't group by <by>.
 func (e *Engine) Split(name, label string) (string, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	for _, w := range e.watches {
 		if w.sig.Name != name || w.source != inventory.SourceMetrics {
 			continue

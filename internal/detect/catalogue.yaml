@@ -204,10 +204,11 @@
   levels: { workload: [service] }
   require: workload
 
-# Telemetry pipeline health: data the pipeline drops, discards or fails to send.
+# Telemetry pipeline health: data the pipeline drops, discards or fails to send. Loki's and Mimir's discard counters
+# appear with the first discard, so these require the component's build_info, which every running one has.
 - name: loki_discarded
   description: log lines Loki discards
-  requires: loki_discarded_samples_total
+  requires: loki_build_info
   promql: sum by (<by>) (rate(loki_discarded_samples_total[<window>])) > 0
   detectors: [health]
   unit: per_second
@@ -215,7 +216,7 @@
 
 - name: mimir_discarded
   description: samples Mimir discards
-  requires: cortex_discarded_samples_total
+  requires: cortex_build_info
   promql: sum by (<by>) (rate(cortex_discarded_samples_total[<window>])) > 0
   detectors: [health]
   unit: per_second

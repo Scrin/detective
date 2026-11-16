@@ -2,6 +2,7 @@ package detect_test
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"math"
 	"slices"
@@ -529,5 +530,61 @@ func TestSignalKey(t *testing.T) {
 	c := detect.Signal{ID: "x", Start: start.Add(time.Minute)}
 	if a.Key() != b.Key() || a.Key() == c.Key() {
 		t.Errorf("keys %s, %s, %s", a.Key(), b.Key(), c.Key())
+	}
+}
+
+// gated answers a signal's requires check from present, or fails while down; other queries go to synth.
+type gated struct {
+	synth
+	present map[string]bool
+	down    bool
+}
+
+func (g *gated) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	metric, ok := strings.CutPrefix(q, "count(")
+	if !ok {
+		return g.synth.Range(ctx, q, start, end, step)
+	}
+	switch {
+	case g.down:
+		return nil, errors.New("connection refused")
+	case !g.present[strings.TrimSuffix(metric, ")")]:
+		return nil, nil
+	}
+	return []query.Series{{Points: []query.Point{{T: start, V: 1}}}}, nil
+}
+
+// TestRecheck watches a skipped signal once its metric has series, as when the backend was down at the start or the
+// metric appears with its first event, and reads its whole history then, so it fires as one watched all along would.
+func TestRecheck(t *testing.T) {
+	spikeAt := day.Add(14 * time.Hour)
+	src := &gated{synth: synth{"load": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		v := daily(t, helsinki)
+		if !t.Before(spikeAt) && t.Before(spikeAt.Add(30*time.Minute)) {
+			v *= 3
+		}
+		return v, true
+	}}}}, present: map[string]bool{}, down: true}
+	load, discards := signal("load", config.DetectorDeviation), signal("discards", config.DetectorHealth)
+	load.Requires, discards.Requires = "load_total", "discards_total"
+	e := detect.New(settings(), detect.Sources{Metrics: src}, inventory.NewMapping(config.Entities{Preset: "compose"}), []config.Signal{load, discards}, nil)
+
+	skipped := e.Prune(t.Context(), day)
+	if len(skipped) != 2 || !skipped[0].Failed || !skipped[1].Failed || len(e.Names()) != 0 {
+		t.Fatalf("the backend down: skipped %+v, watching %v", skipped, e.Names())
+	}
+	src.down, src.present["load_total"] = false, true
+	if back := e.Recheck(t.Context(), day.Add(13*time.Hour)); !slices.Equal(back, []string{"load"}) || !slices.Equal(e.Names(), []string{"load"}) {
+		t.Fatalf("back up: watched again %v, watching %v", back, e.Names())
+	}
+	if s := e.Skipped(); len(s) != 1 || s[0].Name != "discards" || s[0].Failed || s[0].Reason != "no discards_total series" {
+		t.Errorf("still skipped: %+v", s)
+	}
+	res := e.Evaluate(t.Context(), day.Add(13*time.Hour), day.Add(15*time.Hour))
+	if len(res.Errors) > 0 || len(res.Opened) != 1 || res.Opened[0].Name != "load" {
+		t.Errorf("the signal watched again saw the spike: opened %+v, errors %v", res.Opened, res.Errors)
+	}
+	if back := e.Recheck(t.Context(), day.Add(15*time.Hour)); len(back) != 0 {
+		t.Errorf("watched again without series: %v", back)
 	}
 }

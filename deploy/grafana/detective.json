@@ -7938,13 +7938,13 @@
     },
     {
       "type": "table",
-      "title": "Catalogue signals skipped",
+      "title": "Signals skipped",
       "id": 35,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Shipped signals whose metric has no series in the metrics store, so Detective doesn't watch them.",
+      "description": "Signals whose metric has no series in the metrics store, or whose check failed, so Detective doesn't watch them now. It checks again every 10 minutes.",
       "gridPos": {
         "h": 6,
         "w": 12,
