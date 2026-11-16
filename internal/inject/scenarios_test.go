@@ -17,7 +17,7 @@ import (
 	"github.com/Scrin/detective/internal/query"
 )
 
-// The evaluation scenarios (plan §6), staged in a small synthetic stack: one host running a shop (api, worker), a
+// The evaluation scenarios, staged in a small synthetic stack: one host running a shop (api, worker), a
 // database and journald, with two weeks of ordinary history. Each scenario adds one fault and checks what the
 // pipeline makes of it before any LLM: one candidate, with the right signals and the right context attached.
 

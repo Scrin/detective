@@ -49,11 +49,22 @@ type API interface {
 	Candidates(ctx context.Context, since time.Duration) ([]CandidateItem, error)
 	// Candidate returns a candidate by its ID or short ID, with its finding and links.
 	Candidate(ctx context.Context, id string) (CandidateDetail, error)
+	// Overview returns what Detective found over a period, and how well it judged it.
+	Overview(ctx context.Context, q OverviewQuery) (any, error)
 	Settings() any
 	LogLevels() (LogState, error)
 	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
 	SetLogLevels(l LogLevels, via string) (LogState, error)
 	ResetLogLevels(via string) (LogState, error)
+}
+
+// OverviewQuery is the period an overview covers, and the triage prompt version it's narrowed to, if any. From, a
+// date such as 2026-11-01 in the configured time zone, starts the period; otherwise Since reaches back from now;
+// with neither, it's all time.
+type OverviewQuery struct {
+	Since  time.Duration
+	From   string
+	Prompt string
 }
 
 // LogLevels are logging levels by name: one for everything and some for single components.
@@ -241,6 +252,27 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			writeJSON(w, d)
+		})))
+		mux.Handle("GET /api/overview", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := OverviewQuery{From: r.URL.Query().Get("from"), Prompt: r.URL.Query().Get("prompt")}
+			if v := r.URL.Query().Get("since"); v != "" && q.From == "" {
+				d, err := time.ParseDuration(v)
+				if err != nil || d <= 0 {
+					http.Error(w, "since: want a positive duration such as 720h", http.StatusBadRequest)
+					return
+				}
+				q.Since = d
+			}
+			o, err := api.Overview(r.Context(), q)
+			if errors.Is(err, ErrInvalid) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, o)
 		})))
 		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, api.Settings())

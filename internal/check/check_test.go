@@ -366,14 +366,14 @@ func TestLLMModels(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"object":"list","data":[{"id":"Qwen3.8-27B"},{"id":"Qwen/Qwen3.6-35B-A3B-FP8"}]}`)
+		fmt.Fprint(w, `{"object":"list","data":[{"id":"example-model"},{"id":"example-org/example-classifier"}]}`)
 	})
 	srv := testutil.NewServer(t, e.ca, testutil.ServerOptions{Bearer: "sk-test"}, h)
 	rep := e.run(fmt.Sprintf(`
 llm:
   base_url: %s/api/v1
   api_key_file: %s
-  model: Qwen3.8-27B
+  model: example-model
   classify_model: missing-model
   http_config: { tls_config: { ca_file: ca.crt } }
 `, srv.URL, keyFile))

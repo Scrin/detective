@@ -37,6 +37,8 @@ type API struct {
 	Levels *logging.Controller
 	// Links, when set, builds the links into Grafana in a finding's detail.
 	Links *links.Resolver
+
+	overviews overviewCache
 }
 
 // Settings is what the web UI needs to know about the configuration.

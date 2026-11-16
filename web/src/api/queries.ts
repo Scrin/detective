@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type { Feedback, LogLevels } from './types'
 
@@ -17,9 +17,15 @@ export const ranges: { value: Range; label: string }[] = [
 export const useFindings = (range: Range) =>
   useQuery({ queryKey: ['findings', range], queryFn: () => api.findings(since[range]), refetchInterval: 60_000 })
 
-/** Every finding of the last year, for the overview: a shadow run's worth is a few hundred. */
-export const useAllFindings = () =>
-  useQuery({ queryKey: ['findings', 'all'], queryFn: () => api.findings('8760h'), refetchInterval: 60_000 })
+/** The overview of a period, given as the API's query string, such as since=720h&prompt=triage/9. */
+export const useOverview = (query: string) =>
+  useQuery({
+    queryKey: ['overview', query],
+    queryFn: () => api.overview(query),
+    refetchInterval: 60_000,
+    // Another period keeps showing the one before until it arrives, rather than a loading page.
+    placeholderData: keepPreviousData,
+  })
 
 export const useFinding = (id: string) => useQuery({ queryKey: ['finding', id], queryFn: () => api.finding(id) })
 

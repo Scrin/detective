@@ -366,7 +366,7 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 	}
 	fmt.Fprintf(w, "Judged %d cases (%d useful, %d noise, %d wrong cause, %d without feedback) from %s, %d %s each.\n",
 		len(cases), labels[finding.Useful], labels[finding.Noise], labels[finding.WrongCause], labels[""], mode, runs, plural(runs, "run", "runs"))
-	fmt.Fprintln(w, "Useful findings should notify; noise and wrong-cause ones shouldn't. The useful share is D5's: of the answers that would notify, how many are on useful findings.")
+	fmt.Fprintln(w, "Useful findings should notify; noise and wrong-cause ones shouldn't. The useful share: of the answers that would notify, how many are on useful findings.")
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOT USEFUL NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tMEDIAN TIME")

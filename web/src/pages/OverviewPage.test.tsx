@@ -1,44 +1,51 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mockApi, renderAt } from '../test/render'
 
+// The fixture is the API's overview of the last 7 days over its test store: four candidates, two findings, one of
+// them anomalous and would notify, without feedback; the other marked noise; the same problem found twice.
 describe('OverviewPage', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-11-07T10:00:00Z'))
-  })
   afterEach(() => {
-    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
-  // The fixtures: an anomaly that would notify, without feedback, and an expected finding marked noise.
-  it("shows D5's numbers and what's left to review", async () => {
-    mockApi()
+  it('shows what was found and how well it was judged, for 30 days unless the URL says otherwise', async () => {
+    const calls = mockApi()
     renderAt('/overview')
-    const review = (await screen.findByText('Still to review')).closest('section')!
-    expect(within(review).getByText('1')).toBeInTheDocument()
-    expect(within(review).getByRole('link', { name: /Review the findings/ })).toHaveAttribute(
+    const tile = (label: string) => screen.getByRole('region', { name: label })
+    expect(within(await screen.findByRole('region', { name: 'Candidates' })).getByText('4')).toBeInTheDocument()
+    // 1 in the 3.6 days since the first candidate's day.
+    expect(within(tile('Would notify, a day')).getByText('0.3')).toBeInTheDocument()
+    expect(within(tile('Useful, of those that would notify')).getByText('—')).toBeInTheDocument()
+    expect(within(tile('Waiting for review')).getByRole('link', { name: /Review those/ })).toHaveAttribute(
       'href',
       '/?notify=1&range=30d',
     )
-    const useful = screen.getByText('Useful, of those that would notify').closest('section')!
-    expect(within(useful).getByText('—')).toBeInTheDocument()
-    expect(within(useful).getByText('0 of 0 reviewed')).toBeInTheDocument()
-    const perDay = screen.getAllByText('Would notify, a day', { selector: 'h2' })[0]!.closest('section')!
-    // 1 in the 5 days from 3 Nov, Helsinki time.
-    expect(within(perDay).getByText('0.2')).toBeInTheDocument()
-    expect(within(perDay).getByText(': met')).toBeInTheDocument()
-    expect(screen.getByRole('meter', { name: '1 of 50 labelled' })).toBeInTheDocument()
+    expect(within(tile('Time to a verdict')).getByText('3 min')).toBeInTheDocument()
+    expect(calls.some((c) => c.url === '/api/overview?since=720h')).toBe(true)
+    // The problem found twice links to its latest finding, its title shown as text.
+    const problem = screen.getByRole('link', { name: 'checkout p95 at about 1 s since the 1.42.0 deploy' })
+    expect(problem).toHaveAttribute('href', '/findings/868c954e')
+    // Nothing that only fits one team's targets.
+    expect(screen.queryByText(/D5|M3|shadow run|not met/)).not.toBeInTheDocument()
   })
 
-  it('narrows to a prompt version, in the URL', async () => {
-    mockApi()
+  it('asks for the period and prompt version chosen, in the URL', async () => {
+    const calls = mockApi()
     renderAt('/overview')
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Prompt version' }), 'triage/2')
-    expect(await screen.findByText(/^1 finding from/)).toBeInTheDocument()
-    const days = screen.getAllByRole('img', { name: /Fri 6 Nov/ })
-    expect(days[0]).toHaveAccessibleName('Fri 6 Nov: 1 would notify')
+    await userEvent.click(await screen.findByRole('button', { name: '7 d' }))
+    expect(calls.some((c) => c.url === '/api/overview?since=168h')).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: 'All time' }))
+    expect(calls.some((c) => c.url === '/api/overview')).toBe(true)
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Prompt version' }), 'triage/2')
+    expect(calls.some((c) => c.url === '/api/overview?prompt=triage%2F2')).toBe(true)
+  })
+
+  it('reads a start date from the URL', async () => {
+    const calls = mockApi()
+    renderAt('/overview?since=2026-11-01')
+    await screen.findByText(/What Detective found/)
+    expect(calls.some((c) => c.url === '/api/overview?from=2026-11-01')).toBe(true)
   })
 })

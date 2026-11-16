@@ -2,7 +2,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { vi } from 'vitest'
-import type { CandidateDetail, CandidateItem, Detail, Finding, LogState, Settings, Status } from '../api/types'
+import type {
+  CandidateDetail,
+  CandidateItem,
+  Detail,
+  Finding,
+  LogState,
+  Overview,
+  Settings,
+  Status,
+} from '../api/types'
 import { routes } from '../router'
 // Real API responses, written by the Go tests (go test ./internal/webapi -update).
 import candidate from '../../../internal/webapi/testdata/candidate.json'
@@ -10,6 +19,7 @@ import candidates from '../../../internal/webapi/testdata/candidates.json'
 import detail from '../../../internal/webapi/testdata/finding.json'
 import findings from '../../../internal/webapi/testdata/findings.json'
 import log from '../../../internal/webapi/testdata/log.json'
+import overview from '../../../internal/webapi/testdata/overview.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
 
 export const fixtures = {
@@ -19,6 +29,7 @@ export const fixtures = {
   candidate: candidate as unknown as CandidateDetail,
   settings: settings as unknown as Settings,
   log: log as unknown as LogState,
+  overview: overview as unknown as Overview,
   // The runner's status has no golden file: this is its shape while running.
   status: {
     version: 'edge (0123456789ab)',
@@ -53,6 +64,7 @@ export function mockApi(
     '/api/candidates': fixtures.candidates,
     [`/api/candidates/${fixtures.candidate.short_id}`]: instead.candidate ?? fixtures.candidate,
     '/api/log': fixtures.log,
+    '/api/overview': fixtures.overview,
     '/api/status': instead.status ?? fixtures.status,
   }
   vi.stubGlobal(

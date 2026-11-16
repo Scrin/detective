@@ -286,3 +286,116 @@ export interface Problem {
   since?: string
   metric?: string
 }
+
+/** Findings counted by the feedback people gave them; none counts those without. */
+export type FeedbackCounts = Record<Feedback | 'none', number>
+
+/** A median and a 90th percentile, of count values. */
+export interface Spread {
+  median: number
+  p90: number
+  count: number
+}
+
+/** One day of an overview's period, in the configured time zone. */
+export interface OverviewDay {
+  /** YYYY-MM-DD. */
+  day: string
+  /** Findings by verdict: anomaly, expected, and inconclusive, which includes untriaged. */
+  verdicts: Record<'anomaly' | 'expected' | 'inconclusive', number>
+  would_notify: number
+  notified: number
+  /** Signals that started, by detector. */
+  signals: Record<string, number>
+  /** Candidates that started, and those that had happened before at about the same time of day. */
+  candidates: number
+  recurring: number
+  /** Tokens the LLM used on the judgements made that day. */
+  tokens: number
+}
+
+/** How one triage prompt version did on the period's findings it judged last. */
+export interface PromptStats {
+  prompt: string
+  findings: number
+  would_notify: number
+  /** A day while it was the version in use: from its first finding to the next version's. */
+  would_notify_per_day: number
+  feedback: FeedbackCounts
+  tokens: Spread
+  tool_calls: Spread
+  /** Seconds from a candidate opening to its first verdict. */
+  time_to_verdict: Spread
+  causes_kept: number
+  causes_dropped: number
+}
+
+/** A signal, or an entity, and the period's candidates it took part in. */
+export interface NoiseSource {
+  /** The signal's name, or the entity's labels as name=value pairs. */
+  name: string
+  /** An entity's labels; missing for a signal. */
+  entity?: Record<string, string>
+  candidates: number
+  findings: number
+  would_notify: number
+  feedback: FeedbackCounts
+}
+
+/** The same problem found again and again; the title and ID are its latest finding's. The title is LLM text. */
+export interface RecurringProblem {
+  fingerprint: string
+  title: string
+  short_id: string
+  last: string
+  findings: number
+  would_notify: number
+  feedback: FeedbackCounts
+}
+
+/** What Detective found over a period, and how well it judged it. */
+export interface Overview {
+  from: string
+  to: string
+  /** The period's length in days, at least one. */
+  days: number
+  prompt?: string
+  /** Every prompt version the store's findings were judged with, oldest first. */
+  prompts: { prompt: string; findings: number }[]
+  totals: {
+    signals: number
+    candidates: number
+    findings: number
+    /** Findings the LLM judged; the others are untriaged. */
+    judged: number
+    anomalies: number
+    /** Shadow mode and the daily cap aside. */
+    would_notify: number
+    notified: number
+    reviewed: number
+    would_notify_reviewed: number
+    would_notify_useful: number
+    to_review: number
+  }
+  daily: OverviewDay[]
+  feedback: {
+    all: FeedbackCounts
+    would_notify: FeedbackCounts
+    by_verdict: Partial<Record<'anomaly' | 'expected' | 'inconclusive', FeedbackCounts>>
+    by_severity: Partial<Record<Severity, FeedbackCounts>>
+  }
+  by_prompt: PromptStats[]
+  noise: { signals: NoiseSource[]; entities: NoiseSource[]; problems: RecurringProblem[] }
+  triage: {
+    time_to_verdict: Spread
+    tokens: Spread
+    tool_calls: Spread
+    requests: number
+    total_tokens: number
+    /** Judgements made again after signals joined, and those that switched whether the finding notifies. */
+    again: number
+    to_notify: number
+    to_quiet: number
+    verifier: { causes_kept: number; causes_dropped: number; citations_added: number; severity_lowered: number }
+  }
+}

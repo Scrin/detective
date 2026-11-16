@@ -712,3 +712,95 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 	return out, nil
 }
+
+// CaseSummary is what a triage's case says about how it went, without its evidence or transcript: the LLM's usage,
+// the tool calls, the verifier's notes, and how many causes it kept.
+type CaseSummary struct {
+	Usage     agent.Usage
+	ToolCalls int
+	Problems  []string
+	Kept      int
+}
+
+// Judged is a finding as it stands (Seq 0), or one of its earlier judgements (Seq 1 for the first), with a summary
+// of its case.
+type Judged struct {
+	finding.Finding
+	Seq  int
+	Case CaseSummary
+}
+
+// JudgedBetween returns the findings that started from `from` up to `to`, with their earlier judgements, each with
+// a summary of its case: per finding, its earlier judgements oldest first, then the finding.
+func (s *Store) JudgedBetween(ctx context.Context, from, to time.Time) ([]Judged, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT data, case_json, feedback, feedback_note, feedback_ms, 0 AS seq, start_ms, id, 1 AS current FROM findings
+			WHERE start_ms >= ? AND start_ms < ?
+		UNION ALL
+		SELECT j.data, j.case_json, j.feedback, j.feedback_note, j.feedback_ms, j.seq, f.start_ms, f.id, 0 FROM judgements j
+			JOIN findings f ON f.id = j.finding WHERE f.start_ms >= ? AND f.start_ms < ?
+		ORDER BY start_ms, id, current, seq`,
+		from.UnixMilli(), to.UnixMilli(), from.UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Judged
+	for rows.Next() {
+		var data, caseJSON, id string
+		var feedback, note sql.NullString
+		var at sql.NullInt64
+		var seq, start, current int64
+		if err := rows.Scan(&data, &caseJSON, &feedback, &note, &at, &seq, &start, &id, &current); err != nil {
+			return nil, err
+		}
+		j := Judged{Seq: int(seq)}
+		if err := json.Unmarshal([]byte(data), &j.Finding); err != nil {
+			return nil, err
+		}
+		j.Feedback, j.FeedbackNote = feedback.String, note.String
+		if at.Valid {
+			j.FeedbackAt = time.UnixMilli(at.Int64)
+		}
+		if caseJSON != "" {
+			// Only what the summary needs: the decoder skips the evidence and transcript without keeping them.
+			var cs struct {
+				Usage     agent.Usage `json:"usage"`
+				ToolCalls int         `json:"tool_calls"`
+				Problems  []string    `json:"problems"`
+				Verdict   *struct {
+					Causes []struct{} `json:"causes"`
+				} `json:"verdict"`
+			}
+			if err := json.Unmarshal([]byte(caseJSON), &cs); err != nil {
+				return nil, err
+			}
+			j.Case = CaseSummary{Usage: cs.Usage, ToolCalls: cs.ToolCalls, Problems: cs.Problems}
+			if cs.Verdict != nil {
+				j.Case.Kept = len(cs.Verdict.Causes)
+			}
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Earliest returns when the first candidate started, or false when there is none.
+func (s *Store) Earliest(ctx context.Context) (time.Time, bool, error) {
+	var ms sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT min(start_ms) FROM candidates`).Scan(&ms); err != nil {
+		return time.Time{}, false, err
+	}
+	return time.UnixMilli(ms.Int64), ms.Valid, nil
+}
+
+// Version changes whenever a candidate or finding is stored or changed, feedback included, so what's computed from
+// them can be kept until then.
+func (s *Store) Version(ctx context.Context) (string, error) {
+	var nc, mc, nf, mf, fb int64
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM candidates), (SELECT coalesce(max(updated_ms), 0) FROM candidates),
+		(SELECT count(*) FROM findings), (SELECT coalesce(max(updated_ms), 0) FROM findings),
+		(SELECT coalesce(max(feedback_ms), 0) FROM findings)`).Scan(&nc, &mc, &nf, &mf, &fb)
+	return fmt.Sprintf("%d/%d/%d/%d/%d", nc, mc, nf, mf, fb), err
+}

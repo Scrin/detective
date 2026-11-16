@@ -6,6 +6,7 @@ import type {
   Finding,
   LogLevels,
   LogState,
+  Overview,
   Settings,
   Status,
 } from './types'
@@ -42,6 +43,7 @@ export const api = {
   finding: (id: string) => get<Detail>(`/api/findings/${encodeURIComponent(id)}`),
   candidates: (since: string) => get<CandidateItem[]>(`/api/candidates?since=${encodeURIComponent(since)}`),
   candidate: (id: string) => get<CandidateDetail>(`/api/candidates/${encodeURIComponent(id)}`),
+  overview: (query: string) => get<Overview>(`/api/overview${query ? `?${query}` : ''}`),
   settings: () => get<Settings>('/api/settings'),
   status: () => get<Status>('/api/status'),
   log: () => get<LogState>('/api/log'),

@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 type fakeAPI struct {
 	feedback, via []string
 	levels        server.LogLevels
+	overviews     []server.OverviewQuery
 }
 
 func (*fakeAPI) Findings(context.Context, time.Duration) ([]server.Item, error) {
@@ -52,6 +54,14 @@ func (*fakeAPI) Candidate(_ context.Context, id string) (server.CandidateDetail,
 }
 
 func (*fakeAPI) Settings() any { return map[string]string{"timezone": "UTC"} }
+
+func (f *fakeAPI) Overview(_ context.Context, q server.OverviewQuery) (any, error) {
+	if q.From == "someday" {
+		return nil, fmt.Errorf("%w: from: want a date", server.ErrInvalid)
+	}
+	f.overviews = append(f.overviews, q)
+	return map[string]int{"days": 30}, nil
+}
 
 func (f *fakeAPI) Feedback(_ context.Context, id, fb, _, via string) error {
 	if id != "c@1" {
@@ -176,6 +186,27 @@ func TestBearerAuthAndAPI(t *testing.T) {
 	base = start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: &open}, nil, nil)
 	if got := status(t, c, "GET", base+"/metrics", "", ""); got != 200 {
 		t.Errorf("/metrics with metrics_auth false: %d", got)
+	}
+}
+
+// TestOverviewQuery reads the overview's period and prompt version from the query: a date before a duration, and
+// neither for all time; a duration or date it can't read is refused.
+func TestOverviewQuery(t *testing.T) {
+	api := &fakeAPI{}
+	base := start(t, config.Server{}, api, nil)
+	for _, q := range []string{"?since=720h&prompt=triage/9", "?from=2026-11-01&since=24h", ""} {
+		if got := status(t, http.DefaultClient, "GET", base+"/api/overview"+q, "", ""); got != 200 {
+			t.Errorf("%q: %d", q, got)
+		}
+	}
+	want := []server.OverviewQuery{{Since: 720 * time.Hour, Prompt: "triage/9"}, {From: "2026-11-01"}, {}}
+	if !slices.Equal(api.overviews, want) {
+		t.Errorf("queries = %+v, want %+v", api.overviews, want)
+	}
+	for _, q := range []string{"?since=forever", "?since=-1h", "?from=someday"} {
+		if got := status(t, http.DefaultClient, "GET", base+"/api/overview"+q, "", ""); got != 400 {
+			t.Errorf("%q: %d, want 400", q, got)
+		}
 	}
 }
 

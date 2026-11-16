@@ -29,12 +29,13 @@ export default function Layout() {
     <div className="min-h-screen">
       <div className="h-0.5 bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-500" />
       <header className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/85 backdrop-blur">
-        <div className="mx-auto flex max-w-[1600px] items-center gap-6 px-6">
-          <NavLink to="/" className="flex items-center gap-2 font-semibold tracking-tight text-zinc-50">
+        {/* On a phone the navigation takes a row of its own under the name, so nothing runs off the screen. */}
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-6 px-4 sm:flex-nowrap sm:px-6">
+          <NavLink to="/" className="flex items-center gap-2 py-2.5 font-semibold tracking-tight text-zinc-50 sm:py-0">
             <Logo />
             Detective
           </NavLink>
-          <nav className="flex gap-5">
+          <nav className="order-last flex w-full gap-5 sm:order-none sm:w-auto">
             <NavLink to="/" end className={navLink}>
               Findings
             </NavLink>
@@ -61,7 +62,7 @@ export default function Layout() {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-[1600px] px-6 py-5">
+      <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
         <Outlet />
       </main>
     </div>

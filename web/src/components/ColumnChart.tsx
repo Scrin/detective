@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { formatDay } from '../lib/format'
+import { formatCount, formatDay } from '../lib/format'
 
 // Columns by day, stacked when there's more than one series, in plain HTML: thin columns with a 2px surface gap
 // between stacked parts and rounded tops, a tooltip on hover and keyboard focus, a legend for two or more series, an
@@ -27,16 +27,25 @@ function niceMax(max: number): number {
 
 const height = 140
 
+// en-US for the capital K and M: in British English's compact form, "2m" reads as two minutes.
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
+/** An axis tick: whole numbers as they are, from ten thousand on shortened, such as 20K or 1.5M. */
+const tickText = (v: number) => (v >= 10_000 ? compact.format(v) : String(v))
+
 export function ColumnChart({
   title,
   columns,
   series,
   limit,
+  maxLabels = 8,
 }: {
   title: string
   columns: Column[]
   series: Series[]
   limit?: { value: number; label: string }
+  /** How many day labels fit under the columns: fewer in a narrow panel. */
+  maxLabels?: number
 }) {
   const [active, setActive] = useState<number | null>(null)
   const totals = columns.map((c) => series.reduce((sum, s) => sum + (c.values[s.key] ?? 0), 0))
@@ -45,7 +54,7 @@ export function ColumnChart({
   const ticks = Number.isInteger(top / 2) ? [0, top / 2, top] : [0, top]
   const y = (v: number) => (v / top) * height
   // Day labels that fit: the first, the last, and evenly between.
-  const every = Math.max(1, Math.ceil(columns.length / 8))
+  const every = Math.max(1, Math.ceil(columns.length / maxLabels))
   const labelled = (i: number) => i === columns.length - 1 || (i % every === 0 && columns.length - 1 - i >= every / 2)
   const day = (d: string) => formatDay(`${d}T12:00:00Z`, 'UTC')
   const current = active === null ? undefined : columns[active]
@@ -64,14 +73,17 @@ export function ColumnChart({
         </ul>
       )}
       <div className="flex gap-2 pt-2">
-        <div className="relative w-6 shrink-0 text-right text-[11px] text-zinc-500 tabular-nums" style={{ height }}>
+        <div
+          className="relative shrink-0 text-right text-[11px] text-zinc-500 tabular-nums"
+          style={{ height, width: Math.max(...ticks.map((t) => tickText(t).length)) * 7 + 4 }}
+        >
           {ticks.map((t) => (
-            <span key={t} className="absolute right-0 -translate-y-1/2" style={{ bottom: y(t) }}>
-              {t}
+            <span key={t} className="absolute right-0 -translate-y-1/2 whitespace-nowrap" style={{ bottom: y(t) }}>
+              {tickText(t)}
             </span>
           ))}
         </div>
-        <div className="relative flex-1">
+        <div className="relative min-w-0 flex-1">
           <div className="relative" style={{ height }}>
             {ticks.map((t) => (
               <div
@@ -93,7 +105,7 @@ export function ColumnChart({
                   key={c.day}
                   tabIndex={0}
                   role="img"
-                  aria-label={`${day(c.day)}: ${series.map((s) => `${c.values[s.key] ?? 0} ${s.label}`).join(', ')}`}
+                  aria-label={`${day(c.day)}: ${series.map((s) => `${formatCount(c.values[s.key] ?? 0)} ${s.label}`).join(', ')}`}
                   onMouseEnter={() => setActive(i)}
                   onMouseLeave={() => setActive(null)}
                   onFocus={() => setActive(i)}
@@ -129,7 +141,9 @@ export function ColumnChart({
                 {series.map((s) => (
                   <p key={s.key} className="flex items-center gap-2 whitespace-nowrap">
                     <span className="h-0.5 w-3 rounded-full" style={{ background: s.color }} />
-                    <span className="font-semibold text-zinc-50 tabular-nums">{current.values[s.key] ?? 0}</span>
+                    <span className="font-semibold text-zinc-50 tabular-nums">
+                      {formatCount(current.values[s.key] ?? 0)}
+                    </span>
                     <span className="text-zinc-400">{s.label}</span>
                   </p>
                 ))}
@@ -164,7 +178,7 @@ export function ColumnChart({
                 <td className="py-1 pr-3">{day(c.day)}</td>
                 {series.map((s) => (
                   <td key={s.key} className="py-1 pr-3">
-                    {c.values[s.key] ?? 0}
+                    {formatCount(c.values[s.key] ?? 0)}
                   </td>
                 ))}
               </tr>

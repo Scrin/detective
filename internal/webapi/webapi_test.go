@@ -219,6 +219,57 @@ func TestAPI(t *testing.T) {
 	golden(t, "finding.json", d)
 	golden(t, "settings.json", settings)
 
+	// The overview of the last 7 days: four candidates, two of them the same problem a few days apart, both found;
+	// the newer one judged twice, first quiet, then notifying; the other two without a finding.
+	ov, err := api.Overview(ctx, server.OverviewQuery{Since: 7 * 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ov.(webapi.Overview)
+	if tt := o.Totals; tt.Candidates != 4 || tt.Signals != 6 || tt.Findings != 2 || tt.Judged != 2 || tt.Anomalies != 1 || tt.WouldNotify != 1 ||
+		tt.Notified != 0 || tt.Reviewed != 1 || tt.ToReview != 1 || tt.WouldNotifyReviewed != 0 {
+		t.Errorf("totals = %+v", tt)
+	}
+	// The 7 days start on the first candidate's day: there's nothing before it.
+	if len(o.Daily) != 4 || o.Daily[3].Day != "2026-11-06" || o.Daily[3].Candidates != 3 || o.Daily[3].Verdicts["anomaly"] != 1 ||
+		o.Daily[3].WouldNotify != 1 || o.Daily[3].Tokens != 9760 || o.Daily[0].Verdicts["expected"] != 1 ||
+		!o.From.Equal(time.Date(2026, 11, 2, 22, 0, 0, 0, time.UTC)) {
+		t.Errorf("from %v, days = %+v", o.From, o.Daily)
+	}
+	if tr := o.Triage; tr.Again != 1 || tr.ToNotify != 1 || tr.ToQuiet != 0 || tr.TimeToVerdict.Median != 180 || tr.Requests != 2 ||
+		tr.TotalTokens != 9760 || tr.Verifier.CausesKept != 1 || tr.Verifier.CausesDropped != 1 {
+		t.Errorf("triage = %+v", tr)
+	}
+	if len(o.Prompts) != 1 || o.Prompts[0] != (webapi.PromptCount{Prompt: "triage/2", Findings: 1}) || len(o.ByPrompt) != 1 ||
+		o.ByPrompt[0].Prompt != "triage/2" || o.ByPrompt[0].WouldNotify != 1 || o.ByPrompt[0].CausesDropped != 1 {
+		t.Errorf("prompts = %+v, by prompt = %+v", o.Prompts, o.ByPrompt)
+	}
+	if n := o.Noise; len(n.Signals) != 3 || n.Signals[0].Name != "container_stopped" || n.Signals[0].Findings != 0 || n.Signals[1].Name != "rate" ||
+		len(n.Entities) != 2 || len(n.Problems) != 1 || n.Problems[0].Findings != 2 || n.Problems[0].ShortID != f.Short() ||
+		n.Problems[0].Feedback.Noise != 1 || n.Problems[0].Feedback.None != 1 {
+		t.Errorf("noise = %+v", n)
+	}
+	if fb := o.Feedback; fb.ByVerdict["expected"].Noise != 1 || fb.ByVerdict["anomaly"].None != 1 || fb.WouldNotify.None != 1 {
+		t.Errorf("feedback = %+v", fb)
+	}
+	golden(t, "overview.json", o)
+	// Narrowed to a prompt version: only the candidate it judged. From a day: midnight in the configured time zone, so
+	// the candidate that started at 23:35 UTC the day before counts.
+	if ov, _ := api.Overview(ctx, server.OverviewQuery{Since: 7 * 24 * time.Hour, Prompt: "triage/2"}); ov.(webapi.Overview).Totals.Candidates != 1 ||
+		ov.(webapi.Overview).Totals.Findings != 1 || ov.(webapi.Overview).Totals.Signals != 2 {
+		t.Errorf("with triage/2: %+v", ov.(webapi.Overview).Totals)
+	}
+	if ov, _ := api.Overview(ctx, server.OverviewQuery{From: "2026-11-06"}); ov.(webapi.Overview).Totals.Candidates != 3 ||
+		!ov.(webapi.Overview).From.Equal(time.Date(2026, 11, 5, 22, 0, 0, 0, time.UTC)) {
+		t.Errorf("from 2026-11-06: %+v", ov)
+	}
+	if all, _ := api.Overview(ctx, server.OverviewQuery{}); !all.(webapi.Overview).From.Equal(time.Date(2026, 11, 2, 22, 0, 0, 0, time.UTC)) {
+		t.Errorf("all time starts at %v, want the first candidate's midnight", all.(webapi.Overview).From)
+	}
+	if _, err := api.Overview(ctx, server.OverviewQuery{From: "someday"}); !errors.Is(err, server.ErrInvalid) {
+		t.Errorf("a bad date: %v, want server.ErrInvalid", err)
+	}
+
 	// Candidates, newest first: waiting for triage, the finding's, missed; the earlier one with its finding.
 	cands, err := api.Candidates(ctx, 7*24*time.Hour)
 	if err != nil {

@@ -1,0 +1,277 @@
+{
+  "from": "2026-11-03T00:00:00+02:00",
+  "to": "2026-11-06T12:35:00Z",
+  "days": 3.607638888888889,
+  "prompts": [
+    {
+      "prompt": "triage/2",
+      "findings": 1
+    }
+  ],
+  "totals": {
+    "signals": 6,
+    "candidates": 4,
+    "findings": 2,
+    "judged": 2,
+    "anomalies": 1,
+    "would_notify": 1,
+    "notified": 0,
+    "reviewed": 1,
+    "would_notify_reviewed": 0,
+    "would_notify_useful": 0,
+    "to_review": 1
+  },
+  "daily": [
+    {
+      "day": "2026-11-03",
+      "verdicts": {
+        "anomaly": 0,
+        "expected": 1,
+        "inconclusive": 0
+      },
+      "would_notify": 0,
+      "notified": 0,
+      "signals": {},
+      "candidates": 1,
+      "recurring": 1,
+      "tokens": 0
+    },
+    {
+      "day": "2026-11-04",
+      "verdicts": {
+        "anomaly": 0,
+        "expected": 0,
+        "inconclusive": 0
+      },
+      "would_notify": 0,
+      "notified": 0,
+      "signals": {},
+      "candidates": 0,
+      "recurring": 0,
+      "tokens": 0
+    },
+    {
+      "day": "2026-11-05",
+      "verdicts": {
+        "anomaly": 0,
+        "expected": 0,
+        "inconclusive": 0
+      },
+      "would_notify": 0,
+      "notified": 0,
+      "signals": {},
+      "candidates": 0,
+      "recurring": 0,
+      "tokens": 0
+    },
+    {
+      "day": "2026-11-06",
+      "verdicts": {
+        "anomaly": 1,
+        "expected": 0,
+        "inconclusive": 0
+      },
+      "would_notify": 1,
+      "notified": 0,
+      "signals": {
+        "health": 2,
+        "shift": 2,
+        "template": 2
+      },
+      "candidates": 3,
+      "recurring": 1,
+      "tokens": 9760
+    }
+  ],
+  "feedback": {
+    "all": {
+      "useful": 0,
+      "noise": 1,
+      "wrong-cause": 0,
+      "none": 1
+    },
+    "would_notify": {
+      "useful": 0,
+      "noise": 0,
+      "wrong-cause": 0,
+      "none": 1
+    },
+    "by_verdict": {
+      "anomaly": {
+        "useful": 0,
+        "noise": 0,
+        "wrong-cause": 0,
+        "none": 1
+      },
+      "expected": {
+        "useful": 0,
+        "noise": 1,
+        "wrong-cause": 0,
+        "none": 0
+      }
+    },
+    "by_severity": {
+      "info": {
+        "useful": 0,
+        "noise": 1,
+        "wrong-cause": 0,
+        "none": 0
+      },
+      "warning": {
+        "useful": 0,
+        "noise": 0,
+        "wrong-cause": 0,
+        "none": 1
+      }
+    }
+  },
+  "by_prompt": [
+    {
+      "prompt": "triage/2",
+      "findings": 1,
+      "would_notify": 1,
+      "would_notify_per_day": 1,
+      "feedback": {
+        "useful": 0,
+        "noise": 0,
+        "wrong-cause": 0,
+        "none": 1
+      },
+      "tokens": {
+        "median": 9760,
+        "p90": 9760,
+        "count": 1
+      },
+      "tool_calls": {
+        "median": 1,
+        "p90": 1,
+        "count": 1
+      },
+      "time_to_verdict": {
+        "median": 180,
+        "p90": 180,
+        "count": 1
+      },
+      "causes_kept": 1,
+      "causes_dropped": 1
+    }
+  ],
+  "noise": {
+    "signals": [
+      {
+        "name": "container_stopped",
+        "candidates": 2,
+        "findings": 0,
+        "would_notify": 0,
+        "feedback": {
+          "useful": 0,
+          "noise": 0,
+          "wrong-cause": 0,
+          "none": 0
+        }
+      },
+      {
+        "name": "rate",
+        "candidates": 2,
+        "findings": 2,
+        "would_notify": 1,
+        "feedback": {
+          "useful": 0,
+          "noise": 1,
+          "wrong-cause": 0,
+          "none": 1
+        }
+      },
+      {
+        "name": "span_latency",
+        "candidates": 2,
+        "findings": 2,
+        "would_notify": 1,
+        "feedback": {
+          "useful": 0,
+          "noise": 1,
+          "wrong-cause": 0,
+          "none": 1
+        }
+      }
+    ],
+    "entities": [
+      {
+        "name": "container_name=backup host=db1.example.com",
+        "entity": {
+          "container_name": "backup",
+          "host": "db1.example.com"
+        },
+        "candidates": 2,
+        "findings": 0,
+        "would_notify": 0,
+        "feedback": {
+          "useful": 0,
+          "noise": 0,
+          "wrong-cause": 0,
+          "none": 0
+        }
+      },
+      {
+        "name": "container_name=postgres host=db1.example.com",
+        "entity": {
+          "container_name": "postgres",
+          "host": "db1.example.com"
+        },
+        "candidates": 2,
+        "findings": 2,
+        "would_notify": 1,
+        "feedback": {
+          "useful": 0,
+          "noise": 1,
+          "wrong-cause": 0,
+          "none": 1
+        }
+      }
+    ],
+    "problems": [
+      {
+        "fingerprint": "shift/span_latency/service=checkout",
+        "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+        "short_id": "868c954e",
+        "last": "2026-11-06T09:35:00Z",
+        "findings": 2,
+        "would_notify": 1,
+        "feedback": {
+          "useful": 0,
+          "noise": 1,
+          "wrong-cause": 0,
+          "none": 1
+        }
+      }
+    ]
+  },
+  "triage": {
+    "time_to_verdict": {
+      "median": 180,
+      "p90": 180,
+      "count": 1
+    },
+    "tokens": {
+      "median": 0,
+      "p90": 9760,
+      "count": 3
+    },
+    "tool_calls": {
+      "median": 0,
+      "p90": 1,
+      "count": 3
+    },
+    "requests": 2,
+    "total_tokens": 9760,
+    "again": 1,
+    "to_notify": 1,
+    "to_quiet": 0,
+    "verifier": {
+      "causes_kept": 1,
+      "causes_dropped": 1,
+      "citations_added": 0,
+      "severity_lowered": 0
+    }
+  }
+}

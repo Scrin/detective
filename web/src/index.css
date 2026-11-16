@@ -8,6 +8,11 @@
   --chart-expected: #d95926;
   --chart-inconclusive: #199e70;
   --chart-notify: #9085e9;
+  /* Candidates new or recurring take the next two slots, so no hue means two things on the Overview; counts that
+     are one measure each, such as tokens or the signals' small multiples, take a neutral grey. */
+  --chart-new: #c98500;
+  --chart-recurring: #d55181;
+  --chart-neutral: #a1a1aa;
   --status-good: #0ca30c;
   --status-critical: #d03b3b;
   scrollbar-color: var(--color-zinc-700) transparent;
