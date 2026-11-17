@@ -29,6 +29,7 @@ import (
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/testutil"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 	"github.com/Scrin/detective/internal/webapi"
 )
 
@@ -39,7 +40,7 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 // feedback, then checks what the API makes of them.
 func TestAPI(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,12 +267,16 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := si.(webapi.StoreInfo)
-	if info.Rows["candidates"] != 4 || info.Rows["findings"] != 2 || info.Rows["judgements"] != 1 || info.Files["db"] == 0 || info.Days != 7 ||
+	if info.Rows["candidates"] != 4 || info.Rows["findings"] != 2 || info.Rows["judgements"] != 1 || info.Bytes["findings"] == 0 || info.Server == "" || info.Days != 7 ||
 		len(info.Signals) != 3 || info.Signals[2].Name != "span_latency" || info.Signals[2].Candidates != 2 || info.Signals[2].Findings != 2 ||
 		info.Signals[2].WouldNotify != 1 || info.Signals[2].Feedback != (webapi.FeedbackCounts{Noise: 1, None: 1}) {
 		t.Errorf("store = %+v", info)
 	}
-	info.Files = map[string]int64{"db": 4096, "wal": 0} // their sizes vary with SQLite
+	// The server's version and the sizes vary with the PostgreSQL the tests run on.
+	info.Server, info.Database = "18.1", 8_000_000
+	for t := range info.Bytes {
+		info.Bytes[t] = 16384
+	}
 	golden(t, "store.json", info)
 	// Narrowed to a prompt version: only the candidate it judged. From a day: midnight in the configured time zone, so
 	// the candidate that started at 23:35 UTC the day before counts.

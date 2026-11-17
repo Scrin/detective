@@ -2,7 +2,7 @@
 
 Detective watches an LGTM stack (Loki, Grafana, Tempo, Mimir) and reports the few anomalies that matter, each backed by checked evidence. Cheap statistical detectors find the clues, an LLM judges them, and code verifies the LLM's claims before anything is notified through Alertmanager or Grafana annotations.
 
-It is self-hosted: one static binary in a slim multi-arch image, one YAML file, and any OpenAI-compatible LLM endpoint.
+It is self-hosted: one static binary in a slim multi-arch image, one YAML file, a PostgreSQL database for its store, and any OpenAI-compatible LLM endpoint.
 
 **Getting started:** the [quickstart](docs/quickstart.md) sets it up with Docker Compose, and the [configuration reference](docs/configuration.md) describes every setting.
 
@@ -51,9 +51,11 @@ The [quickstart](docs/quickstart.md) runs it with Docker Compose. The image runs
 
 Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/prometheus/detective-rules.yaml): it alerts when Detective stops evaluating, its LLM requests all fail, triage falls behind, its queries fail, it can't write its store or send notifications, Grafana turns its annotations away, it logs errors, someone guesses its password, or the daily cap holds findings back. [`docs/metrics.md`](docs/metrics.md) describes every metric: its labels, their values and what a change in it means. [`deploy/grafana/detective.json`](deploy/grafana/detective.json) is a dashboard of the same metrics: the funnel from signals to notifications, what's detected, correlated and triaged, inside triage (tool calls, endings, the verifier, evidence), LLM use and cost, the logs read per scope, delivery and Detective's own health. It needs only the metrics store.
 
-**Restarts.** Detective saves each signal's baseline history in `/data` (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when `/data` is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB. The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with their findings and annotations. A signal whose state wasn't saved, as after a crash, ends at the stop; when it opens again within 30 minutes, it joins its candidate instead of starting another. Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
+**Restarts.** Detective saves each signal's baseline history in its store (every 6 hours and when it stops), and what it learned of its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two weeks of history from the metrics store and Loki and a day of log lines. History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so is all of it when the store is empty. On a stack with about 1,700 series of two weeks, the saved history is at most about 20 MB. The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with their findings and annotations. A signal whose state wasn't saved, as after a crash, ends at the stop; when it opens again within 30 minutes, it joins its candidate instead of starting another. Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 
-The image runs as UID 65532 with no shell, on amd64 and arm64. It writes only to `/data`, so it runs with a read-only root, no capabilities and no privilege escalation, as the quickstart's Compose file has it; CI runs every image that way. Detective's store in `/data` is readable by its user only. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, run it as your own user (`--user "$(id -u):$(id -g)"`, or `user:` in Compose) and give `/data` a directory that user can write.
+The image runs as UID 65532 with no shell, on amd64 and arm64. It writes nothing to disk, so it runs with a read-only root, no volume, no capabilities and no privilege escalation, as the quickstart's Compose file has it; CI runs every image that way. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, run it as your own user (`--user "$(id -u):$(id -g)"`, or `user:` in Compose).
+
+**The store** is a PostgreSQL database (15 or newer) of Detective's own: candidates, findings, feedback, log templates and the history saved for restarts. Detective creates and updates its tables at start, and waits for the database when it can't reach it. One `detective run` uses a database at a time: a second waits until the first stops. Back the database up as you would any other, with your provider's backups or `pg_dump`; the backups hold evidence, LLM transcripts and people's notes, as the database does. The [configuration reference](docs/configuration.md#store) has the settings.
 
 ## Comparing models and prompts
 
@@ -217,7 +219,7 @@ The UI sends a strict Content Security Policy. Feedback is accepted only as JSON
 
 ## Development
 
-Go 1.27. No Docker needed for tests: the connection tests run in-process TLS servers that demand mTLS, Basic and Bearer auth, and the detection scenarios run against an in-process synthetic stack.
+Go 1.27, and PostgreSQL's server binaries (15 or newer) for the store's tests: they start a throwaway cluster of their own, listening only on a Unix socket, from `initdb` on `PATH` or under `/usr/lib/postgresql/<version>/bin`. To use a running server instead, set `DETECTIVE_TEST_POSTGRES` to a connection string where the tests may create databases, as CI does. No Docker needed for tests: the connection tests run in-process TLS servers that demand mTLS, Basic and Bearer auth, and the detection scenarios run against an in-process synthetic stack.
 
 For a stack to look at, [`deploy/dev/compose.yaml`](deploy/dev/compose.yaml) runs `grafana/otel-lgtm`, `detective inject` pushing a synthetic shop's logs, metrics and traces with a fault every half hour, and Detective watching it. CI runs the same pieces as integration tests: the injector's faults must be found through real Loki queries.
 
@@ -232,7 +234,7 @@ go tool actionlint
 The web UI is a Vite, React, TypeScript and Tailwind project in [`web/`](web/), built to static files that `go build -tags embed` puts into the binary; the image always has it. A plain `go build` has no UI and needs no Node. To work on the UI, run the API over a store and Vite's dev server, which proxies `/api` to it and reloads as you edit:
 
 ```sh
-go run ./cmd/detective serve -data /path/to/data   # the API on server.listen, by default :8080
+go run ./cmd/detective serve -store postgres://…   # the API over a store, on server.listen, by default :8080
 cd web && npm ci && npm run dev                     # the UI at http://localhost:5173
 
 npm run check                  # eslint, prettier, tsc

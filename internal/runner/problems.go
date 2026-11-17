@@ -64,7 +64,7 @@ func (r *Runner) problems(now time.Time) []Problem {
 		add(Problem{
 			Kind: ProblemStoreFailing, Since: f.first, Metric: "detective_store_errors_total",
 			Text: fmt.Sprintf("Store operations fail, the last at %s UTC, for %s: %s. What isn't saved is lost at the next "+
-				"restart; check the disk under data_dir.", f.last.UTC().Format(time.TimeOnly), f.what, f.err),
+				"restart; check the database and the connection to it.", f.last.UTC().Format(time.TimeOnly), f.what, f.err),
 		})
 	}
 	for _, part := range slices.Sorted(maps.Keys(r.failing)) {

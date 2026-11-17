@@ -73,7 +73,7 @@ groups:
           severity: warning
         annotations:
           summary: Detective can't write to its store
-          description: "{{ $labels.instance }} had {{ $value | humanize }} failed store operations in 30 minutes. What it couldn't save, such as candidates and findings, is lost at its next restart. Check the disk under its data_dir."
+          description: "{{ $labels.instance }} had {{ $value | humanize }} failed store operations in 30 minutes. What it couldn't save, such as candidates and findings, is lost at its next restart. Check its database and the connection to it."
 
       - alert: DetectiveAnnotationsOff
         # The gauge is absent when annotations aren't configured, so this fires only when Grafana refused them.

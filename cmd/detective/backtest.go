@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -115,11 +114,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	if logs != nil && len(cfg.Scopes) > 0 {
 		intake = detect.NewIntake(set, logs, cfg.Scopes, mapping)
 		intake.Log = component(logging.Intake)
-		if classes, err := storedClasses(ctx, cfg); err != nil {
-			return err
-		} else if len(classes) > 0 {
+		if classes := storedClasses(ctx, cfg); len(classes) > 0 {
 			intake.SetClasses(classes)
-			fmt.Fprintf(os.Stderr, "using %d template classes from %s\n", len(classes), cfg.DataDir)
+			fmt.Fprintf(os.Stderr, "using %d template classes from the store\n", len(classes))
 		}
 		if *seed > 0 {
 			fmt.Fprintf(os.Stderr, "learning log templates from the %s before -from\n", *seed)
@@ -219,19 +216,23 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	return nil
 }
 
-// storedClasses returns the template classes a live Detective stored in data_dir, if there are any. Backtests
-// don't call the LLM; without stored classes, keywords decide what's an error.
-func storedClasses(ctx context.Context, cfg *config.Config) (map[string]string, error) {
-	path := filepath.Join(cfg.DataDir, "detective.db")
-	if _, err := os.Stat(path); err != nil {
-		return nil, nil //nolint:nilerr // no store yet is fine
+// storedClasses returns the template classes a live Detective stored, when the config has a store. Backtests don't
+// call the LLM; without stored classes, keywords decide what's an error, so a store that can't be read is only
+// worth a line.
+func storedClasses(ctx context.Context, cfg *config.Config) map[string]string {
+	if cfg.Store.URL == "" {
+		return nil
 	}
-	st, err := store.Open(ctx, path)
-	if err != nil {
-		return nil, err
+	st, err := store.Open(ctx, cfg.Store, "backtest")
+	if err == nil {
+		defer st.Close()
+		var classes map[string]string
+		if classes, err = st.Classes(ctx); err == nil {
+			return classes
+		}
 	}
-	defer st.Close()
-	return st.Classes(ctx)
+	fmt.Fprintf(os.Stderr, "not using the template classes in the store: %v\n", err)
+	return nil
 }
 
 type backtest struct {

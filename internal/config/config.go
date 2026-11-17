@@ -49,8 +49,8 @@ type Config struct {
 	Scopes        []Scope        `yaml:"scopes"`
 	// Redact masks what the LLM sees, whatever the scopes; each scope's masks add to it.
 	Redact Redact `yaml:"redact"`
-	// DataDir holds the SQLite database. It must be writable and should outlive the container.
-	DataDir string `yaml:"data_dir"`
+	// Store is the PostgreSQL database Detective keeps its state in.
+	Store Store `yaml:"store"`
 	// SystemCard is an optional Markdown or text file describing the environment for the LLM: services and what
 	// depends on what, schedules such as backups, known noise, what matters most.
 	SystemCard string `yaml:"system_card"`
@@ -310,6 +310,31 @@ func (l Log) validate() error {
 	return nil
 }
 
+// Store is the PostgreSQL database Detective keeps its state in: candidates, findings, feedback, log templates and
+// the history it saved for restarts. One `detective run` uses a database at a time.
+type Store struct {
+	// URL is a libpq connection URL or key=value string. TLS is set in it (sslmode, sslrootcert, sslcert, sslkey), and
+	// the standard PG* environment variables fill in what it leaves out.
+	URL string `yaml:"url"`
+	// PasswordFile holds the password, read for each new connection, so rotating it needs no restart.
+	PasswordFile string `yaml:"password_file"`
+	// MaxConnections caps the connections the store opens. The runner holds one more, for its lock.
+	MaxConnections int `yaml:"max_connections"`
+}
+
+// DefaultMaxConnections is enough for the runner's writes and the web UI's reads not to wait on each other.
+const DefaultMaxConnections = 8
+
+func (s *Store) validate() error {
+	if s.MaxConnections < 1 || s.MaxConnections > 100 {
+		return fmt.Errorf("max_connections: %d is out of range: use 1 to 100", s.MaxConnections)
+	}
+	if s.PasswordFile != "" && s.URL == "" {
+		return errors.New("password_file is set without url")
+	}
+	return nil
+}
+
 // Tracing sends Detective's own traces as OTLP over HTTP (protobuf).
 type Tracing struct {
 	// Endpoint is the OTLP/HTTP base URL, such as https://otlp.example.com; /v1/traces is appended unless it's there.
@@ -469,7 +494,7 @@ func Default() Config {
 	return Config{
 		Timezone: "UTC",
 		Detect:   DefaultDetect(),
-		DataDir:  "/data",
+		Store:    Store{MaxConnections: DefaultMaxConnections},
 		Server:   Server{Listen: ":8080"},
 		Notify: Notify{
 			Shadow: true,
@@ -497,8 +522,18 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// errDataDir is what a config written for an earlier Detective, which kept its store in a directory, gets.
+var errDataDir = errors.New("data_dir is gone: Detective keeps its store in PostgreSQL now. Set store.url instead; " +
+	"docs/configuration.md describes it")
+
 // Parse decodes and validates b. Relative file paths resolve against dir.
 func Parse(b []byte, dir string) (*Config, error) {
+	var old struct {
+		DataDir *string `yaml:"data_dir"`
+	}
+	if yaml.Unmarshal(b, &old) == nil && old.DataDir != nil {
+		return nil, errDataDir
+	}
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
@@ -525,7 +560,9 @@ func (c *Config) setDirectory(dir string) {
 	for i := range c.Alertmanagers {
 		c.Alertmanagers[i].HTTPConfig.SetDirectory(dir)
 	}
-	c.DataDir = pconfig.JoinDir(dir, c.DataDir)
+	if c.Store.PasswordFile != "" {
+		c.Store.PasswordFile = pconfig.JoinDir(dir, c.Store.PasswordFile)
+	}
 	c.Server.setDirectory(dir)
 	if c.SystemCard != "" {
 		c.SystemCard = pconfig.JoinDir(dir, c.SystemCard)
@@ -585,9 +622,7 @@ func (c *Config) Validate() error {
 		add("llm", c.LLM.validate())
 	}
 	add("notify", c.Notify.validate())
-	if c.DataDir == "" {
-		add("data_dir", errors.New("is required"))
-	}
+	add("store", c.Store.validate())
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		add("server.listen", fmt.Errorf("%q isn't host:port, such as :8080: %w", c.Server.Listen, err))
 	} else {

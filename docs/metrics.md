@@ -117,7 +117,7 @@ metrics.
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `detective_store_bytes` | gauge | `file`: `db`, `wal` | The size of the store's files, every 10 minutes |
+| `detective_store_bytes` | gauge | `table`: the store's tables | The size of each table, with its indexes and TOAST, every 10 minutes |
 | `detective_store_rows` | gauge | `table`: the store's tables | Rows in each table, every 10 minutes |
 | `detective_snapshot_bytes` | gauge | `kind`: `baselines`, `log_rates` | The size of what a restart starts from, every 10 minutes |
 | `detective_store_errors_total` | counter | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `read` | Store reads and writes that failed. Any is worth a look: findings may not have been kept |

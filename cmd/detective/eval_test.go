@@ -18,6 +18,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 // judgeLLM answers chat requests as an OpenAI-compatible endpoint would. Model a calls a disk filling an anomaly and
@@ -59,7 +60,8 @@ func TestEval(t *testing.T) {
 	srv := httptest.NewServer(llm)
 	defer srv.Close()
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(dir, "detective.db"))
+	sc := pgtest.Store(t)
+	st, err := store.Open(ctx, sc, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +93,7 @@ func TestEval(t *testing.T) {
 	}
 	st.Close()
 	cfgPath := filepath.Join(dir, "detective.yaml")
-	writeFile(t, cfgPath, fmt.Sprintf("data_dir: %s\nllm: { base_url: %s/v1, model: a, requests_per_minute: 0, features: { tools: native, response_format: json_schema } }\n", dir, srv.URL))
+	writeFile(t, cfgPath, fmt.Sprintf("store: { url: %q }\nllm: { base_url: %s/v1, model: a, requests_per_minute: 0, features: { tools: native, response_format: json_schema } }\n", sc.URL, srv.URL))
 	variants := filepath.Join(dir, "variants.yaml")
 	writeFile(t, variants, "variants:\n  - name: careful\n  - model: b\n")
 
@@ -139,7 +141,7 @@ func writeFile(t *testing.T, path, content string) {
 // candidate as it saw it, and that the current judgement without feedback isn't.
 func TestEvalCasesJudgedAgain(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

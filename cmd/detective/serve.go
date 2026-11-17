@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -26,7 +25,7 @@ import (
 func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := newFlagSet("serve")
 	configPath := configFlag(fs)
-	dataDir := fs.String("data", "", "the directory holding detective.db (default: data_dir from the config)")
+	storeURL := fs.String("store", "", "the store's connection string, such as a copy's (default: store.url from the config)")
 	listen := fs.String("listen", "", "the address to listen on (default: server.listen from the config)")
 	webUI := fs.Bool("web-ui", false, "serve the web UI, as server.web_ui does")
 	if err := fs.Parse(args); err != nil {
@@ -36,8 +35,8 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *dataDir != "" {
-		cfg.DataDir = *dataDir
+	if *storeURL != "" {
+		cfg.Store.URL = *storeURL
 	}
 	if *listen != "" {
 		cfg.Server.Listen = *listen
@@ -49,7 +48,7 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	slog.SetDefault(log)
-	st, err := openStore(ctx, cfg)
+	st, err := openStore(ctx, cfg, "serve")
 	if err != nil {
 		return err
 	}
@@ -80,7 +79,8 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	resolver.Builder(lctx)
 	cancel()
-	fmt.Fprintf(stdout, "Serving %s on %s. Ctrl-C stops.\n", filepath.Join(cfg.DataDir, "detective.db"), srv.Addr())
+	host, database, user := st.Target()
+	fmt.Fprintf(stdout, "Serving the store %s on %s as %s, on %s. Ctrl-C stops.\n", database, host, user, srv.Addr())
 	if cfg.Server.WebUI {
 		how, _ := cfg.Server.WebUIAccess()
 		fmt.Fprintf(stdout, "The web UI is on, protected by %s.\n", how)

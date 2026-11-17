@@ -12,11 +12,13 @@ import (
 // storeDays is how far back the store's per-signal counts reach, for the Status page's table of signals.
 const storeDays = 7
 
-// StoreInfo is what the store holds: the size of its files, its rows and the snapshots a restart starts from; and,
-// for the Status page's table of signals, the candidates each signal took part in over the last Days days, with
-// the feedback their findings got.
+// StoreInfo is what the store holds: the database server's version and the database's size, each table's size and
+// rows, and the snapshots a restart starts from; and, for the Status page's table of signals, the candidates each
+// signal took part in over the last Days days, with the feedback their findings got.
 type StoreInfo struct {
-	Files     map[string]int64 `json:"files"`
+	Server    string           `json:"server"`
+	Database  int64            `json:"database_bytes"`
+	Bytes     map[string]int64 `json:"bytes"`
 	Rows      map[string]int   `json:"rows"`
 	Snapshots map[string]int64 `json:"snapshots"`
 	Days      int              `json:"days"`
@@ -48,5 +50,5 @@ func (a *API) StoreInfo(ctx context.Context) (any, error) {
 		started = append(started, c.Candidate)
 	}
 	signals, _ := sources(started, findings, a.Config.Notify.Alertmanager.MinSeverity)
-	return StoreInfo{Files: st.Files, Rows: st.Rows, Snapshots: st.Snapshots, Days: storeDays, Signals: top(signals, 0)}, nil
+	return StoreInfo{Server: st.Server, Database: st.Database, Bytes: st.Bytes, Rows: st.Rows, Snapshots: st.Snapshots, Days: storeDays, Signals: top(signals, 0)}, nil
 }

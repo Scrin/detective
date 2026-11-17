@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -18,17 +16,12 @@ import (
 	"github.com/Scrin/detective/internal/store"
 )
 
-// openStore opens the store a running Detective keeps in data_dir. SQLite lets both use it at once.
-func openStore(ctx context.Context, cfg *config.Config) (*store.Store, error) {
-	return openStoreAt(ctx, cfg.DataDir)
-}
-
-func openStoreAt(ctx context.Context, dataDir string) (*store.Store, error) {
-	path := filepath.Join(dataDir, "detective.db")
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("no store at %s: run `detective run` first, or set data_dir", path)
+// openStore opens the store a running Detective keeps, for command, which may use it while Detective runs.
+func openStore(ctx context.Context, cfg *config.Config, command string) (*store.Store, error) {
+	if cfg.Store.URL == "" {
+		return nil, fmt.Errorf("%s reads Detective's store: set store.url in the config", command)
 	}
-	return store.Open(ctx, path)
+	return store.Open(ctx, cfg.Store, command)
 }
 
 func runFindings(ctx context.Context, args []string, stdout io.Writer) error {
@@ -43,7 +36,7 @@ func runFindings(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(ctx, cfg)
+	st, err := openStore(ctx, cfg, "findings")
 	if err != nil {
 		return err
 	}
@@ -132,7 +125,7 @@ func runFeedback(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(ctx, cfg)
+	st, err := openStore(ctx, cfg, "feedback")
 	if err != nil {
 		return err
 	}

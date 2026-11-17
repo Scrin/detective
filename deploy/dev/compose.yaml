@@ -1,5 +1,6 @@
 # A development stack: grafana/otel-lgtm (Grafana, Loki, Prometheus, Tempo behind an OpenTelemetry Collector), the
-# injector pushing a synthetic shop's telemetry with a fault every half hour, and Detective watching it.
+# injector pushing a synthetic shop's telemetry with a fault every half hour, and Detective watching it, with its
+# store in PostgreSQL.
 #
 #   docker compose -f deploy/dev/compose.yaml up --build
 #
@@ -24,15 +25,27 @@ services:
     depends_on:
       lgtm: { condition: service_healthy }
 
+  # Detective's store. Detective waits for it when it starts later.
+  postgres:
+    image: postgres:18.7
+    network_mode: service:lgtm
+    environment:
+      POSTGRES_USER: detective
+      POSTGRES_PASSWORD: detective
+      POSTGRES_DB: detective
+    volumes:
+      - detective-db:/var/lib/postgresql
+
   detective:
     build: ../..
     network_mode: service:lgtm
     command: ["run", "--config", "/etc/detective/detective.yaml"]
+    read_only: true
     volumes:
       - ./detective.yaml:/etc/detective/detective.yaml:ro
-      - detective-data:/data
     depends_on:
       inject: { condition: service_started }
+      postgres: { condition: service_started }
 
 volumes:
-  detective-data:
+  detective-db:

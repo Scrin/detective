@@ -7630,7 +7630,7 @@
     {
       "type": "timeseries",
       "title": "Store size",
-      "description": "The store's files, and the snapshots a restart starts from.",
+      "description": "Each of the store's tables, with its indexes, and the snapshots a restart starts from.",
       "id": 79,
       "datasource": {
         "type": "prometheus",
@@ -7648,8 +7648,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (file) (detective_store_bytes{job=\"$job\", instance=~\"$instance\"})",
-          "legendFormat": "{{file}} file",
+          "expr": "max by (table) (detective_store_bytes{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{table}} table",
           "refId": "A",
           "range": true,
           "instant": false

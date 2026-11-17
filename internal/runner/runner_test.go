@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +28,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 // TestResumeLeftOpen restarts with two candidates the earlier run left open: one still active and triaged, one whose
@@ -53,7 +52,7 @@ func TestResumeLeftOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,14 +197,10 @@ func TestCantStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(t.TempDir(), "a-file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cfg := config.Default()
-	cfg.Location, cfg.DataDir = time.UTC, filepath.Join(file, "data") // a directory under a file can't be made
+	cfg.Location = time.UTC // and no store.url
 	if err := Run(t.Context(), &cfg, log, levels); err == nil {
-		t.Fatal("Run started without a data directory")
+		t.Fatal("Run started without a store")
 	}
 	var last map[string]any
 	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -213,8 +208,8 @@ func TestCantStart(t *testing.T) {
 			t.Fatalf("%q: %v", l, err)
 		}
 	}
-	if last["level"] != "CRITICAL" || last["msg"] != "can't start" || !strings.Contains(last["err"].(string), "data_dir") {
-		t.Errorf("last line = %v, want CRITICAL can't start, with the data_dir error", last)
+	if last["level"] != "CRITICAL" || last["msg"] != "can't start" || !strings.Contains(last["err"].(string), "store.url") {
+		t.Errorf("last line = %v, want CRITICAL can't start, with the store.url error", last)
 	}
 	if !strings.Contains(buf.String(), `"msg":"starting"`) || !strings.Contains(buf.String(), `"msg":"configuration"`) {
 		t.Errorf("no starting and configuration lines before it: %s", buf.String())

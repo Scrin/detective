@@ -5,7 +5,10 @@
 # Files (passwords, tokens, certificates) are re-read, so rotating them needs no restart.
 
 timezone: UTC # where your schedules run, for seasonal baselines
-data_dir: /data # the SQLite database; mount a volume so it outlives the container
+store: # PostgreSQL 15 or newer, a database of Detective's own; Detective keeps nothing on disk
+  url: postgres://detective@db.example.com:5432/detective?sslmode=verify-full # TLS settings go in the URL, the libpq way
+  password_file: /run/secrets/postgres_password
+  # max_connections: 8
 # system_card: system-card.md   # optional: your services, what depends on what, schedules, known noise; the LLM reads it
 server:
   listen: ":8080" # /healthz, /metrics, /api and, with web_ui, the web UI

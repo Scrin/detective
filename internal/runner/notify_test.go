@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +28,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 // alertSink is an Alertmanager that refuses alerts while down, and records those it takes.
@@ -70,7 +70,7 @@ func notifyRunner(t *testing.T, sink http.Handler, t0 time.Time) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(context.Background(), pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

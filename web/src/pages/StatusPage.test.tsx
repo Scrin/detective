@@ -80,6 +80,9 @@ describe('StatusPage', () => {
     expect(screen.queryByText('This Detective')).not.toBeInTheDocument()
     const store = (await screen.findByText('The store', { selector: 'h2' })).closest('section')!
     expect(within(store).getByText('judgements')).toBeInTheDocument()
+    expect(within(store).getByText(/PostgreSQL 18\.1/)).toBeInTheDocument()
+    const judgements = within(store).getByText('judgements').closest('tr')!
+    expect(judgements).toHaveTextContent('16.4 kB')
     expect(screen.getByText('span_latency')).toBeInTheDocument()
   })
 

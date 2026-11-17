@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 // TestRejudge follows a host's candidate through its judgements, with the worker played by the test: judged
@@ -49,7 +49,7 @@ func TestRejudge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

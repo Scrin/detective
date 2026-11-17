@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -200,7 +199,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logg
 
 func (r *Runner) run(ctx context.Context) error {
 	cfg := r.cfg
-	attrs := []any{"version", version.String(), "data_dir", cfg.DataDir, "timezone", cfg.Location.String()}
+	attrs := []any{"version", version.String(), "timezone", cfg.Location.String()}
 	if r.levels != nil {
 		level, components := r.levels.State().Effective.Names()
 		attrs = append(attrs, "log_level", level, "log_components", components)
@@ -264,16 +263,11 @@ func (r *Runner) startTracing(ctx context.Context) (*otlp.Provider, error) {
 	return tp, nil
 }
 
-// start opens the store, starts the server and sets up everything the loop needs, in the start span.
+// start starts the server, opens the store and sets up everything the loop needs, in the start span. The server
+// comes first, so /healthz and /metrics answer while the store waits for its database.
 func (r *Runner) start(ctx context.Context) (err error) {
 	cfg := r.cfg
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return fmt.Errorf("data_dir: %w", err)
-	}
-	path := filepath.Join(cfg.DataDir, "detective.db")
-	octx, span := tracing.Start(ctx, "open store")
-	st, err := store.Open(octx, path)
-	tracing.End(span, &err)
+	st, err := store.New(cfg.Store, "run")
 	if err != nil {
 		return err
 	}
@@ -286,12 +280,6 @@ func (r *Runner) start(ctx context.Context) (err error) {
 			_ = st.Close()
 		}
 	}()
-	size := int64(0)
-	if fi, err := os.Stat(path); err == nil {
-		size = fi.Size()
-	}
-	schema, applied := st.Schema()
-	r.logs.store.InfoContext(ctx, "store opened", "path", path, "bytes", size, "schema", schema, "migrations_applied", applied)
 
 	r.m = newMetrics(r.reg)
 	r.m.shadow.Set(flag(cfg.Notify.Shadow))
@@ -326,7 +314,93 @@ func (r *Runner) start(ctx context.Context) (err error) {
 		}
 	}
 
+	octx, span := tracing.Start(ctx, "open store")
+	err = r.openStore(octx)
+	tracing.End(span, &err)
+	if err != nil {
+		return err
+	}
 	return r.setup(ctx)
+}
+
+// Waits while the store can't start: how often to try again at most while the database can't be reached, how often
+// to ask whether another Detective still holds the lock, and how often to log that it's still waiting.
+const (
+	storeRetryMax = 30 * time.Second
+	storeLockPoll = 10 * time.Second
+	storeWaitLog  = 5 * time.Minute
+)
+
+// openStore connects, brings the schema up to date and takes the runner's lock, trying again until it can or ctx
+// ends: a database that's down, or slower to start than Detective, and another Detective still running on it, make
+// the start wait instead of fail.
+func (r *Runner) openStore(ctx context.Context) error {
+	wait := time.Second
+	var logged time.Time
+	for {
+		err := r.st.Migrate(ctx)
+		holder := ""
+		if err == nil {
+			holder, err = r.st.Lock(ctx)
+		}
+		if err == nil && holder == "" {
+			break
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if now := r.clk.Now(); now.Sub(logged) >= storeWaitLog {
+			logged = now
+			if err != nil {
+				r.logs.store.WarnContext(ctx, "store unreachable", "err", err, "retry_in", wait)
+			} else {
+				r.logs.store.Log(ctx, logging.LevelNotice, "waiting for the store", "holder", holder,
+					"reason", "another Detective runs on this database; this one starts when it stops")
+			}
+		}
+		phase := "starting: waiting for the store"
+		if err == nil {
+			phase = "starting: waiting for another Detective on the store to stop"
+		}
+		r.update(func(s *Status) { s.Phase = phase })
+		sleep := storeLockPoll
+		if err != nil {
+			sleep, wait = wait, min(2*wait, storeRetryMax)
+		}
+		if err := r.clk.Sleep(ctx, sleep); err != nil {
+			return err
+		}
+	}
+	r.update(func(s *Status) { s.Phase = "starting" })
+	host, database, user := r.st.Target()
+	schema, applied := r.st.Schema()
+	attrs := []any{"host", host, "database", database, "user", user, "schema", schema, "migrations_applied", applied}
+	if st, err := r.st.Stats(ctx); err == nil {
+		attrs = append(attrs, "server", st.Server, "bytes", st.Database)
+	}
+	r.logs.store.InfoContext(ctx, "store opened", attrs...)
+	return nil
+}
+
+// keepLock checks before each evaluation that this runner still holds the store's lock. If another Detective took
+// it while the lock's connection was down, evaluation waits until that one stops; if the database can't be asked,
+// the evaluation goes ahead, and its writes fail and count as store failures until the database is back.
+func (r *Runner) keepLock(ctx context.Context) error {
+	holder, err := r.st.Lock(ctx)
+	switch {
+	case err != nil:
+		r.storeFailed(ctx, "read", err)
+		return nil
+	case holder == "":
+		return nil
+	}
+	r.logs.store.WarnContext(ctx, "store taken", "holder", holder,
+		"reason", "another Detective took this database's lock while this one's connection was down; waiting for it to stop")
+	if err := r.openStore(ctx); err != nil {
+		return err
+	}
+	r.update(func(s *Status) { s.Phase = "running" })
+	return nil
 }
 
 // stopServer stops the HTTP server, waiting a few seconds for requests in flight.
@@ -518,6 +592,9 @@ func (r *Runner) loop(ctx context.Context) error {
 	for {
 		due := last.Truncate(r.set.Interval).Add(r.set.Interval).Add(lag)
 		if err := r.clk.Sleep(ctx, due.Sub(r.clk.Now())); err != nil {
+			return err
+		}
+		if err := r.keepLock(ctx); err != nil {
 			return err
 		}
 		to := r.clk.Now().Add(-lag)

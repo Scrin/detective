@@ -16,6 +16,7 @@ import (
 
 const full = `
 timezone: Europe/Helsinki
+store: { url: postgres://detective@db.example.com/detective, password_file: secrets/postgres_password }
 sources:
   loki:
     url: https://logs.example.com
@@ -72,6 +73,9 @@ func TestParseFull(t *testing.T) {
 	}
 	if got := cfg.Sources.Prometheus.HTTPConfig.BasicAuth.PasswordFile; got != "/run/secrets/metrics_password" {
 		t.Errorf("absolute password_file changed to %s", got)
+	}
+	if st := cfg.Store; st.PasswordFile != filepath.FromSlash("/etc/detective/secrets/postgres_password") || st.MaxConnections != config.DefaultMaxConnections {
+		t.Errorf("store = %+v, want the password file resolved and the default connections", st)
 	}
 	if !cfg.Sources.Tempo.ViaGrafana() || cfg.Sources.Grafana.OrgID != 1 {
 		t.Errorf("tempo via grafana = %v, org = %d", cfg.Sources.Tempo.ViaGrafana(), cfg.Sources.Grafana.OrgID)
@@ -151,6 +155,10 @@ func TestParseErrors(t *testing.T) {
 		{"redact pattern matching nothing", "redact: { mask_patterns: { user: 'x*' } }\n", "redact: mask_patterns.user"},
 		{"signal with both queries", "custom_signals: [{ name: x, promql: up, logql: 'rate({a=\"b\"}[1m])' }]\n", "either promql or logql"},
 		{"unknown detector", "custom_signals: [{ name: x, promql: up, detectors: [magic] }]\n", `unknown "magic"`},
+		{"data_dir from an earlier Detective", "data_dir: /data\nsources: { prometheus: { url: https://p } }\n", "data_dir is gone: Detective keeps its store in PostgreSQL now. Set store.url"},
+		{"too many connections", "store: { url: postgres://db.example.com/detective, max_connections: 500 }\n", "store: max_connections: 500 is out of range"},
+		{"no connections", "store: { url: postgres://db.example.com/detective, max_connections: 0 }\n", "store: max_connections: 0 is out of range"},
+		{"password without a url", "store: { password_file: pw }\n", "password_file is set without url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := config.Parse([]byte(tc.yaml), ".")

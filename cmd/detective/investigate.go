@@ -12,6 +12,7 @@ import (
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/clock"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -131,7 +132,7 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) (err e
 	}
 	pack.Add(red, "question", "what to look at", fmt.Sprintf("%s, from %s to %s", desc,
 		from.In(cfg.Location).Format("2006-01-02 15:04"), to.In(cfg.Location).Format("2006-01-02 15:04 MST")), false)
-	if err := addKnown(ctx, cfg.DataDir, pack, red, entity, from, to, cfg.Location); err != nil {
+	if err := addKnown(ctx, cfg, pack, red, entity, from, to); err != nil {
 		fmt.Fprintf(os.Stderr, "not using what Detective stored: %v\n", err)
 	}
 	fmt.Fprintf(os.Stderr, "investigating with %s, up to %d rounds of tools\n", cfg.LLM.Model, *rounds)
@@ -166,8 +167,9 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) (err e
 }
 
 // addKnown adds what Detective stored about the window: candidates on the entity, and their findings.
-func addKnown(ctx context.Context, dataDir string, p *agent.Pack, red *redact.Redactor, entity labelFlags, from, to time.Time, loc *time.Location) error {
-	st, err := openStoreAt(ctx, dataDir)
+func addKnown(ctx context.Context, cfg *config.Config, p *agent.Pack, red *redact.Redactor, entity labelFlags, from, to time.Time) error {
+	loc := cfg.Location
+	st, err := openStore(ctx, cfg, "investigate")
 	if err != nil {
 		return err
 	}

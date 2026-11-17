@@ -91,7 +91,7 @@ func TestDecisionsCounted(t *testing.T) {
 		Truncated: map[string]int{"web": 1}, NewTemplates: map[string]int{"web": 3}, Signatures: map[string]int{"oom_killed": 2}, FellBack: 1,
 	}, map[string]time.Time{"web": now.Add(-90 * time.Second)}, now)
 	m.classes([]string{"a", "b", "c"}, map[string]string{"a": "error", "b": "info"})
-	m.stored(store.Stats{Files: map[string]int64{"db": 4096}, Rows: map[string]int{"findings": 7}, Snapshots: map[string]int64{"baselines": 100}})
+	m.stored(store.Stats{Bytes: map[string]int64{"findings": 4096}, Rows: map[string]int{"findings": 7}, Snapshots: map[string]int64{"baselines": 100}})
 	m.observeLLM(t.Context(), "classify", time.Second, &conn.HTTPError{StatusCode: 429})
 
 	for _, c := range []struct {
@@ -111,7 +111,7 @@ func TestDecisionsCounted(t *testing.T) {
 		{m.fellBack, map[string]float64{"": 1}},
 		{m.logReadLag, map[string]float64{`scope="web"`: 90}},
 		{m.classified, map[string]float64{`class="error"`: 1, `class="info"`: 1, `class="unanswered"`: 1}},
-		{m.storeBytes, map[string]float64{`file="db"`: 4096}},
+		{m.storeBytes, map[string]float64{`table="findings"`: 4096}},
 		{m.storeRows, map[string]float64{`table="findings"`: 7}},
 		{m.snapshotBytes, map[string]float64{`kind="baselines"`: 100}},
 		{m.llmErrors, map[string]float64{`class="rate_limited",purpose="classify"`: 1}},

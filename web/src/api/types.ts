@@ -362,9 +362,14 @@ export interface RunnerStats {
   logged: Record<string, number> | null
 }
 
-/** What the store holds, and the candidates each signal took part in over its last days. */
+/**
+ * What the store holds: the database server's version, the database's size and each table's, with their rows; and
+ * the candidates each signal took part in over its last days.
+ */
 export interface StoreInfo {
-  files: Record<string, number>
+  server: string
+  database_bytes: number
+  bytes: Record<string, number>
   rows: Record<string, number>
   snapshots: Record<string, number>
   days: number

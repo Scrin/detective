@@ -438,9 +438,9 @@ function StoreAndLog({ store, st }: { store?: StoreInfo; st?: RunnerStats }) {
       {store ? (
         <>
           <dl className="text-sm">
-            <Row label="Files">
-              {formatBytes(store.files.db ?? 0)}
-              <span className="text-zinc-400">, with {formatBytes(store.files.wal ?? 0)} of write-ahead log</span>
+            <Row label="Database">
+              <span className="text-zinc-400">PostgreSQL {store.server}, </span>
+              {formatBytes(store.database_bytes)}
             </Row>
             <Row label="What a restart starts from">
               <span className="text-zinc-400">baselines </span>
@@ -450,10 +450,14 @@ function StoreAndLog({ store, st }: { store?: StoreInfo; st?: RunnerStats }) {
             </Row>
           </dl>
           <Counts
-            head={['Table', 'Rows']}
+            head={['Table', 'Rows', 'Size']}
             rows={Object.entries(store.rows)
-              .sort((a, b) => b[1] - a[1])
-              .map(([k, v]) => [<span className="font-mono text-zinc-300">{k}</span>, formatCount(v)])}
+              .sort((a, b) => (store.bytes[b[0]] ?? 0) - (store.bytes[a[0]] ?? 0) || b[1] - a[1])
+              .map(([k, v]) => [
+                <span className="font-mono text-zinc-300">{k}</span>,
+                formatCount(v),
+                formatBytes(store.bytes[k] ?? 0),
+              ])}
           />
         </>
       ) : (

@@ -18,16 +18,43 @@ section with comments; this page describes every key.
   loopback or private address, or a name without dots, such as a Compose service's) gets a warning from
   `detective check` and a WARN when `run` starts.
 
-Only `sources.prometheus` is required to run. Everything else adds something, and the defaults are what this page
-lists.
+Only `store.url` and `sources.prometheus` are required to run. Everything else adds something, and the defaults are
+what this page lists.
 
 ## Top level
 
 | Key | Default | What it does |
 |---|---|---|
 | `timezone` | `UTC` | Where the environment's schedules run, as an IANA name such as `Europe/London`. Baselines compare each moment with the same time of day on earlier days in this zone. |
-| `data_dir` | `/data` | Where Detective keeps its SQLite store: candidates, findings, feedback, log templates and the history it saved for restarts. It must be writable and outlive the container. |
 | `system_card` | none | A Markdown or text file about the environment that triage reads: services and what depends on what, schedules such as backups, known noise, what matters most. Redacted like everything else the LLM sees. |
+
+## `store`
+
+The PostgreSQL database Detective keeps its state in: candidates, findings, feedback, log templates and the history
+it saved for restarts. Detective itself keeps nothing on disk, so the container needs no volume; back up the
+database instead. PostgreSQL 15 or newer.
+
+- **A database of its own:** give Detective a database and a role that owns it, reachable only by Detective. It
+  creates and updates its tables when it starts. The database holds evidence, LLM transcripts and people's notes,
+  and so do its backups.
+- **One runner per database:** `detective run` holds a lock on its database while it runs. A second `run` on the
+  same database waits, logging whose the lock is, and starts when the first stops, so a restart that briefly runs
+  the old and the new side by side needs nothing special. `serve`, `findings`, `feedback`, `eval` and `investigate`
+  use the database alongside a running Detective.
+- **Waiting for the database:** when the database can't be reached at start, `run` serves `/healthz` and
+  `/metrics`, logs why, and tries again until it can, instead of exiting.
+- **Moving from an earlier Detective:** a config with `data_dir`, where Detective kept an SQLite store, is refused
+  with what to change.
+
+| Key | Default | What it does |
+|---|---|---|
+| `store.url` | none | The database, as a libpq URL (`postgres://detective@db.example.com:5432/detective?sslmode=verify-full`) or key=value string. TLS is set in it: `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. The standard `PG*` environment variables fill in what it leaves out. Required by `run`, `serve`, `findings`, `feedback` and `eval`; `backtest` and `investigate` use it when it's set. |
+| `store.password_file` | none | A file holding the password, read for each new connection, so rotating it needs no restart. Better than a password in the URL, which ends up wherever the config does. |
+| `store.max_connections` | `8` | The most connections the store opens at once, from 1 to 100. The runner holds one more, for its lock. |
+
+Every connection names itself `detective/<version> <command>` in `application_name`, so the database's own views
+show which Detective is connected, and limits a statement to 30 seconds and a wait for a lock to 10, so a stuck
+database fails a call instead of stalling an evaluation. A URL can set others, such as `statement_timeout=60s`.
 
 ## `server`
 

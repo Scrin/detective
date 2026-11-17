@@ -65,7 +65,7 @@ type evalVariant struct {
 func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := newFlagSet("eval")
 	configPath := configFlag(fs)
-	dataDir := fs.String("data", "", "the directory holding detective.db (default: data_dir from the config)")
+	storeURL := fs.String("store", "", "the store's connection string, such as a copy's (default: store.url from the config)")
 	variantsPath := fs.String("variants", "", "a file of variants to compare: models, endpoints and prompts (default: the config's llm)")
 	runs := fs.Int("runs", 1, "how many times each variant judges each case; more show how much its answers vary")
 	since := fs.Duration("since", 0, "only cases that started within this, such as 720h (default: all)")
@@ -82,8 +82,8 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *dataDir != "" {
-		cfg.DataDir = *dataDir
+	if *storeURL != "" {
+		cfg.Store.URL = *storeURL
 	}
 	var variants []config.EvalVariant
 	switch {
@@ -96,7 +96,7 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	default:
 		return errors.New("the config has no llm section: add one, or give -variants")
 	}
-	st, err := openStore(ctx, cfg)
+	st, err := openStore(ctx, cfg, "eval")
 	if err != nil {
 		return err
 	}

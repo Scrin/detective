@@ -37,8 +37,22 @@ jobs:
       - name: Lint workflows
         run: go tool actionlint
 
+  # The store's tests run on the newest PostgreSQL with everything else, and again on the oldest Detective supports.
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres18:
+        image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5418:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      postgres15:
+        image: postgres:15.20@sha256:2663a9f0fde52de94f5dad3603a1942359f49472f1017c1a6d64f66bfedacb40
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5415:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -47,7 +61,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test
+        env:
+          DETECTIVE_TEST_POSTGRES: postgres://postgres:postgres@127.0.0.1:5418/postgres?sslmode=disable
         run: go test -race -shuffle=on ./...
+      - name: Test the store on PostgreSQL 15
+        env:
+          DETECTIVE_TEST_POSTGRES: postgres://postgres:postgres@127.0.0.1:5415/postgres?sslmode=disable
+        run: go test -race -shuffle=on ./internal/store/... ./internal/runner/...
       - name: Check for vulnerabilities
         run: go tool govulncheck ./...
       - name: Build for amd64 and arm64
@@ -96,6 +116,13 @@ jobs:
       lgtm:
         image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
         ports: ["3000:3000", "3100:3100", "3200:3200", "4318:4318", "9090:9090"]
+      # The store deploy/dev/detective.yaml names.
+      postgres:
+        image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+        env: { POSTGRES_USER: detective, POSTGRES_PASSWORD: detective, POSTGRES_DB: detective }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U detective" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -151,6 +178,12 @@ jobs:
       lgtm:
         image: grafana/otel-lgtm:0.39.0@sha256:4c8056c9c05fcb3c8fd93800e85334bfd79b4d0271b47a54a121a64af41fe1fe
         ports: ["3000:3000", "3100:3100", "3200:3200", "4318:4318", "9090:9090"]
+      postgres:
+        image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+        env: { POSTGRES_USER: detective, POSTGRES_PASSWORD: detective, POSTGRES_DB: detective }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U detective" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -205,9 +238,9 @@ jobs:
             docker run --rm --platform "$platform" "$ref" version
             docker image rm "$ref"
           done
-      # The quickstart's Compose file runs Detective with a read-only root, no capabilities and no privilege
-      # escalation. This runs the image so against the stack: a start, an evaluation, a stop and a restart, all
-      # writing only to the /data volume.
+      # The quickstart's Compose file runs Detective with a read-only root, no volume, no capabilities and no
+      # privilege escalation. This runs the image so against the stack: a start, an evaluation, a stop and a restart
+      # that starts from what the first run saved in the store.
       - name: Run the image read-only
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -221,7 +254,7 @@ jobs:
           trap 'docker logs --tail 100 detective 2>&1 || true' EXIT
           docker run -d --name detective --platform linux/amd64 --network host \
             --read-only --cap-drop ALL --security-opt no-new-privileges \
-            -v detective-data:/data -v "$PWD/deploy/dev/detective.yaml:/etc/detective/detective.yaml:ro" \
+            -v "$PWD/deploy/dev/detective.yaml:/etc/detective/detective.yaml:ro" \
             "$ref" run --config /etc/detective/detective.yaml --log-level debug
           # until <count> <event>: wait up to four minutes for the event to have been logged count times.
           until_logged() {

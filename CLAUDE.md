@@ -6,7 +6,7 @@ A Go service that finds anomalies in LGTM stacks: deterministic detectors produc
 
 ```sh
 go build ./...
-go test -race -shuffle=on ./...
+go test -race -shuffle=on ./...   # the store's tests need PostgreSQL's binaries, or DETECTIVE_TEST_POSTGRES
 golangci-lint run            # v2; config in .golangci.yml
 golangci-lint fmt            # gofumpt + goimports
 go tool govulncheck ./...
@@ -33,7 +33,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/detect`: the signal catalogue (`catalogue.yaml`), the engine and its detectors over metrics and log volume, and the log intake (templates, signatures).
 - `internal/logmine`: the Drain template miner, line preparation and the signature pack.
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
-- `internal/store`: SQLite (CGO-free) with embedded migrations; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
+- `internal/store`: PostgreSQL through pgx, with embedded migrations, and the lock that keeps one `detective run` per database; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
 - `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
 - `internal/runner`: the live loop behind `detective run`, and its metrics.
 - `internal/server`: `/healthz`, `/metrics`, `/api` and, with `server.web_ui`, the web UI on every other path, with optional TLS and auth.
@@ -49,7 +49,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/clock`: real and manual clocks.
 - `internal/logging`: the log levels (TRACE to CRITICAL, with NOTICE), levels per component, and levels changed at runtime that revert.
 - `internal/tracing`: spans of Detective's own work: the tracer, trace context in and out, attribute names. `otlp` sets the SDK up and exports OTLP/HTTP through `internal/conn`, without gRPC; `tracingtest` records spans in tests.
-- `internal/testutil`: a throwaway PKI, guarded HTTPS test servers and fake backends.
+- `internal/testutil`: a throwaway PKI, guarded HTTPS test servers and fake backends; `pgtest` gives each test a PostgreSQL database of its own.
 
 ## Conventions
 
@@ -58,7 +58,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - Every outbound HTTP connection goes through `internal/conn` so it gets `http_config` auth and TLS.
 - Logic takes time from `internal/clock`, never `time.Now()`, so backtests can replay history. Measuring latency is the exception.
 - Config decoding is strict (`KnownFields`). Custom `UnmarshalYAML` methods must use the `func(unmarshal func(any) error) error` signature; yaml.v3's `*yaml.Node` form drops strictness for nested fields.
-- Tests run without network or Docker: use `httptest` with the `internal/testutil` servers and fakes, or `internal/inject` for the detection pipeline.
+- Tests run without network or Docker: use `httptest` with the `internal/testutil` servers and fakes, or `internal/inject` for the detection pipeline. A test that needs the store gets a database from `pgtest` (its package's `TestMain` calls `pgtest.Main`): a throwaway cluster from the PostgreSQL binaries installed here, on a Unix socket, or the server `DETECTIVE_TEST_POSTGRES` names.
 - Detection changes are checked against the scenarios (`internal/inject/scenarios_test.go`) and, before they're kept, a `detective backtest` over real history: count candidates per day and read them.
 - Prompt and verifier changes are checked with `detective backtest -triage N` over real history: read the verdicts and what the verifier dropped. A changed prompt gets a new version (`TriagePrompt`, `ClassifyPrompt`); findings record it.
 - Text sent to the LLM goes through `internal/redact` first, including tool results and entity names.

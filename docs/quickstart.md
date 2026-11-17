@@ -33,6 +33,8 @@ shows what it detects as candidates; to see triage too, uncomment the `llm` bloc
   - Alertmanager: notifications;
   - an OpenAI-compatible LLM endpoint: triage. Without one, Detective still detects and groups signals into
     candidates, but nothing judges them and nothing notifies.
+- **PostgreSQL 15 or newer** for Detective's store: findings, feedback and the history it saves for restarts. The
+  Compose file below runs one; a managed database works too, with its URL in `store.url`.
 - **Docker with Compose.** The image is `ghcr.io/scrin/detective`, for amd64 and arm64.
 
 ## 2. Credentials
@@ -48,8 +50,9 @@ Detective only reads, except for writing Grafana annotations and posting alerts.
 
 Put each secret in a file of its own under `secrets/`. Detective reads them from files, and reads them again when
 they change, so rotating one needs no restart. The image runs as UID 65532, so the files must be readable by it
-(`chmod 644`). For files only you may read, run the container as your own user instead, with a data directory that
-user can write: the README's [Running](../README.md#running) section shows how.
+(`chmod 644`). For files only you may read, run the container as your own user instead: the README's
+[Running](../README.md#running) section shows how. `secrets/postgres_password` is a password of your choosing for the
+store's database, which PostgreSQL sets when it first creates it.
 
 To reach the backends through Grafana instead, with its Viewer token only, give each source a
 `grafana_datasource_uid` instead of a `url`.
@@ -60,6 +63,10 @@ Start with the metrics store alone. `detective.yaml`:
 
 ```yaml
 timezone: Europe/London # where your schedules run: nightly jobs and backups make the usual range by time of day
+
+store: # the Compose file's database, on its own network
+  url: postgres://detective@postgres:5432/detective?sslmode=disable
+  password_file: /run/secrets/postgres_password
 
 sources:
   prometheus:
@@ -75,18 +82,28 @@ services:
   detective:
     image: ghcr.io/scrin/detective:edge # pin a release (v1.2.3) or a build (sha-…) in production
     restart: unless-stopped
-    read_only: true # Detective writes only to /data
+    read_only: true # Detective writes nothing to disk: its state is in the database
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
       - ./detective.yaml:/etc/detective/detective.yaml:ro
       - ./secrets:/run/secrets:ro
-      - detective-data:/data # findings, feedback and saved history: keep it
     ports:
       - "8080:8080"
 
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: detective
+      POSTGRES_DB: detective
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - ./secrets/postgres_password:/run/secrets/postgres_password:ro
+      - detective-db:/var/lib/postgresql # findings, feedback and saved history: keep it, and back it up
+
 volumes:
-  detective-data:
+  detective-db:
 ```
 
 Check every connection:

@@ -32,6 +32,8 @@ func TestPrepare(t *testing.T) {
 		{`commit deadbeefcafe0123 pushed by ops@example.com`, "commit <HEX> pushed by <EMAIL>", ""},
 		// Short hex-looking words survive.
 		{`bad cafe added`, "bad cafe added", ""},
+		// NUL bytes and invalid UTF-8, which the store can't keep as text, become U+FFFD.
+		{"worker \x00crashed \xff", "worker \uFFFDcrashed \uFFFD", ""},
 	} {
 		got := logmine.Prepare(tc.raw)
 		if got.Message != tc.msg || got.Level != tc.level {

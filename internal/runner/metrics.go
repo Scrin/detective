@@ -278,8 +278,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		amPosts: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_alertmanager_posts_total", Help: "Posts of alerts to each Alertmanager, by result: ok or error.",
 		}, []string{"alertmanager", "result"}),
-		storeBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_store_bytes", Help: "The size of the store's files: db and wal."}, []string{"file"}),
-		storeRows:  prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_store_rows", Help: "Rows in each of the store's tables."}, []string{"table"}),
+		storeBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_store_bytes", Help: "The size of each of the store's tables, with its indexes and TOAST.",
+		}, []string{"table"}),
+		storeRows: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_store_rows", Help: "Rows in each of the store's tables."}, []string{"table"}),
 		snapshotBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "detective_snapshot_bytes", Help: "The size of the snapshots a restart starts from, by kind: baselines or log_rates.",
 		}, []string{"kind"}),
@@ -459,8 +461,8 @@ func (m *metrics) classes(asked []string, classes map[string]string) {
 
 // stored sets what the store holds.
 func (m *metrics) stored(st store.Stats) {
-	for file, n := range st.Files {
-		m.storeBytes.WithLabelValues(file).Set(float64(n))
+	for table, n := range st.Bytes {
+		m.storeBytes.WithLabelValues(table).Set(float64(n))
 	}
 	for table, n := range st.Rows {
 		m.storeRows.WithLabelValues(table).Set(float64(n))

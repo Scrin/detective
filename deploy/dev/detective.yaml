@@ -1,7 +1,7 @@
 # Detective against grafana/otel-lgtm, for development, demos and the CI integration tests. Everything is on
 # 127.0.0.1: in compose.yaml the containers share lgtm's network, and in CI the ports are published.
 timezone: UTC
-data_dir: /data # the image provides it; CI creates it
+store: { url: postgres://detective:detective@127.0.0.1:5432/detective?sslmode=disable } # compose.yaml's and CI's
 server: { listen: ":8080", web_ui: true } # the UI needs a build with -tags embed, such as the image
 
 sources:

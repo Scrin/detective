@@ -3,7 +3,6 @@ package runner
 import (
 	"log/slog"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +15,14 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 // TestAlertLinks checks a finding's alert links: its page in the web UI, and its primary signal in Explore, whether
 // its candidate is still open, in memory, or ended, in the store.
 func TestAlertLinks(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "detective.db"))
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

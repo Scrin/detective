@@ -3,21 +3,28 @@ package store_test
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
+// open opens a store on a new database of its own, closed when t ends.
 func open(t *testing.T) *store.Store {
 	t.Helper()
-	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "detective.db"))
+	return openAt(t, pgtest.URL(t))
+}
+
+func openAt(t *testing.T, url string) *store.Store {
+	t.Helper()
+	s, err := store.Open(context.Background(), config.Store{URL: url, MaxConnections: config.DefaultMaxConnections}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,22 +97,42 @@ func TestTemplatesAndCursors(t *testing.T) {
 
 func TestReopenKeepsData(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "detective.db")
-	s, err := store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
+	url := pgtest.URL(t)
+	s := openAt(t, url)
+	if v, applied := s.Schema(); v != 1 || len(applied) != 1 {
+		t.Errorf("schema %d, applied %v: want the first migration applied", v, applied)
 	}
 	if err := s.SetCursor(ctx, "x", time.UnixMilli(5)); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
-	s, err = store.Open(ctx, path)
-	if err != nil {
-		t.Fatalf("reopening (migrations must be idempotent): %v", err)
+	s = openAt(t, url)
+	if v, applied := s.Schema(); v != 1 || len(applied) != 0 {
+		t.Errorf("reopened: schema %d, applied %v: want nothing applied again", v, applied)
 	}
-	defer s.Close()
 	if _, ok, _ := s.Cursor(ctx, "x"); !ok {
 		t.Error("data lost on reopen")
+	}
+}
+
+// TestMigrationsTogether opens one database from several stores at once, as a run and a serve starting together
+// would: the migrations run once, under their lock, and every store opens.
+func TestMigrationsTogether(t *testing.T) {
+	url := pgtest.URL(t)
+	errs := make(chan error, 4)
+	for range 4 {
+		go func() {
+			s, err := store.Open(context.Background(), config.Store{URL: url, MaxConnections: 2}, "test")
+			if err == nil {
+				_ = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range 4 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -230,46 +257,158 @@ func TestSnapshots(t *testing.T) {
 	if _, ok := st.Rows["schema_migrations"]; ok {
 		t.Error("the migrations' own table counted")
 	}
-	if st.Files["db"] == 0 || st.Files["wal"] == 0 {
-		t.Errorf("files = %v, want the database and its WAL", st.Files)
+	if len(st.Bytes) != len(st.Rows) || st.Bytes["snapshots"] == 0 || st.Database == 0 || st.Server == "" {
+		t.Errorf("sizes = %v, database %d, server %q: want every table's size, the database's and the server's version", st.Bytes, st.Database, st.Server)
 	}
 }
 
-// TestStoreIsPrivate creates the database readable by its owner alone, and makes an existing one so, with its WAL.
-func TestStoreIsPrivate(t *testing.T) {
+// TestCleansText stores what logs can hold and PostgreSQL's text can't, NUL bytes and invalid UTF-8, in titles,
+// templates, classes and cases, and finds it again by the same text.
+func TestCleansText(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	check := func(paths ...string) {
-		t.Helper()
-		for _, p := range paths {
-			fi, err := os.Stat(p)
-			if err != nil {
-				t.Errorf("%s: %v", filepath.Base(p), err)
-				continue
-			}
-			if fi.Mode().Perm() != 0o600 {
-				t.Errorf("%s: mode %v", filepath.Base(p), fi.Mode().Perm())
-			}
-		}
-	}
-	fresh := filepath.Join(dir, "fresh.db")
-	st, err := store.Open(ctx, fresh)
-	if err != nil {
+	s := open(t)
+	t0 := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	odd := "disk \x00full on \xffweb1"
+	c := correlate.Candidate{ID: "odd@1", Fingerprint: "fp\x00", Start: t0, Title: odd, Signals: []detect.Signal{{ID: "x", Summary: odd}}}
+	if err := s.SaveCandidate(ctx, c, 0, t0); err != nil {
 		t.Fatal(err)
 	}
-	check(fresh, fresh+"-wal") // SQLite deletes the WAL at the last close, so it's checked while open
-	st.Close()
+	got, err := s.Candidate(ctx, "odd@1")
+	cleaned := "disk \uFFFDfull on \uFFFDweb1"
+	if err != nil || got.Title != cleaned || got.Signals[0].Summary != cleaned {
+		t.Errorf("candidate = %+v, %v: want NUL and the invalid byte as U+FFFD", got, err)
+	}
+	if starts, _ := s.Starts(ctx, t0.Add(-time.Hour)); len(starts["fp\uFFFD"]) != 1 {
+		t.Errorf("starts = %v, want the fingerprint cleaned", starts)
+	}
+	if err := s.SaveTemplates(ctx, []detect.TemplateState{{ID: 1, Template: odd, Path: []string{"#3", "\x00"}, Count: 1}}, []string{"a/\xff#1"}); err != nil {
+		t.Fatal(err)
+	}
+	if ts, known, err := s.Templates(ctx); err != nil || len(ts) != 1 || ts[0].Template != cleaned || known[0] != "a/\uFFFD#1" {
+		t.Errorf("templates = %+v, known %q, %v", ts, known, err)
+	}
+	if err := s.SaveClassifications(ctx, []store.Classification{{Template: odd, Class: "error", Model: "m", Prompt: "p", At: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	if classes, _ := s.Classes(ctx); classes[cleaned] != "error" {
+		t.Errorf("classes = %q", classes)
+	}
+	f := finding.Finding{ID: "odd@1", Fingerprint: "fp", Start: t0, Verdict: agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: odd}}
+	cs := &agent.Case{Candidate: "odd@1", Problems: []string{"quoted \x00 from a log line", `a literal \u0000 stays`}, ToolCalls: 1}
+	if err := s.SaveFinding(ctx, f, cs, t0); err != nil {
+		t.Fatal(err)
+	}
+	_, gotCase, err := s.Finding(ctx, "odd@1")
+	if err != nil || gotCase.Problems[0] != "quoted \uFFFD from a log line" || gotCase.Problems[1] != `a literal \u0000 stays` {
+		t.Errorf("case problems = %q, %v: want the NUL replaced and the escaped text kept", gotCase.Problems, err)
+	}
+	if js, err := s.JudgedBetween(ctx, t0.Add(-time.Hour), t0.Add(time.Hour)); err != nil || len(js) != 1 || len(js[0].Case.Problems) != 2 {
+		t.Errorf("judged = %+v, %v: the database must still read the case", js, err)
+	}
+	if err := s.SetFeedback(ctx, "odd@1", "noise", "note \x00", t0); err != nil {
+		t.Fatal(err)
+	}
+}
 
-	old := filepath.Join(dir, "old.db")
-	for _, p := range []string{old, old + "-wal"} {
-		if err := os.WriteFile(p, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+// TestJudgedBetween summarises each judgement's case in the database: the LLM's usage, the tool calls, the
+// verifier's notes and the causes it kept, with earlier judgements before the current one.
+func TestJudgedBetween(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	f := finding.Finding{ID: "c@1", Fingerprint: "fp", Start: t0, Verdict: agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "first"}}
+	first := &agent.Case{
+		Usage: agent.Usage{Requests: 3, PromptTokens: 900}, ToolCalls: 2, Problems: []string{"dropped a cause"},
+		Verdict: &agent.Verdict{Causes: []agent.Cause{{Text: "a"}, {Text: "b"}}},
 	}
-	st, err = store.Open(ctx, old)
+	if err := s.SaveFinding(ctx, f, first, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetFeedback(ctx, "c@1", "useful", "", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.Judgement, f.Verdict.Title = 2, "second"
+	if err := s.Rejudged(ctx, f, &agent.Case{Usage: agent.Usage{Requests: 1}}, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	js, err := s.JudgedBetween(ctx, t0.Add(-time.Hour), t0.Add(time.Hour))
+	if err != nil || len(js) != 2 {
+		t.Fatalf("judged = %+v, %v", js, err)
+	}
+	if js[0].Seq != 1 || js[0].Verdict.Title != "first" || js[0].Feedback != "useful" || js[0].Case.Usage.PromptTokens != 900 ||
+		js[0].Case.ToolCalls != 2 || len(js[0].Case.Problems) != 1 || js[0].Case.Kept != 2 {
+		t.Errorf("earlier judgement = %+v", js[0])
+	}
+	if js[1].Seq != 0 || js[1].Verdict.Title != "second" || js[1].Feedback != "" || js[1].Case.Usage.Requests != 1 || js[1].Case.Kept != 0 {
+		t.Errorf("current = %+v: want the new judgement, without feedback, and no causes without a verdict", js[1])
+	}
+	earlier, err := s.Judgements(ctx, "c@1")
+	if err != nil || len(earlier) != 1 || earlier[0].Case == nil || earlier[0].Case.ToolCalls != 2 {
+		t.Errorf("judgements = %+v, %v", earlier, err)
+	}
+	if err := s.Rejudged(ctx, finding.Finding{ID: "nope"}, nil, t0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("rejudging a missing finding: %v", err)
+	}
+	if got, ok, err := s.Earliest(ctx); err != nil || ok {
+		t.Errorf("earliest with no candidates = %s, %v, %v", got, ok, err)
+	}
+}
+
+// TestVersion changes with each candidate, finding and feedback, and only then.
+func TestVersion(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	v0, err := s.Version(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(old, old+"-wal")
-	st.Close()
+	if err := s.SaveCandidate(ctx, correlate.Candidate{ID: "c@1", Fingerprint: "fp", Start: t0, Title: "x"}, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	v1, _ := s.Version(ctx)
+	f := finding.Finding{ID: "c@1", Fingerprint: "fp", Start: t0, Verdict: agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "low", Title: "x"}}
+	if err := s.SaveFinding(ctx, f, nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	v2, _ := s.Version(ctx)
+	if err := s.SetFeedback(ctx, "c@1", "noise", "", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	v3, _ := s.Version(ctx)
+	v4, _ := s.Version(ctx)
+	if v0 == v1 || v1 == v2 || v2 == v3 || v3 != v4 {
+		t.Errorf("versions %s, %s, %s, %s, %s: want a change at each write and none without", v0, v1, v2, v3, v4)
+	}
+	if got, ok, err := s.Earliest(ctx); err != nil || !ok || !got.Equal(t0) {
+		t.Errorf("earliest = %s, %v, %v", got, ok, err)
+	}
+}
+
+// TestLock lets one store at a time hold the runner's lock: another sees the holder's name until the first lets go.
+func TestLock(t *testing.T) {
+	ctx := context.Background()
+	url := pgtest.URL(t)
+	first, second := openAt(t, url), openAt(t, url)
+	if holder, err := first.Lock(ctx); err != nil || holder != "" {
+		t.Fatalf("first: holder %q, %v: want the lock", holder, err)
+	}
+	if holder, err := first.Lock(ctx); err != nil || holder != "" {
+		t.Fatalf("first again: holder %q, %v: want it still held", holder, err)
+	}
+	holder, err := second.Lock(ctx)
+	if err != nil || !strings.HasPrefix(holder, "detective/") || !strings.HasSuffix(holder, " test") {
+		t.Fatalf("second: holder %q, %v: want the first's application name", holder, err)
+	}
+	_ = first.Close()
+	if holder, err := second.Lock(ctx); err != nil || holder != "" {
+		t.Errorf("second after the first closed: holder %q, %v: want the lock", holder, err)
+	}
+}
+
+// TestNeedsURL refuses a store without a URL, with the setting to change.
+func TestNeedsURL(t *testing.T) {
+	if _, err := store.New(config.Store{}, "test"); err == nil || !strings.Contains(err.Error(), "store.url") {
+		t.Errorf("err = %v, want one about store.url", err)
+	}
 }

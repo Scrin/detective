@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Levels a line can have. Unknown means nothing in the line says.
@@ -52,8 +53,12 @@ const hexMin = 6
 
 var levelWordRE = regexp.MustCompile(`(?i)^\W*(trace|debug|dbug|info|inf|notice|warn|warning|wrn|error|err|eror|crit|critical|fatal|panic|emerg|alert)\b\W*`)
 
-// Prepare reduces a raw log line to its message and level, and masks the message's variables.
+// Prepare reduces a raw log line to its message and level, and masks the message's variables. NUL bytes and invalid
+// UTF-8 become U+FFFD first, as the store would make of them, so a template reads the same in memory and stored.
 func Prepare(raw string) Line {
+	if !utf8.ValidString(raw) || strings.Contains(raw, "\x00") {
+		raw = strings.ToValidUTF8(strings.ReplaceAll(raw, "\x00", string(utf8.RuneError)), string(utf8.RuneError))
+	}
 	msg, level := extract(strings.TrimSpace(raw))
 	if level == LevelUnknown {
 		if m := levelWordRE.FindStringSubmatch(msg); m != nil {
