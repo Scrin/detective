@@ -49,6 +49,7 @@ type metrics struct {
 	findings         *prometheus.CounterVec
 	rejudgements     *prometheus.CounterVec
 	storeErrors      *prometheus.CounterVec
+	storeSeconds     *prometheus.HistogramVec
 	notifications    *prometheus.CounterVec
 	feedback         *prometheus.CounterVec
 	pendingTriage    prometheus.Gauge
@@ -194,6 +195,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_query_duration_seconds", Help: "How long requests to the metrics store and Loki took, by backend.",
 			Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
 		}, []string{"backend"}),
+		storeSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "detective_store_seconds", Help: "How long store calls took, the web UI's reads included, by what they were about and result.",
+			Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 10},
+		}, []string{"op", "result"}),
 		llmDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "detective_llm_request_duration_seconds", Help: "How long LLM requests took, retries and pacing included, by purpose and result.",
 			Buckets: []float64{1, 2.5, 5, 10, 20, 30, 60, 120, 300},
@@ -337,7 +342,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		m.signalsClosed, m.heldBack, m.signalSeries, m.signalSeconds, m.seriesEvents, m.logReads, m.logReadLag, m.logTruncated,
 		m.templatesCreated, m.classified, m.fellBack, m.unclassifiedOldest, m.signatures, m.lokiHalved, m.links, m.candidateSignals,
 		m.resumed, m.triageWait, m.triageSeconds, m.evidenceItems, m.evidenceMissing, m.packBytes, m.redactions, m.rejudgeChanges,
-		m.llmErrors, m.llmPacing, m.amPosts, m.storeBytes, m.storeRows, m.snapshotBytes,
+		m.llmErrors, m.llmPacing, m.amPosts, m.storeBytes, m.storeRows, m.snapshotBytes, m.storeSeconds,
 	} {
 		f(c)
 	}
@@ -400,6 +405,11 @@ func (m *metrics) llmUsage(purpose string, u agent.Usage, err error) {
 }
 
 // observeQuery is the query layer's Observer. A traced query's duration carries its trace as an exemplar.
+// observeStore records a store call.
+func (m *metrics) observeStore(ctx context.Context, op string, took time.Duration, err error) {
+	observe(ctx, m.storeSeconds.WithLabelValues(op, result(err)), took)
+}
+
 func (m *metrics) observeQuery(ctx context.Context, r query.Request) {
 	result := "ok"
 	if r.Err != nil {

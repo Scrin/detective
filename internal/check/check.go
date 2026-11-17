@@ -40,6 +40,9 @@ func New(cfg *config.Config, clk clock.Clock) *Checker {
 // Run checks every configured connection, one section per connection.
 func (c *Checker) Run(ctx context.Context) *report.Report {
 	rep := &report.Report{Noun: "connection"}
+	if c.cfg.Store.URL != "" {
+		rep.Sections = append(rep.Sections, c.checkStore(ctx))
+	}
 
 	var grafanaRes *report.Section
 	var grafana *conn.Endpoint

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -92,6 +93,9 @@ func TestDecisionsCounted(t *testing.T) {
 	}, map[string]time.Time{"web": now.Add(-90 * time.Second)}, now)
 	m.classes([]string{"a", "b", "c"}, map[string]string{"a": "error", "b": "info"})
 	m.stored(store.Stats{Bytes: map[string]int64{"findings": 4096}, Rows: map[string]int{"findings": 7}, Snapshots: map[string]int64{"baselines": 100}})
+	m.observeStore(t.Context(), store.OpRead, time.Millisecond, nil)
+	m.observeStore(t.Context(), store.OpRead, time.Millisecond, nil)
+	m.observeStore(t.Context(), store.OpCandidate, time.Second, errors.New("connection refused"))
 	m.observeLLM(t.Context(), "classify", time.Second, &conn.HTTPError{StatusCode: 429})
 
 	for _, c := range []struct {
@@ -113,6 +117,7 @@ func TestDecisionsCounted(t *testing.T) {
 		{m.classified, map[string]float64{`class="error"`: 1, `class="info"`: 1, `class="unanswered"`: 1}},
 		{m.storeBytes, map[string]float64{`table="findings"`: 4096}},
 		{m.storeRows, map[string]float64{`table="findings"`: 7}},
+		{m.storeSeconds, map[string]float64{`op="read",result="ok"`: 2, `op="candidate",result="error"`: 1}},
 		{m.snapshotBytes, map[string]float64{`kind="baselines"`: 100}},
 		{m.llmErrors, map[string]float64{`class="rate_limited",purpose="classify"`: 1}},
 	} {

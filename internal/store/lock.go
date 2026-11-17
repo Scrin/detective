@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -38,6 +39,8 @@ func (l *runLock) close() {
 // returns "" while this store holds the lock. While another Detective holds it, it returns that one's application
 // name for the log, and the caller waits and calls again. An error means the database couldn't be asked.
 func (s *Store) Lock(ctx context.Context) (holder string, err error) {
+	ctx, end := s.call(ctx, OpLock, "")
+	defer end(&err)
 	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
 	defer cancel()
 	s.lock.mu.Lock()
@@ -68,15 +71,29 @@ func (s *Store) Lock(ctx context.Context) (holder string, err error) {
 		return "", nil
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	// A bigint advisory lock shows in pg_locks, which lists every database's, as its high half in classid and its low
-	// half in objid. The holder's name can be hidden from other roles; then it's just another Detective.
+	holder, _ = lockHolder(ctx, conn)
+	if holder == "" {
+		holder = "another Detective"
+	}
+	return holder, nil
+}
+
+// lockHolder returns the application name of the Detective that holds the runner's lock on conn's database, or ""
+// when none does. A bigint advisory lock shows in pg_locks, which lists every database's, as its high half in
+// classid and its low half in objid. The holder's name can be hidden from other roles; then it's "a Detective".
+func lockHolder(ctx context.Context, conn *pgx.Conn) (string, error) {
 	var name *string
-	err = conn.QueryRow(ctx, `SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+	err := conn.QueryRow(ctx, `SELECT a.application_name FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
 		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 AND (l.classid::bigint << 32 | l.objid::bigint) = $1
 			AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
 		runLockKey).Scan(&name)
-	if err != nil || name == nil || *name == "" {
-		return "another Detective", nil //nolint:nilerr // the holder's name is only for the log
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", err
+	case name == nil || *name == "":
+		return "a Detective", nil
 	}
 	return *name, nil
 }

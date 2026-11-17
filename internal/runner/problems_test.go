@@ -48,7 +48,8 @@ func TestProblems(t *testing.T) {
 		{Name: "queue_depth", Reason: "no queue_depth series"},
 		{Name: "node_cpu", Reason: "can't check for node_cpu_seconds_total: timeout", Failed: true},
 	}
-	r.plainCredentials = []string{"loki at loki.example.com:3100"}
+	r.plainCredentials = []string{"The credential for loki at loki.example.com:3100 goes over plain HTTP: use an https:// URL, " +
+		"or reach it over a private network."}
 
 	got := r.problems(t0)
 	var kinds []string

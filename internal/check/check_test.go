@@ -14,7 +14,9 @@ import (
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/report"
+	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/testutil"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 )
 
 type env struct {
@@ -459,4 +461,35 @@ sources:
 		!strings.Contains(got[1], "tempo: traces-uid (from links.datasource_uids, in org 2; not checked") {
 		t.Errorf("datasources = %q", got)
 	}
+}
+
+// TestStore checks the store's database step by step: TLS, the database, the server's version, whether Detective's
+// tables are there or can be, and whether a Detective runs on it. It changes nothing.
+func TestStore(t *testing.T) {
+	e := newEnv(t)
+	sc := pgtest.Store(t)
+	cfg := fmt.Sprintf("store: { url: %q }\n", sc.URL)
+	rep := e.run(cfg)
+	want(t, find(t, rep, "store", "database"), report.OK, " as ")
+	want(t, find(t, rep, "store", "version"), report.OK, "PostgreSQL ")
+	want(t, find(t, rep, "store", "tables"), report.OK, "none yet: Detective creates them in schema public when it starts")
+	want(t, find(t, rep, "store", "runner"), report.Info, "no Detective runs on it")
+
+	st, err := store.Open(t.Context(), sc, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if holder, err := st.Lock(t.Context()); err != nil || holder != "" {
+		t.Fatalf("lock: %q, %v", holder, err)
+	}
+	rep = e.run(cfg)
+	want(t, find(t, rep, "store", "tables"), report.OK, "schema 1 in public, current")
+	want(t, find(t, rep, "store", "runner"), report.Info, " run runs on it")
+
+	rep = e.run(fmt.Sprintf("store: { url: %q }\n", pgtest.WithDatabase(sc.URL, "no_such_database")))
+	want(t, find(t, rep, "store", "database"), report.Fail, "create the database")
+
+	rep = e.run(fmt.Sprintf("store: { url: %q }\n", "host="+t.TempDir()+" user=detective dbname=detective"))
+	want(t, find(t, rep, "store", "tcp"), report.Fail, "can't connect to ")
 }

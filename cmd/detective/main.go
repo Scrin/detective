@@ -42,6 +42,7 @@ var commands = []command{
 	{"feedback", "record whether a finding was useful, noise or the wrong cause", runFeedback},
 	{"eval", "judge labelled findings again with other models or prompts, and score them against the labels", runEval},
 	{"serve", "serve the API and web UI over a store, without watching anything", runServe},
+	{"store", "copy the SQLite store of an earlier Detective into store.url", runStore},
 	{"inject", "push a synthetic shop's telemetry with faults to an OTLP endpoint, for demos and tests", runInject},
 	{"version", "print the version", runVersion},
 }

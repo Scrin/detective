@@ -14,18 +14,22 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/version"
 )
 
@@ -49,6 +53,51 @@ type Store struct {
 	version int
 	applied []string
 	lock    runLock
+	// observer hears of every call, for metrics.
+	observer atomic.Pointer[Observer]
+}
+
+// What a store call is about, for its span and its observer. The runner counts store failures by the same names.
+const (
+	OpCandidate       = "candidate"
+	OpFinding         = "finding"
+	OpCursor          = "cursor"
+	OpTemplates       = "templates"
+	OpBaselines       = "baselines"
+	OpClassifications = "classifications"
+	OpRead            = "read"
+	OpLock            = "lock"
+)
+
+// Observer hears of each store call: what it was about (an Op), how long it took and how it ended. A record that
+// isn't there isn't a failure.
+type Observer func(ctx context.Context, op string, took time.Duration, err error)
+
+// Observe sets who hears of every store call from now on.
+func (s *Store) Observe(o Observer) { s.observer.Store(&o) }
+
+// call starts a store call: a client span named after its op, with the database's attributes and never the
+// statements' arguments, and the clock for the observer. end ends both with the call's error.
+func (s *Store) call(ctx context.Context, op, table string) (context.Context, func(*error)) {
+	started := time.Now()
+	attrs := []attribute.KeyValue{
+		tracing.DBSystem.String("postgresql"), tracing.DBNamespace.String(s.conn.Database),
+		tracing.ServerAddress.String(s.conn.Host),
+	}
+	if table != "" {
+		attrs = append(attrs, tracing.DBCollection.String(table))
+	}
+	ctx, span := tracing.Start(ctx, "store "+op, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
+	return ctx, func(errp *error) {
+		err := *errp
+		if errors.Is(err, ErrNotFound) {
+			err = nil
+		}
+		tracing.End(span, &err)
+		if o := s.observer.Load(); o != nil {
+			(*o)(ctx, op, time.Since(started), err)
+		}
+	}
 }
 
 // Open connects to the database cfg names and brings its schema up to date. command names the Detective command in
@@ -192,7 +241,9 @@ type querier interface {
 }
 
 // exec, query and queryRow clean every text argument (clean) before it reaches the database, lookups included, so
-// a value matches whether it was cleaned on the way in or not.
+// a value matches whether it was cleaned on the way in or not. Times go in whole milliseconds, stored and compared
+// alike, as the store always kept them: a finding's start in memory is finer than that, and compared with its own
+// stored start, it must be the same time, not a later one.
 func exec(ctx context.Context, q querier, sql string, args ...any) (pgconn.CommandTag, error) {
 	return q.Exec(ctx, sql, cleanArgs(args)...)
 }
@@ -214,6 +265,14 @@ func cleanArgs(args []any) []any {
 			out := make([]string, len(v))
 			for j, s := range v {
 				out[j] = clean(s)
+			}
+			args[i] = out
+		case time.Time:
+			args[i] = time.UnixMilli(v.UnixMilli())
+		case []time.Time:
+			out := make([]time.Time, len(v))
+			for j, t := range v {
+				out[j] = time.UnixMilli(t.UnixMilli())
 			}
 			args[i] = out
 		}
@@ -281,7 +340,9 @@ type Candidate struct {
 }
 
 // SaveCandidate inserts or updates a candidate. An annotation ID of 0 keeps the stored one.
-func (s *Store) SaveCandidate(ctx context.Context, c correlate.Candidate, annotationID int64, now time.Time) error {
+func (s *Store) SaveCandidate(ctx context.Context, c correlate.Candidate, annotationID int64, now time.Time) (err error) {
+	ctx, end := s.call(ctx, OpCandidate, "candidates")
+	defer end(&err)
 	data, err := doc(c)
 	if err != nil {
 		return err
@@ -301,26 +362,34 @@ func (s *Store) SaveCandidate(ctx context.Context, c correlate.Candidate, annota
 }
 
 // DeleteCandidate removes a candidate, such as one folded into another, whose signals that one now holds.
-func (s *Store) DeleteCandidate(ctx context.Context, id string) error {
-	_, err := exec(ctx, s.pool, `DELETE FROM candidates WHERE id = $1`, id)
+func (s *Store) DeleteCandidate(ctx context.Context, id string) (err error) {
+	ctx, end := s.call(ctx, OpCandidate, "candidates")
+	defer end(&err)
+	_, err = exec(ctx, s.pool, `DELETE FROM candidates WHERE id = $1`, id)
 	return err
 }
 
 // Candidates returns candidates that started from `from` up to `to`, newest first, at most limit.
-func (s *Store) Candidates(ctx context.Context, from, to time.Time, limit int) ([]Candidate, error) {
+func (s *Store) Candidates(ctx context.Context, from, to time.Time, limit int) (_ []Candidate, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	return candidates(query(ctx, s.pool, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
-		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC LIMIT $3`, from, to, limit))
+		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, from, to, limit))
 }
 
 // UntriagedCandidates returns candidates that started from `since` and have no finding, oldest first: those a
 // restart caught waiting for triage.
-func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) ([]Candidate, error) {
+func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) (_ []Candidate, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	return candidates(query(ctx, s.pool, `SELECT c.data, COALESCE(c.annotation_id, 0) FROM candidates c
-		LEFT JOIN findings f ON f.id = c.id WHERE f.id IS NULL AND c.start_at >= $1 ORDER BY c.start_at`, since))
+		LEFT JOIN findings f ON f.id = c.id WHERE f.id IS NULL AND c.start_at >= $1 ORDER BY c.start_at, c.id`, since))
 }
 
 // Candidate returns the candidate with id, or the one whose short ID it is.
-func (s *Store) Candidate(ctx context.Context, id string) (Candidate, error) {
+func (s *Store) Candidate(ctx context.Context, id string) (_ Candidate, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	cs, err := candidates(query(ctx, s.pool, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
 		WHERE id = $1 OR short_id = $1 ORDER BY id = $1 DESC, start_at DESC LIMIT 1`, id))
 	if err != nil {
@@ -333,9 +402,11 @@ func (s *Store) Candidate(ctx context.Context, id string) (Candidate, error) {
 }
 
 // OpenCandidates returns candidates without an end.
-func (s *Store) OpenCandidates(ctx context.Context) ([]Candidate, error) {
+func (s *Store) OpenCandidates(ctx context.Context) (_ []Candidate, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	return candidates(query(ctx, s.pool, `SELECT data, COALESCE(annotation_id, 0) FROM candidates
-		WHERE end_at IS NULL ORDER BY start_at`))
+		WHERE end_at IS NULL ORDER BY start_at, id`))
 }
 
 func candidates(rows pgx.Rows, err error) ([]Candidate, error) {
@@ -359,7 +430,9 @@ func candidates(rows pgx.Rows, err error) ([]Candidate, error) {
 }
 
 // Starts returns the start times of candidates since `since`, by fingerprint, for recurrence.
-func (s *Store) Starts(ctx context.Context, since time.Time) (map[string][]time.Time, error) {
+func (s *Store) Starts(ctx context.Context, since time.Time) (_ map[string][]time.Time, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `SELECT fingerprint, start_at FROM candidates WHERE start_at >= $1 ORDER BY start_at`, since)
 	if err != nil {
 		return nil, err
@@ -379,7 +452,9 @@ func (s *Store) Starts(ctx context.Context, since time.Time) (map[string][]time.
 
 // SaveTemplates replaces the stored template catalogue and known set with the intake's, in one transaction of two
 // statements however many there are: each table's rows go as arrays.
-func (s *Store) SaveTemplates(ctx context.Context, templates []detect.TemplateState, known []string) error {
+func (s *Store) SaveTemplates(ctx context.Context, templates []detect.TemplateState, known []string) (err error) {
+	ctx, end := s.call(ctx, OpTemplates, "templates")
+	defer end(&err)
 	// One row per ID, the last given: an upsert can't change a row twice in one statement.
 	byID := make(map[int]int, len(templates))
 	for i, t := range templates {
@@ -426,7 +501,14 @@ func (s *Store) inTx(ctx context.Context, f func(pgx.Tx) error) error {
 }
 
 // SaveSnapshots replaces the snapshots whose names start with prefix with snaps, in one transaction.
-func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect.Snapshot, now time.Time) error {
+func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect.Snapshot, now time.Time) (err error) {
+	// The log intake's rates go with its templates; the runner counts their failures as the templates'.
+	op := OpTemplates
+	if prefix == detect.BaselinePrefix {
+		op = OpBaselines
+	}
+	ctx, end := s.call(ctx, op, "snapshots")
+	defer end(&err)
 	names := make([]string, 0, len(snaps))
 	fingerprints := make([]string, 0, len(snaps))
 	until := make([]time.Time, 0, len(snaps))
@@ -450,7 +532,9 @@ func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect
 }
 
 // Snapshots returns the snapshots whose names start with prefix.
-func (s *Store) Snapshots(ctx context.Context, prefix string) ([]detect.Snapshot, error) {
+func (s *Store) Snapshots(ctx context.Context, prefix string) (_ []detect.Snapshot, err error) {
+	ctx, end := s.call(ctx, OpRead, "snapshots")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `SELECT name, fingerprint, until_at, data FROM snapshots WHERE starts_with(name, $1) ORDER BY name`, prefix)
 	if err != nil {
 		return nil, err
@@ -468,7 +552,9 @@ func (s *Store) Snapshots(ctx context.Context, prefix string) ([]detect.Snapshot
 }
 
 // Templates returns the stored template catalogue and known set.
-func (s *Store) Templates(ctx context.Context) ([]detect.TemplateState, []string, error) {
+func (s *Store) Templates(ctx context.Context) (_ []detect.TemplateState, _ []string, err error) {
+	ctx, end := s.call(ctx, OpRead, "templates")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `SELECT id, template, path, count FROM templates ORDER BY id`)
 	if err != nil {
 		return nil, nil, err
@@ -501,13 +587,17 @@ func (s *Store) Templates(ctx context.Context) ([]detect.TemplateState, []string
 }
 
 // SaveFinding inserts or updates a finding. The case is stored when it's given and kept otherwise.
-func (s *Store) SaveFinding(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) error {
+func (s *Store) SaveFinding(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) (err error) {
+	ctx, end := s.call(ctx, OpFinding, "findings")
+	defer end(&err)
 	return saveFinding(ctx, s.pool, f, cs, now)
 }
 
 // Rejudged stores f, a later judgement of a stored finding, with its case. The judgement it replaces moves to the
 // finding's earlier judgements, with its case and the feedback it got; the new one starts without feedback.
-func (s *Store) Rejudged(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) error {
+func (s *Store) Rejudged(ctx context.Context, f finding.Finding, cs *agent.Case, now time.Time) (err error) {
+	ctx, end := s.call(ctx, OpFinding, "findings")
+	defer end(&err)
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := exec(ctx, tx, `
 			INSERT INTO judgements (finding, seq, data, case_json, feedback, feedback_note, feedback_at, replaced_at)
@@ -534,7 +624,9 @@ type Judgement struct {
 }
 
 // Judgements returns the earlier judgements of the finding with id, oldest first. The current one is the finding.
-func (s *Store) Judgements(ctx context.Context, id string) ([]Judgement, error) {
+func (s *Store) Judgements(ctx context.Context, id string) (_ []Judgement, err error) {
+	ctx, end := s.call(ctx, OpRead, "judgements")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `SELECT data, case_json, feedback, feedback_note, feedback_at FROM judgements
 		WHERE finding = $1 ORDER BY seq`, id)
 	if err != nil {
@@ -584,7 +676,9 @@ func saveFinding(ctx context.Context, q querier, f finding.Finding, cs *agent.Ca
 }
 
 // Finding returns the finding with id, or the one whose short ID it is, with its case.
-func (s *Store) Finding(ctx context.Context, id string) (finding.Finding, *agent.Case, error) {
+func (s *Store) Finding(ctx context.Context, id string) (_ finding.Finding, _ *agent.Case, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
 	row := queryRow(ctx, s.pool, `SELECT data, case_json, feedback, feedback_note, feedback_at FROM findings
 		WHERE id = $1 OR short_id = $1 ORDER BY id = $1 DESC, start_at DESC LIMIT 1`, id)
 	f, caseJSON, err := scanFinding(row)
@@ -607,13 +701,17 @@ func (s *Store) Finding(ctx context.Context, id string) (finding.Finding, *agent
 var ErrNotFound = errors.New("not found")
 
 // Findings returns findings that started from `from` up to `to`, newest first, at most limit, without their cases.
-func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) ([]finding.Finding, error) {
+func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) (_ []finding.Finding, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
 	return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings
-		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC LIMIT $3`, from, to, limit))
+		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, from, to, limit))
 }
 
 // FindingOf returns the finding of the candidate with id, without its case.
-func (s *Store) FindingOf(ctx context.Context, id string) (finding.Finding, error) {
+func (s *Store) FindingOf(ctx context.Context, id string) (_ finding.Finding, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
 	fs, err := findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings WHERE id = $1`, id))
 	if err != nil {
 		return finding.Finding{}, err
@@ -626,12 +724,14 @@ func (s *Store) FindingOf(ctx context.Context, id string) (finding.Finding, erro
 
 // PastFindings returns the findings with any of fingerprints that started before `before`, newest first, at most
 // limit.
-func (s *Store) PastFindings(ctx context.Context, fingerprints []string, before time.Time, limit int) ([]finding.Finding, error) {
+func (s *Store) PastFindings(ctx context.Context, fingerprints []string, before time.Time, limit int) (_ []finding.Finding, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
 	if len(fingerprints) == 0 {
 		return nil, nil
 	}
 	return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings
-		WHERE fingerprint = ANY($1) AND start_at < $2 ORDER BY start_at DESC LIMIT $3`, fingerprints, before, limit))
+		WHERE fingerprint = ANY($1) AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, fingerprints, before, limit))
 }
 
 func findings(rows pgx.Rows, err error) ([]finding.Finding, error) {
@@ -679,7 +779,9 @@ func setFeedback(f *finding.Finding, feedback, note *string, at *time.Time) {
 }
 
 // SetFeedback records a person's feedback on a finding.
-func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at time.Time) error {
+func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at time.Time) (err error) {
+	ctx, end := s.call(ctx, OpFinding, "findings")
+	defer end(&err)
 	tag, err := exec(ctx, s.pool, `UPDATE findings SET feedback = $1, feedback_note = $2, feedback_at = $3 WHERE id = $4`,
 		feedback, note, at, id)
 	if err != nil {
@@ -701,7 +803,9 @@ type Classification struct {
 }
 
 // SaveClassifications stores template classes, replacing earlier ones for the same text, in one statement.
-func (s *Store) SaveClassifications(ctx context.Context, cs []Classification) error {
+func (s *Store) SaveClassifications(ctx context.Context, cs []Classification) (err error) {
+	ctx, end := s.call(ctx, OpClassifications, "classifications")
+	defer end(&err)
 	// One row per template, the last given: an upsert can't change a row twice in one statement.
 	last := make(map[string]int, len(cs))
 	for i, c := range cs {
@@ -716,7 +820,7 @@ func (s *Store) SaveClassifications(ctx context.Context, cs []Classification) er
 		templates, classes, models, prompts, ats = append(templates, c.Template), append(classes, c.Class), append(models, c.Model),
 			append(prompts, c.Prompt), append(ats, c.At)
 	}
-	_, err := exec(ctx, s.pool, `
+	_, err = exec(ctx, s.pool, `
 		INSERT INTO classifications (template, class, model, prompt, classified_at)
 		SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[])
 		ON CONFLICT (template) DO UPDATE SET class = excluded.class, model = excluded.model, prompt = excluded.prompt,
@@ -726,7 +830,9 @@ func (s *Store) SaveClassifications(ctx context.Context, cs []Classification) er
 }
 
 // Classes returns every stored template class, by template text.
-func (s *Store) Classes(ctx context.Context) (map[string]string, error) {
+func (s *Store) Classes(ctx context.Context) (_ map[string]string, err error) {
+	ctx, end := s.call(ctx, OpRead, "classifications")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `SELECT template, class FROM classifications`)
 	if err != nil {
 		return nil, err
@@ -745,6 +851,8 @@ func (s *Store) Classes(ctx context.Context) (map[string]string, error) {
 
 // Cursor returns a named time, such as how far evaluation got. ok is false when it was never set.
 func (s *Store) Cursor(ctx context.Context, name string) (t time.Time, ok bool, err error) {
+	ctx, end := s.call(ctx, OpRead, "cursors")
+	defer end(&err)
 	err = queryRow(ctx, s.pool, `SELECT t FROM cursors WHERE name = $1`, name).Scan(&t)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
@@ -756,8 +864,10 @@ func (s *Store) Cursor(ctx context.Context, name string) (t time.Time, ok bool, 
 }
 
 // SetCursor stores a named time.
-func (s *Store) SetCursor(ctx context.Context, name string, t time.Time) error {
-	_, err := exec(ctx, s.pool, `INSERT INTO cursors (name, t) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET t = excluded.t`, name, t)
+func (s *Store) SetCursor(ctx context.Context, name string, t time.Time) (err error) {
+	ctx, end := s.call(ctx, OpCursor, "cursors")
+	defer end(&err)
+	_, err = exec(ctx, s.pool, `INSERT INTO cursors (name, t) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET t = excluded.t`, name, t)
 	return err
 }
 
@@ -773,7 +883,9 @@ type Stats struct {
 }
 
 // Stats counts what the store holds.
-func (s *Store) Stats(ctx context.Context) (Stats, error) {
+func (s *Store) Stats(ctx context.Context) (_ Stats, err error) {
+	ctx, end := s.call(ctx, OpRead, "")
+	defer end(&err)
 	out := Stats{Bytes: map[string]int64{}, Rows: map[string]int{}, Snapshots: map[string]int64{}}
 	if err := s.pool.QueryRow(ctx, `SELECT split_part(current_setting('server_version'), ' ', 1), pg_database_size(current_database())`).
 		Scan(&out.Server, &out.Database); err != nil {
@@ -843,7 +955,9 @@ const caseSummary = `%[1]s->'usage', COALESCE((%[1]s->>'tool_calls')::int, 0), %
 
 // JudgedBetween returns the findings that started from `from` up to `to`, with their earlier judgements, each with
 // a summary of its case: per finding, its earlier judgements oldest first, then the finding.
-func (s *Store) JudgedBetween(ctx context.Context, from, to time.Time) ([]Judged, error) {
+func (s *Store) JudgedBetween(ctx context.Context, from, to time.Time) (_ []Judged, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
 	rows, err := query(ctx, s.pool, `
 		SELECT data, feedback, feedback_note, feedback_at, 0 AS seq, start_at, id, 1 AS current, `+fmt.Sprintf(caseSummary, "case_json")+`
 			FROM findings WHERE start_at >= $1 AND start_at < $2
@@ -887,7 +1001,9 @@ func (s *Store) JudgedBetween(ctx context.Context, from, to time.Time) ([]Judged
 }
 
 // Earliest returns when the first candidate started, or false when there is none.
-func (s *Store) Earliest(ctx context.Context) (time.Time, bool, error) {
+func (s *Store) Earliest(ctx context.Context) (_ time.Time, _ bool, err error) {
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
 	var t *time.Time
 	if err := s.pool.QueryRow(ctx, `SELECT min(start_at) FROM candidates`).Scan(&t); err != nil || t == nil {
 		return time.Time{}, false, err
@@ -897,10 +1013,12 @@ func (s *Store) Earliest(ctx context.Context) (time.Time, bool, error) {
 
 // Version changes whenever a candidate or finding is stored or changed, feedback included, so what's computed from
 // them can be kept until then.
-func (s *Store) Version(ctx context.Context) (string, error) {
+func (s *Store) Version(ctx context.Context) (_ string, err error) {
+	ctx, end := s.call(ctx, OpRead, "")
+	defer end(&err)
 	var nc, nf int64
 	var mc, mf, fb *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT
+	err = s.pool.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM candidates), (SELECT max(updated_at) FROM candidates),
 		(SELECT count(*) FROM findings), (SELECT max(updated_at) FROM findings), (SELECT max(feedback_at) FROM findings)`).
 		Scan(&nc, &mc, &nf, &mf, &fb)

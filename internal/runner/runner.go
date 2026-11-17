@@ -282,6 +282,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	}()
 
 	r.m = newMetrics(r.reg)
+	st.Observe(r.m.observeStore)
 	r.m.shadow.Set(flag(cfg.Notify.Shadow))
 	r.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "detective_healthy", Help: "1 while /healthz answers healthy."},
 		func() float64 { return flag(r.checkHealth() == nil) }))
@@ -805,11 +806,26 @@ func (r *Runner) warnPlainCredentials(eps *conn.Endpoints) {
 	}
 	for _, t := range ts {
 		if conn.PlainCredential(t.u, t.hc) {
-			r.plainCredentials = append(r.plainCredentials, t.name+" at "+t.u.Host)
+			r.plainCredentials = append(r.plainCredentials, fmt.Sprintf("The credential for %s at %s goes over plain HTTP: "+
+				"use an https:// URL, or reach it over a private network.", t.name, t.u.Host))
 			r.log.Warn("credential over plain HTTP", "endpoint", t.name, "host", t.u.Host,
 				"hint", "use an https:// URL, or reach it over a private network")
 		}
 	}
+	if host := r.st.PlainCredential(); host != "" {
+		how := storeTLS[r.st.TLS()]
+		r.plainCredentials = append(r.plainCredentials, fmt.Sprintf("The store's password goes to %s %s, readable on the way: "+
+			"use sslmode=verify-full, or reach the database over a private network.", host, how))
+		r.logs.store.Warn("store password without verified TLS", "host", host, "tls", r.st.TLS(),
+			"hint", "use sslmode=verify-full, or reach the database over a private network")
+	}
+}
+
+// storeTLS says how a password goes to the store, by the store's TLS mode, where that isn't safe on an open network.
+var storeTLS = map[string]string{
+	store.TLSNone:       "without TLS",
+	store.TLSOptional:   "over TLS only when the server offers it",
+	store.TLSUnverified: "over TLS to any server that answers",
 }
 
 // recheckEvery is how often the signals skipped for want of their metric are checked again. One whose check failed

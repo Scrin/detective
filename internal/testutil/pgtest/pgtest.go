@@ -74,7 +74,7 @@ func URL(t testing.TB) string {
 			t.Errorf("pgtest: %v", err)
 		}
 	})
-	return withDatabase(admin, name)
+	return WithDatabase(admin, name)
 }
 
 // Store returns the store settings of a new, empty database for t, dropped when t ends.
@@ -94,8 +94,8 @@ func run(ctx context.Context, sql string) error {
 	return err
 }
 
-// withDatabase is the connection string s with its database replaced by name.
-func withDatabase(s, name string) string {
+// WithDatabase is the connection string s with its database replaced by name.
+func WithDatabase(s, name string) string {
 	if strings.HasPrefix(s, "postgres://") || strings.HasPrefix(s, "postgresql://") {
 		u, err := url.Parse(s)
 		if err == nil {
@@ -109,7 +109,7 @@ func withDatabase(s, name string) string {
 // start finds the server: the one Env names, or a throwaway cluster it starts.
 func start() (string, func(), error) {
 	if s := os.Getenv(Env); s != "" {
-		return withDatabase(s, "postgres"), nil, nil
+		return WithDatabase(s, "postgres"), nil, nil
 	}
 	bin, err := binaries()
 	if err != nil {

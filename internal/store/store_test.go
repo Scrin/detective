@@ -3,9 +3,13 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
@@ -14,6 +18,7 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/testutil/pgtest"
+	"github.com/Scrin/detective/internal/tracing/tracingtest"
 )
 
 // open opens a store on a new database of its own, closed when t ends.
@@ -410,5 +415,77 @@ func TestLock(t *testing.T) {
 func TestNeedsURL(t *testing.T) {
 	if _, err := store.New(config.Store{}, "test"); err == nil || !strings.Contains(err.Error(), "store.url") {
 		t.Errorf("err = %v, want one about store.url", err)
+	}
+}
+
+// TestObservedCalls makes each store call a span named after what it's about, with the database's attributes, and
+// tells the observer how it went: a record that isn't there is no failure.
+func TestObservedCalls(t *testing.T) {
+	ctx := context.Background()
+	rec := tracingtest.Record(t)
+	s := open(t)
+	type call struct {
+		op  string
+		err error
+	}
+	var mu sync.Mutex
+	var calls []call
+	s.Observe(func(_ context.Context, op string, _ time.Duration, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, call{op, err})
+	})
+	t0 := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	if err := s.SaveCandidate(ctx, correlate.Candidate{ID: "c@1", Fingerprint: "fp", Start: t0, Title: "x"}, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Finding(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing finding: %v", err)
+	}
+	if err := s.SaveSnapshots(ctx, detect.BaselinePrefix, nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{{store.OpCandidate, nil}, {store.OpRead, nil}, {store.OpBaselines, nil}}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Errorf("call %d = %v, want %v", i, calls[i], want[i])
+		}
+	}
+	spans := tracingtest.Named(rec, "store candidate")
+	if len(spans) != 1 || tracingtest.Attr(spans[0], "db.system.name") != "postgresql" ||
+		tracingtest.Attr(spans[0], "db.collection.name") != "candidates" || tracingtest.Attr(spans[0], "db.namespace") == "" {
+		t.Errorf("spans = %v", spans)
+	}
+	if read := tracingtest.Named(rec, "store read"); len(read) != 1 || read[0].Status().Code == codes.Error {
+		t.Errorf("the missing finding's span = %v, want one without an error", read)
+	}
+}
+
+// TestTimesInMilliseconds stores and compares times in whole milliseconds, as the store always has: a finding isn't
+// earlier than itself because its start in memory is finer than the stored one.
+func TestTimesInMilliseconds(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	start := time.Date(2026, 11, 16, 19, 50, 37, 588_850_123, time.UTC)
+	for i, at := range []time.Time{start.Add(-time.Hour), start} {
+		f := finding.Finding{ID: fmt.Sprintf("c@%d", i), Fingerprint: "fp", Start: at, Verdict: agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "low", Title: "x"}}
+		if err := s.SaveFinding(ctx, f, nil, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveCandidate(ctx, correlate.Candidate{ID: f.ID, Fingerprint: "fp", Start: at, Title: "x"}, 0, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if past, err := s.PastFindings(ctx, []string{"fp"}, start, 10); err != nil || len(past) != 1 || past[0].ID != "c@0" {
+		t.Errorf("past = %+v, %v: want only the earlier one, not the finding itself", past, err)
+	}
+	if got, _ := s.Candidates(ctx, start, start.Add(time.Minute), 10); len(got) != 1 || got[0].ID != "c@1" {
+		t.Errorf("candidates from its start = %+v, want it", got)
+	}
+	if got, _ := s.Findings(ctx, start.Add(-time.Hour), start, 10); len(got) != 1 || got[0].ID != "c@0" {
+		t.Errorf("findings up to its start = %+v, want only the earlier one", got)
 	}
 }

@@ -134,11 +134,8 @@ func (r *Runner) problems(now time.Time) []Problem {
 			})
 		}
 	}
-	for _, c := range r.plainCredentials {
-		add(Problem{
-			Kind: ProblemPlainCredential,
-			Text: fmt.Sprintf("The credential for %s goes over plain HTTP: use an https:// URL, or reach it over a private network.", c),
-		})
+	for _, text := range r.plainCredentials {
+		add(Problem{Kind: ProblemPlainCredential, Text: text})
 	}
 	return ps
 }

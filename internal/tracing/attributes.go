@@ -33,9 +33,12 @@ const (
 	Via           = attribute.Key("detective.via")
 )
 
-// OpenTelemetry's semantic conventions for HTTP, and those for generative AI (gen_ai.*), which are still in
-// development; https://opentelemetry.io/docs/specs/semconv/gen-ai/.
+// OpenTelemetry's semantic conventions for HTTP and databases, and those for generative AI (gen_ai.*), which are
+// still in development; https://opentelemetry.io/docs/specs/semconv/gen-ai/.
 const (
+	DBSystem       = attribute.Key("db.system.name")
+	DBNamespace    = attribute.Key("db.namespace")
+	DBCollection   = attribute.Key("db.collection.name")
 	HTTPMethod     = attribute.Key("http.request.method")
 	HTTPStatus     = attribute.Key("http.response.status_code")
 	HTTPRoute      = attribute.Key("http.route")

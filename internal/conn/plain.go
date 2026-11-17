@@ -18,7 +18,15 @@ func PlainCredential(u *url.URL, hc pconfig.HTTPClientConfig) bool {
 	if hc.BasicAuth == nil && hc.Authorization == nil && hc.OAuth2 == nil && hc.BearerToken == "" && hc.BearerTokenFile == "" {
 		return false
 	}
-	host := u.Hostname()
+	return BeyondPrivateNetwork(u.Hostname())
+}
+
+// BeyondPrivateNetwork reports whether host may be beyond a private network: anything but a loopback, private or
+// link-local address, a name without dots, such as a container's on a Docker network, or a Unix socket's path.
+func BeyondPrivateNetwork(host string) bool {
+	if strings.HasPrefix(host, "/") {
+		return false
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
 	}
