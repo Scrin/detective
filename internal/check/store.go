@@ -141,6 +141,9 @@ func storeFailure(err error, host string) report.Item {
 			Hint: "create the database, owned by Detective's role, or fix its name in store.url",
 		}
 	case errors.As(err, &op) && op.Op == "dial":
+		if op.Addr != nil {
+			host = op.Addr.String()
+		}
 		return report.Item{
 			Name: stepTCP, Status: report.Fail, Detail: fmt.Sprintf("can't connect to %s: %v", host, op.Err),
 			Hint: "check the host and port in store.url, and that PostgreSQL listens there and lets this host through",

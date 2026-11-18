@@ -183,6 +183,14 @@ func TestExampleConfig(t *testing.T) {
 	if cfg.Sources.Loki.HTTPConfig.TLSConfig.CertFile != "/run/secrets/loki-client.crt" || len(cfg.Alertmanagers) != 2 {
 		t.Errorf("example config = %+v", cfg)
 	}
+	// The development stack's config, which compose.yaml and CI's integration and image jobs run.
+	dev, err := config.Load("../../deploy/dev/detective.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.Store.URL == "" || dev.Sources.Loki == nil {
+		t.Errorf("dev config = %+v", dev)
+	}
 }
 
 // The shipped alert rules for Detective itself are well-formed: a group of named rules, each with an expression
