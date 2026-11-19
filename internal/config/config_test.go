@@ -155,7 +155,6 @@ func TestParseErrors(t *testing.T) {
 		{"redact pattern matching nothing", "redact: { mask_patterns: { user: 'x*' } }\n", "redact: mask_patterns.user"},
 		{"signal with both queries", "custom_signals: [{ name: x, promql: up, logql: 'rate({a=\"b\"}[1m])' }]\n", "either promql or logql"},
 		{"unknown detector", "custom_signals: [{ name: x, promql: up, detectors: [magic] }]\n", `unknown "magic"`},
-		{"data_dir from an earlier Detective", "data_dir: /data\nsources: { prometheus: { url: https://p } }\n", "data_dir is gone: Detective keeps its store in PostgreSQL now. Set store.url"},
 		{"too many connections", "store: { url: postgres://db.example.com/detective, max_connections: 500 }\n", "store: max_connections: 500 is out of range"},
 		{"no connections", "store: { url: postgres://db.example.com/detective, max_connections: 0 }\n", "store: max_connections: 0 is out of range"},
 		{"password without a url", "store: { password_file: pw }\n", "password_file is set without url"},

@@ -19,7 +19,6 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 | `detective feedback` | Records a finding as `useful`, `noise` or `wrong-cause`, with an optional note. The web UI does the same. Triage of the same problem later, the same signal on the same thing by any detector, sees the label, not the note. |
 | `detective eval` | Judges the labelled findings again with other models, endpoints or prompts, and scores each against the labels. See [Comparing models and prompts](#comparing-models-and-prompts). |
 | `detective serve` | Serves the API and, with `-web-ui`, the web UI over a store, without watching anything: for browsing a copy of a store, and for developing the UI. |
-| `detective store copy` | Copies the SQLite store of an earlier Detective, which kept it in `data_dir`, into the store `store.url` names. See [Moving from SQLite](#moving-from-sqlite). |
 | `detective check` | Connects to the store and every configured backend and reports each step: DNS, TCP, TLS, client certificate, authentication, API path; for the store, its version and whether Detective's tables are there or can be. Then probes optional features (Loki patterns, span metrics, TraceQL metrics), history depth, scrape interval, Grafana datasources and permissions, and which Alertmanager receiver each severity would reach. Exits non-zero on any failure. |
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
 | `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off, `response_format`, and native tool calling. Suggests `llm.features`. `-burst N` measures the real rate limit. |
@@ -57,17 +56,6 @@ Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](deploy/pro
 The image runs as UID 65532 with no shell, on amd64 and arm64. It writes nothing to disk, so it runs with a read-only root, no volume, no capabilities and no privilege escalation, as the quickstart's Compose file has it; CI runs every image that way. Secret files must be readable by that UID; for files only you can read, such as a `0600` key, run it as your own user (`--user "$(id -u):$(id -g)"`, or `user:` in Compose).
 
 **The store** is a PostgreSQL database (15 or newer) of Detective's own: candidates, findings, feedback, log templates and the history saved for restarts. Detective creates and updates its tables at start, and waits for the database when it can't reach it. One `detective run` uses a database at a time: a second waits until the first stops. Back the database up as you would any other, with your provider's backups or `pg_dump`; the backups hold evidence, LLM transcripts and people's notes, as the database does. The [configuration reference](docs/configuration.md#store) has the settings.
-
-### Moving from SQLite
-
-Detective kept its store in an SQLite file in `data_dir` before it moved to PostgreSQL, and a config with `data_dir` is now refused. To keep that history (findings, feedback, baselines, log templates and their classes):
-
-1. Stop Detective, and copy `detective.db` from its data directory, with its `-wal` file if there is one, so the copy is whole.
-2. Point the config at the new store: drop `data_dir`, add `store.url`.
-3. Copy: `detective store copy -from /path/to/detective.db`. It copies everything in one transaction or nothing, into an empty store; `-replace` empties it first, such as after a Detective already started on it. It reads only the store of the last Detective that kept one in SQLite, and refuses while a Detective runs on the target.
-4. Start Detective with the same signals and scopes. It carries on from where the copied one stopped, with its baselines, instead of reading two weeks of history again.
-
-The copy cleans what PostgreSQL can't hold as text, NUL bytes and invalid UTF-8 from log lines, as Detective now does with everything it stores. The SQLite file is only read; keep it until you're happy with the copy.
 
 ## Comparing models and prompts
 

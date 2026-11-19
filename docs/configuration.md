@@ -43,9 +43,6 @@ database instead. PostgreSQL 15 or newer.
   use the database alongside a running Detective.
 - **Waiting for the database:** when the database can't be reached at start, `run` serves `/healthz` and
   `/metrics`, logs why, and tries again until it can, instead of exiting.
-- **Moving from an earlier Detective:** a config with `data_dir`, where Detective kept an SQLite store, is refused
-  with what to change. `detective store copy` moves that store's history into PostgreSQL: the README's
-  [Moving from SQLite](../README.md#moving-from-sqlite) has the steps.
 - **Checking it:** `detective check` connects as `run` would and reports TLS, the database, the server's version,
   whether Detective's tables are there or can be created, and whether a Detective runs on it. It changes nothing.
 - **Passwords on the way:** a password that goes to a host beyond a private network without TLS that verifies the

@@ -522,18 +522,8 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// errDataDir is what a config written for an earlier Detective, which kept its store in a directory, gets.
-var errDataDir = errors.New("data_dir is gone: Detective keeps its store in PostgreSQL now. Set store.url instead " +
-	"(docs/configuration.md describes it), and move the store from data_dir with `detective store copy -from <data_dir>/detective.db`")
-
 // Parse decodes and validates b. Relative file paths resolve against dir.
 func Parse(b []byte, dir string) (*Config, error) {
-	var old struct {
-		DataDir *string `yaml:"data_dir"`
-	}
-	if yaml.Unmarshal(b, &old) == nil && old.DataDir != nil {
-		return nil, errDataDir
-	}
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
