@@ -7423,6 +7423,121 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Candidates per day, by role",
+      "description": "Closed candidates the learned models' signals took part in. alone: only theirs, what nothing else found; led: one of theirs opened it and other detectors' joined; joined: theirs joined another detector's. The web UI's Overview has their findings' feedback.",
+      "id": 105,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 181
+      },
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (role) (increase(detective_metricml_candidates_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "{{role}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "alone"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "led"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "joined"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "Delivery",
       "id": 86,
@@ -7431,7 +7546,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 181
+        "y": 189
       },
       "panels": []
     },
@@ -7448,7 +7563,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 182
+        "y": 190
       },
       "timeFrom": "30d",
       "targets": [
@@ -7623,7 +7738,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 182
+        "y": 190
       },
       "targets": [
         {
@@ -7691,7 +7806,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 190
+        "y": 198
       },
       "targets": [
         {
@@ -7802,7 +7917,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 190
+        "y": 198
       },
       "targets": [
         {
@@ -7870,7 +7985,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 190
+        "y": 198
       },
       "targets": [
         {
@@ -8007,7 +8122,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 198
+        "y": 206
       },
       "panels": []
     },
@@ -8024,7 +8139,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 199
+        "y": 207
       },
       "targets": [
         {
@@ -8092,7 +8207,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 199
+        "y": 207
       },
       "targets": [
         {
@@ -8231,7 +8346,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 199
+        "y": 207
       },
       "targets": [
         {
@@ -8329,7 +8444,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 207
+        "y": 215
       },
       "targets": [
         {
@@ -8398,7 +8513,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 207
+        "y": 215
       },
       "targets": [
         {
@@ -8466,7 +8581,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 207
+        "y": 215
       },
       "targets": [
         {
@@ -8534,7 +8649,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 215
+        "y": 223
       },
       "targets": [
         {
@@ -8707,7 +8822,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 215
+        "y": 223
       },
       "targets": [
         {
@@ -8831,7 +8946,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 215
+        "y": 223
       },
       "targets": [
         {
@@ -8898,7 +9013,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 223
+        "y": 231
       },
       "targets": [
         {
@@ -9007,7 +9122,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 223
+        "y": 231
       },
       "targets": [
         {
@@ -9074,7 +9189,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 223
+        "y": 231
       },
       "targets": [
         {
@@ -9142,7 +9257,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 231
+        "y": 239
       },
       "targets": [
         {
@@ -9220,7 +9335,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 231
+        "y": 239
       },
       "targets": [
         {
@@ -9287,7 +9402,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 239
+        "y": 247
       },
       "targets": [
         {
@@ -9335,7 +9450,7 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 239
+        "y": 247
       },
       "targets": [
         {

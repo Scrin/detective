@@ -136,6 +136,7 @@ With `metricml.enabled`. The models' reads to the metrics store count among the 
 | `detective_metricml_retyped_total` | counter | `to`: `rate` (a counter its exporter typed as a gauge), `gauge` (back, as it fell like a gauge) | Series whose behaviour changed how they're modelled. Steady `gauge`: gauges that only rose while first watched |
 | `detective_metricml_signals_total` | counter | `tier`: `join` (opened, joining others' candidates only), `open` (promoted to open candidates of their own), `capped` (held back by `metricml.max_candidates_per_day`) | Signals the models raised. `open` a day against the cap, and `capped` above 0: the open conditions are too loose for the cap |
 | `detective_metricml_open_signals` | gauge | `tier`: `join`, `open` | Signals open now |
+| `detective_metricml_candidates_total` | counter | `role`: `alone` (only its signals), `led` (one of its signals opened it, and other detectors' joined), `joined` (its signals joined another detector's) | Closed candidates the models' signals took part in: what they add over the catalogue. `alone` is what nothing else found; `joined`, evidence for others' candidates. The web UI's Overview has their findings' verdicts and feedback |
 
 ## The store, the server and Detective's own telemetry
 

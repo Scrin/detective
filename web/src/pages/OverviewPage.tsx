@@ -1,7 +1,15 @@
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useOverview, useSettings } from '../api/queries'
-import type { FeedbackCounts, NoiseSource, Overview, OverviewDay, Spread } from '../api/types'
+import type {
+  FeedbackCounts,
+  Involvement,
+  MetricMLValue,
+  NoiseSource,
+  Overview,
+  OverviewDay,
+  Spread,
+} from '../api/types'
 import { ColumnChart, type Series } from '../components/ColumnChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatCount, formatDay, formatDuration } from '../lib/format'
@@ -253,6 +261,12 @@ function Body({ o, shadow, tz }: { o: Overview; shadow: boolean; tz: string }) {
           <TriagePanel o={o} />
         </Panel>
       </div>
+
+      {o.metricml && (
+        <Panel title="What the learned models added">
+          <MetricMLValueTable v={o.metricml} />
+        </Panel>
+      )}
 
       {o.by_prompt.length > 0 && (
         <Panel title="Prompt versions">
@@ -558,6 +572,56 @@ function NoiseTable({ sources, kind }: { sources: NoiseSource[]; kind: 'signal' 
           ? 'Every candidate a signal took part in. Many candidates, mostly noise: the signal to tune first.'
           : 'By each candidate’s main entity.'}{' '}
         Noise includes wrong cause.
+      </p>
+    </div>
+  )
+}
+
+/** The candidates by the part the learned models' signals played in them, against those without them. */
+function MetricMLValueTable({ v }: { v: MetricMLValue }) {
+  const rows: [ReactNode, Involvement][] = [
+    ['opened alone', v.alone],
+    ['opened, others joined', v.led],
+    ['joined another detector’s', v.joined],
+    [<span className="text-zinc-500">without them</span>, v.without],
+  ]
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm tabular-nums">
+        <thead className="text-xs text-zinc-500">
+          <tr>
+            <th className="py-1 pr-4 font-medium">Candidates the learned models</th>
+            <th className={num}>Candidates</th>
+            <th className={num}>Findings</th>
+            <th className={num}>Anomalies</th>
+            <th className={num}>Would notify</th>
+            <th className={num}>Useful</th>
+            <th className={num}>Noise</th>
+            <th className={num}>Not reviewed</th>
+            <th className={`${num} pr-0`}>Useful share</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, r], i) => (
+            <tr key={i} className="border-t border-zinc-800/70 text-zinc-100">
+              <td className="py-1.5 pr-4 text-zinc-300">{label}</td>
+              <td className="py-1.5 pr-4 text-right">{formatCount(r.candidates)}</td>
+              <td className="py-1.5 pr-4 text-right">{formatCount(r.findings)}</td>
+              <td className="py-1.5 pr-4 text-right">{formatCount(r.anomalies)}</td>
+              <td className="py-1.5 pr-4 text-right">{formatCount(r.would_notify)}</td>
+              <td className="py-1.5 pr-4 text-right">{r.feedback.useful}</td>
+              <td className="py-1.5 pr-4 text-right">{r.feedback.noise + r.feedback['wrong-cause']}</td>
+              <td className="py-1.5 pr-4 text-right text-zinc-500">{r.feedback.none}</td>
+              <td className="py-1.5 text-right text-zinc-300">{usefulShare(r.feedback)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-2 text-[11px] text-zinc-500">
+        Candidates that started in the period, by the part the learned models’ signals played in them;{' '}
+        {formatCount(v.signals)} of their signals took part, {formatCount(v.promoted)} of them promoted to open
+        candidates of their own. Those opened alone are what nothing else found; compare their useful share with the
+        candidates without them. Noise includes wrong cause.
       </p>
     </div>
   )

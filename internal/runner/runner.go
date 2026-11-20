@@ -742,6 +742,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.endFinding(ctx, c.ID, c.End, to)
 		r.summary.closed++
 		r.m.candidateSignals.Observe(float64(len(c.Signals)))
+		r.metricml.closed(c)
 		span.AddEvent("candidate closed", trace.WithAttributes(tracing.Candidate.String(c.ID)))
 		r.logs.correlate.InfoContext(ctx, "candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))

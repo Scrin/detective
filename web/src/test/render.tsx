@@ -153,6 +153,7 @@ export const fixtures = {
         open: { join: 3, open: 1 },
         raised: { join: 40, open: 4, capped: 0 },
         cap_per_day: 10,
+        candidates: { alone: 2, led: 1, joined: 9 },
         seconds: 0.62,
         saved_at: '2026-11-06T12:30:00Z',
         saved: 31000,
@@ -173,6 +174,7 @@ export function mockApi(
     settings?: Settings
     candidate?: CandidateDetail
     status?: Status
+    overview?: Overview
     findings?: Finding[]
     /** The learned models' displays' answer instead, such as a 501 where they don't run. */
     displays?: Response
@@ -187,7 +189,7 @@ export function mockApi(
     '/api/candidates': fixtures.candidates,
     [`/api/candidates/${fixtures.candidate.short_id}`]: instead.candidate ?? fixtures.candidate,
     '/api/log': fixtures.log,
-    '/api/overview': fixtures.overview,
+    '/api/overview': instead.overview ?? fixtures.overview,
     '/api/store': fixtures.store,
     '/api/status': instead.status ?? fixtures.status,
     '/api/metricml': fixtures.mlOverview,

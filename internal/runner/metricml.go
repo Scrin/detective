@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	runtimemetrics "runtime/metrics"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
@@ -61,6 +63,8 @@ type mlState struct {
 	// lastSave is when a checkpoint last went through, and savedSeries how many series' states they saved.
 	lastSave    time.Time
 	savedSeries int
+	// candidates counts the closed candidates the models' signals took part in, by role: alone, led or joined.
+	candidates map[string]int
 	// history is the models' own numbers, a point an evaluation, over the last day, for the Metric ML page.
 	history []metricml.HistoryPoint
 }
@@ -304,6 +308,20 @@ func (ml *mlState) checkpoint(ctx context.Context, at time.Time, saved []metricm
 	ml.log.DebugContext(ctx, "checkpoint", "series", len(saved), "intervals", len(ended))
 }
 
+// closed counts a closed candidate by the part the models' signals played in it, if any.
+func (ml *mlState) closed(c correlate.Candidate) {
+	if ml == nil {
+		return
+	}
+	if role := c.Role(metricml.DetectorName); role != "" {
+		if ml.candidates == nil {
+			ml.candidates = map[string]int{}
+		}
+		ml.candidates[role]++
+		ml.m.candidates.WithLabelValues(role).Inc()
+	}
+}
+
 // stop saves what changed since the last checkpoint, once the models evaluate.
 func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	if ml == nil {
@@ -352,6 +370,9 @@ type MetricMLStats struct {
 	Open      map[string]int `json:"open"`
 	Raised    map[string]int `json:"raised"`
 	CapPerDay int            `json:"cap_per_day"`
+	// Candidates counts the closed candidates their signals took part in since the start, by role: alone (only
+	// theirs), led (one of theirs opened it) and joined (they joined another detector's).
+	Candidates map[string]int `json:"candidates"`
 	// Seconds is how long the models took at the last evaluation, reads included.
 	Seconds float64 `json:"seconds"`
 	// SavedAt is when a checkpoint last went through, and Saved the series' states saved since the start.
@@ -371,7 +392,9 @@ func (ml *mlState) stats() *MetricMLStats {
 		Open:      map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
 		Raised:    map[string]int{"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped},
 		CapPerDay: ml.capPerDay, SavedAt: ml.lastSave, Saved: ml.savedSeries,
+		Candidates: map[string]int{correlate.RoleAlone: 0, correlate.RoleLed: 0, correlate.RoleJoined: 0},
 	}
+	maps.Copy(st.Candidates, ml.candidates)
 	if ml.on {
 		st.WarmSeconds = ml.warm.took.Seconds()
 		if ml.warm.err != nil {
@@ -501,7 +524,7 @@ func (ml *mlState) Jury(version, pixel int) (metricml.JuryView, error) {
 type mlMetrics struct {
 	ready, warmFailed, warmSeconds, evalSeconds, series, models, anomalous, restored prometheus.Gauge
 	samples, saved                                                                   prometheus.Counter
-	bits, trainings, retyped, signals                                                *prometheus.CounterVec
+	bits, trainings, retyped, signals, candidates                                    *prometheus.CounterVec
 	open                                                                             *prometheus.GaugeVec
 }
 
@@ -537,12 +560,19 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		signals: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted) or capped (held back by the daily cap).",
 		}, []string{"tier"}),
+		candidates: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_candidates_total",
+			Help: "Closed candidates the models' signals took part in, by role: alone (only theirs), led (one of theirs opened it) or joined (they joined another detector's).",
+		}, []string{"role"}),
 		open: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "detective_metricml_open_signals", Help: "Signals open now, by tier: join or open.",
 		}, []string{"tier"}),
 	}
 	reg.MustRegister(m.ready, m.warmFailed, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.samples, m.saved, m.bits,
-		m.trainings, m.retyped, m.signals, m.open)
+		m.trainings, m.retyped, m.signals, m.candidates, m.open)
+	for _, role := range []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined} {
+		m.candidates.WithLabelValues(role)
+	}
 	return m
 }
 

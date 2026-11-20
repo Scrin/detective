@@ -215,3 +215,27 @@ func TestMetricMLProblems(t *testing.T) {
 		t.Errorf("40 seconds an evaluation every 2 minutes: %v, want none", kinds(ps))
 	}
 }
+
+// TestMetricMLClosed: a closed candidate counts by the part the models' signals played in it, for the metric and the
+// Status page; one without them doesn't count.
+func TestMetricMLClosed(t *testing.T) {
+	ml := &mlState{m: newMLMetrics(prometheus.NewRegistry())}
+	mlSig := detect.Signal{ID: "metricml/x", Detector: metricml.DetectorName}
+	dev := detect.Signal{ID: "deviation/x", Detector: "deviation"}
+	for _, c := range []correlate.Candidate{
+		{Signals: []detect.Signal{mlSig}},
+		{Signals: []detect.Signal{dev, mlSig}},
+		{Signals: []detect.Signal{dev, mlSig}},
+		{Signals: []detect.Signal{dev}},
+	} {
+		ml.closed(c)
+	}
+	for role, want := range map[string]float64{correlate.RoleAlone: 1, correlate.RoleLed: 0, correlate.RoleJoined: 2} {
+		if got := read(ml.m.candidates.WithLabelValues(role)); got != want {
+			t.Errorf("detective_metricml_candidates_total{role=%q} = %v, want %v", role, got, want)
+		}
+	}
+	if st := ml.stats(); st.Candidates[correlate.RoleJoined] != 2 || st.Candidates[correlate.RoleLed] != 0 {
+		t.Errorf("stats' candidates = %v", st.Candidates)
+	}
+}

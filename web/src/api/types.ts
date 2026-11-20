@@ -404,6 +404,8 @@ export interface MetricMLStats {
   /** Signals since the start: join, open (promoted) and capped (held back by cap_per_day; 0 is no cap). */
   raised: Record<'join' | 'open' | 'capped', number>
   cap_per_day: number
+  /** Closed candidates their signals took part in since the start, by role: alone, led or joined. */
+  candidates: Record<'alone' | 'led' | 'joined', number>
   /** How long the models took at the last evaluation, reads included. */
   seconds: number
   /** When a checkpoint last went through, and the series' states saved since the start. */
@@ -558,6 +560,31 @@ export interface Overview {
     to_quiet: number
     verifier: { causes_kept: number; causes_dropped: number; citations_added: number; severity_lowered: number }
   }
+  /** What the learned models added, with metricml on or their signals in the period's candidates. */
+  metricml?: MetricMLValue
+}
+
+/** Candidates, their findings, the anomalies and those that would notify among them, and the findings' feedback. */
+export interface Involvement {
+  candidates: number
+  findings: number
+  anomalies: number
+  would_notify: number
+  feedback: FeedbackCounts
+}
+
+/**
+ * What the learned models added over the period: the candidates that started in it by the part their signals played
+ * (alone: the only signals; led: one of theirs opened it and others joined; joined: they joined another detector's),
+ * those without them to compare, and their signals in those candidates, with the promoted among them.
+ */
+export interface MetricMLValue {
+  alone: Involvement
+  led: Involvement
+  joined: Involvement
+  without: Involvement
+  signals: number
+  promoted: number
 }
 
 /** The learned models' LED wall: the layout, when the one asked for isn't current, and a frame of every series. */

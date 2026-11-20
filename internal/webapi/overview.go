@@ -15,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
+	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
 )
@@ -38,6 +39,73 @@ type Overview struct {
 	ByPrompt []PromptStats `json:"by_prompt"`
 	Noise    NoiseStats    `json:"noise"`
 	Triage   TriageStats   `json:"triage"`
+	// MetricML is what the learned models added, with metricml on or their signals in the period's candidates.
+	MetricML *MetricMLValue `json:"metricml,omitempty"`
+}
+
+// MetricMLValue is what the learned models added over the period: the candidates that started in it, by the part
+// their signals played (alone, the only signals; led, one of theirs opened it and others joined; joined, they joined
+// another detector's), and those without them to compare, each with its findings; and their signals in those
+// candidates, with the promoted among them.
+type MetricMLValue struct {
+	Alone    Involvement `json:"alone"`
+	Led      Involvement `json:"led"`
+	Joined   Involvement `json:"joined"`
+	Without  Involvement `json:"without"`
+	Signals  int         `json:"signals"`
+	Promoted int         `json:"promoted"`
+}
+
+// Involvement counts candidates, their findings, the anomalies and those that would notify among them, and the
+// findings' feedback.
+type Involvement struct {
+	Candidates  int            `json:"candidates"`
+	Findings    int            `json:"findings"`
+	Anomalies   int            `json:"anomalies"`
+	WouldNotify int            `json:"would_notify"`
+	Feedback    FeedbackCounts `json:"feedback"`
+}
+
+func (v *Involvement) add(f finding.Finding, judged bool, min config.Severity) {
+	v.Candidates++
+	if !judged {
+		return
+	}
+	v.Findings++
+	if f.Verdict.Verdict == "anomaly" {
+		v.Anomalies++
+	}
+	if f.Notifiable(min) {
+		v.WouldNotify++
+	}
+	v.Feedback.add(f.Feedback)
+}
+
+// metricmlValue is what the learned models added to cands, the candidates that started in the period.
+func metricmlValue(cands []correlate.Candidate, findings map[string]finding.Finding, min config.Severity) *MetricMLValue {
+	v := &MetricMLValue{}
+	for _, c := range cands {
+		f, judged := findings[c.ID]
+		switch c.Role(metricml.DetectorName) {
+		case correlate.RoleAlone:
+			v.Alone.add(f, judged, min)
+		case correlate.RoleLed:
+			v.Led.add(f, judged, min)
+		case correlate.RoleJoined:
+			v.Joined.add(f, judged, min)
+		default:
+			v.Without.add(f, judged, min)
+		}
+		for _, s := range c.Signals {
+			if s.Detector == metricml.DetectorName {
+				v.Signals++
+				if !s.JoinOnly {
+					v.Promoted++
+				}
+			}
+		}
+	}
+	return v
 }
 
 // PromptCount is a triage prompt version and how many findings it judged.
@@ -286,7 +354,7 @@ func (a *API) overview(ctx context.Context, q server.OverviewQuery, now time.Tim
 	}
 	in := overviewInput{
 		from: from, now: now, loc: loc, prompt: q.Prompt, min: a.Config.Notify.Alertmanager.MinSeverity,
-		judged: judged, all: all,
+		metricml: a.Config.MetricML.Enabled, judged: judged, all: all,
 	}
 	for _, c := range cands {
 		in.candidates = append(in.candidates, c.Candidate)
@@ -297,10 +365,12 @@ func (a *API) overview(ctx context.Context, q server.OverviewQuery, now time.Tim
 // overviewInput is what an overview is computed from: the candidates from before the period on, the period's
 // findings with their earlier judgements, and every finding, for the prompt versions.
 type overviewInput struct {
-	from, now  time.Time
-	loc        *time.Location
-	prompt     string
-	min        config.Severity
+	from, now time.Time
+	loc       *time.Location
+	prompt    string
+	min       config.Severity
+	// metricml is whether the learned models are on, so the overview says what they added even when it's nothing.
+	metricml   bool
 	candidates []correlate.Candidate
 	judged     []store.Judged
 	all        []finding.Finding
@@ -375,6 +445,9 @@ func (in overviewInput) compute() Overview {
 	}
 	signals, entities := sources(started, findings, in.min)
 	o.Noise.Signals, o.Noise.Entities = top(signals, topSources), top(entities, topSources)
+	if v := metricmlValue(started, findings, in.min); in.metricml || v.Signals > 0 {
+		o.MetricML = v
+	}
 	// A candidate folded into another is gone from the store, but its finding stays: count it, so the funnel's
 	// candidates are never fewer than its findings.
 	for id, f := range findings {

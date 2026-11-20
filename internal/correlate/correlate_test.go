@@ -378,3 +378,32 @@ func TestJoinOnly(t *testing.T) {
 		t.Errorf("joined, then sent again: opened %+v, open %+v; want one candidate holding it once, no longer join-only", opened, open)
 	}
 }
+
+// TestRole: the part a detector's signals played in a candidate. A join-only signal that waited for the candidate
+// joined it, though it started first; a promoted one that opened it led, once another detector's joined; alone, it's
+// all the candidate has.
+func TestRole(t *testing.T) {
+	db := ent("h1", "app", "db")
+	ml := detect.Signal{ID: "metricml/x/db", Detector: "metricml", Name: "x", Entity: db, Start: t0, Summary: "x", JoinOnly: true}
+	dev, _ := sig("deviation/db", db, t0.Add(10*time.Minute), 5*time.Minute)
+
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{ml}}, t0)
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{dev}}, dev.Start)
+	if len(opened) != 1 || opened[0].Role("metricml") != correlate.RoleJoined || opened[0].Role("deviation") != correlate.RoleLed {
+		t.Errorf("a waiting signal taken by another's candidate: roles %q and %q, want joined and led",
+			opened[0].Role("metricml"), opened[0].Role("deviation"))
+	}
+
+	c = correlate.New(time.UTC)
+	promoted := ml
+	promoted.JoinOnly = false
+	opened, _, _ = c.Update(detect.Result{Opened: []detect.Signal{promoted}}, t0)
+	if len(opened) != 1 || opened[0].Role("metricml") != correlate.RoleAlone || opened[0].Role("deviation") != "" {
+		t.Fatalf("a promoted signal's own candidate: %+v, want it alone", opened)
+	}
+	c.Update(detect.Result{Opened: []detect.Signal{dev}}, dev.Start)
+	if open := c.Open(); len(open) != 1 || open[0].Role("metricml") != correlate.RoleLed || open[0].Role("deviation") != correlate.RoleJoined {
+		t.Errorf("then another detector's signal joined: roles %q and %q, want led and joined", open[0].Role("metricml"), open[0].Role("deviation"))
+	}
+}

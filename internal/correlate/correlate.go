@@ -76,6 +76,38 @@ func (c *Candidate) Active() bool {
 	return false
 }
 
+// The parts a detector's signals can play in a candidate, as Role names them.
+const (
+	// RoleAlone: the detector's signals are all the candidate has.
+	RoleAlone = "alone"
+	// RoleLed: one of its signals opened the candidate, and other detectors' joined.
+	RoleLed = "led"
+	// RoleJoined: its signals joined a candidate another detector's signal opened.
+	RoleJoined = "joined"
+)
+
+// Role returns the part detector's signals played in the candidate: RoleAlone, RoleLed or RoleJoined, or "" when it
+// has none of them. The signal that opened a candidate is its first, merges and restarts included.
+func (c *Candidate) Role(detector string) string {
+	var mine, others bool
+	for _, s := range c.Signals {
+		if s.Detector == detector {
+			mine = true
+		} else {
+			others = true
+		}
+	}
+	switch {
+	case !mine:
+		return ""
+	case !others:
+		return RoleAlone
+	case c.Signals[0].Detector == detector:
+		return RoleLed
+	}
+	return RoleJoined
+}
+
 // Primary returns the signal that best describes the candidate.
 func (c *Candidate) Primary() detect.Signal {
 	best := c.Signals[0]

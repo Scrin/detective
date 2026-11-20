@@ -487,6 +487,13 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
           {ml.cap_per_day > 0 && `, ${formatCount(ml.raised.capped)} held back by the cap of ${ml.cap_per_day} a day`}
         </span>
       </Row>
+      <Row label="Candidates they took part in">
+        {formatCount(ml.candidates.alone + ml.candidates.led + ml.candidates.joined)}
+        <span className="text-zinc-400">
+          : {formatCount(ml.candidates.alone)} alone, {formatCount(ml.candidates.led)} led,{' '}
+          {formatCount(ml.candidates.joined)} joined
+        </span>
+      </Row>
       <Row label="The last evaluation took">{ml.ready ? seconds(ml.seconds) : '—'}</Row>
       <Row label="Last checkpoint">
         {ml.saved_at ? <span title={formatFull(ml.saved_at, tz)}>{formatAgo(ml.saved_at, now)}</span> : 'not yet'}
