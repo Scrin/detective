@@ -343,7 +343,11 @@ func TestWorkerOscillates(t *testing.T) {
 		t.Fatalf("primary %+v: want the learned models' signal on the worker, from the oscillation, promoted", p)
 	}
 	if len(p.Series) != 1 || !p.Series[0].Shape || p.Series[0].Kind != "gauge" {
-		t.Errorf("its series %+v: want the worker's CPU, unusual in shape", p.Series)
+		t.Fatalf("its series %+v: want the worker's CPU, unusual in shape", p.Series)
+	}
+	// Its note keeps the series' key, for its page, and its newest hour: the oscillation, as the models saw it.
+	if n := p.Series[0]; n.Key == "" || len(n.Values) != 60 || !slices.Contains(n.Values, 0.15) || !slices.Contains(n.Values, 0.45) {
+		t.Errorf("its note: key %q, %d values %v; want the key and an hour of the oscillation", n.Key, len(n.Values), n.Values)
 	}
 }
 

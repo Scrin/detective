@@ -1,6 +1,9 @@
+import { Link as RouterLink } from 'react-router'
 import type { Candidate, Finding, Link } from '../api/types'
 import { formatNumber, formatRange, formatShort } from '../lib/format'
+import { seriesLink } from '../lib/series'
 import { SeverityBadge } from './badges'
+import Spark from './Spark'
 import { GrafanaLink, Panel } from './ui'
 
 // A candidate's signals, with their links into Grafana, and the changes before it: in a finding's detail and a
@@ -70,18 +73,31 @@ export function Signals({
             {s.series && s.series.length > 0 ? (
               <ul className="mt-1 space-y-1">
                 {s.series.map((n) => (
-                  <li key={n.query} className="rounded bg-zinc-950/70 px-2 py-1 text-xs">
-                    <div className="overflow-x-auto font-mono text-[11px] whitespace-nowrap text-zinc-400">
-                      {n.query}
+                  <li key={n.query} className="flex items-center gap-3 rounded bg-zinc-950/70 px-2 py-1 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <div className="overflow-x-auto font-mono text-[11px] whitespace-nowrap text-zinc-400">
+                        {n.key ? (
+                          <RouterLink
+                            to={seriesLink(n.key)}
+                            className="hover:text-violet-200"
+                            title="Its page: its values, its models and when it was anomalous"
+                          >
+                            {n.query}
+                          </RouterLink>
+                        ) : (
+                          n.query
+                        )}
+                      </div>
+                      <div className="text-zinc-500">
+                        {n.kind} · {n.shape && n.level ? 'shape and level' : n.shape ? 'shape' : 'level'} · now{' '}
+                        <span className="font-mono text-zinc-300">{formatNumber(n.value)}</span>, usually{' '}
+                        <span className="font-mono text-zinc-300">
+                          {formatNumber(n.lo)}–{formatNumber(n.hi)}
+                        </span>{' '}
+                        · since {formatShort(n.since, tz)}
+                      </div>
                     </div>
-                    <div className="text-zinc-500">
-                      {n.kind} · {n.shape && n.level ? 'shape and level' : n.shape ? 'shape' : 'level'} · now{' '}
-                      <span className="font-mono text-zinc-300">{formatNumber(n.value)}</span>, usually{' '}
-                      <span className="font-mono text-zinc-300">
-                        {formatNumber(n.lo)}–{formatNumber(n.hi)}
-                      </span>{' '}
-                      · since {formatShort(n.since, tz)}
-                    </div>
+                    {n.values && <Spark values={n.values} lo={n.lo} hi={n.hi} hot />}
                   </li>
                 ))}
               </ul>

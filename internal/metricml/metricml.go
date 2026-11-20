@@ -274,6 +274,8 @@ type SeriesView struct {
 	// Established is how long the series has been seen; Constant, whether its last window never changed.
 	Established time.Duration `json:"-"`
 	Constant    bool          `json:"constant"`
+	// src is the series, for its newest values when a signal's notes are made.
+	src *series
 }
 
 // Group is one entity's series of one metric family at an instant.
@@ -345,7 +347,7 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 	r, h := s.under(rule)
 	v := SeriesView{
 		Key: s.key, Labels: s.labels, Kind: s.kind, X: s.last.x, KMeans: r.kmeans, Level: r.level,
-		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since, Established: t.Sub(s.first), Constant: s.constant,
+		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since, Established: t.Sub(s.first), Constant: s.constant, src: s,
 	}
 	if n := len(s.models); n > 0 {
 		m := s.models[n-1]

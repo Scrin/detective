@@ -98,6 +98,8 @@ export interface Signal {
 
 /** One series behind a learned model's signal: its query, which check found it unusual, and its usual range. */
 export interface SeriesNote {
+  /** The series' key in the learned models, for its page. */
+  key?: string
   /** The series as it's modelled, in PromQL: data from the stack, shown as text only. */
   query: string
   kind: string
@@ -108,6 +110,8 @@ export interface SeriesNote {
   lo: number
   hi: number
   since: string
+  /** Its newest values when the note was made, oldest first: up to an hour of them. */
+  values?: number[]
 }
 
 export interface Change {

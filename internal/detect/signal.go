@@ -46,8 +46,10 @@ type Signal struct {
 }
 
 // SeriesNote is one series behind a learned model's signal: its query, how it's modelled, which of its models' checks
-// found it unusual, its value against the range its models know, and since when.
+// found it unusual, its value against the range its models know, since when, and its newest values.
 type SeriesNote struct {
+	// Key is the series' key in the learned models, for its page in the web UI.
+	Key string `json:"key,omitempty"`
 	// Query is the series as it's modelled, in PromQL: its value, its rate, its mean or its age.
 	Query string `json:"query"`
 	// Kind is gauge, rate, mean or age.
@@ -60,6 +62,9 @@ type SeriesNote struct {
 	Lo    float64   `json:"lo"`
 	Hi    float64   `json:"hi"`
 	Since time.Time `json:"since"`
+	// Values are its newest values as modelled when the note was made, oldest first, a step apart: up to an hour of
+	// them, to four significant figures, so the stored candidate shows what the models saw after the series moves on.
+	Values []float64 `json:"values,omitempty"`
 }
 
 // Active reports whether the signal hasn't ended.

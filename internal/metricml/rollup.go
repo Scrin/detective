@@ -285,16 +285,36 @@ func newSignal(t time.Time, id string, g Group, why string) detect.Signal {
 // maxNotes is how many of a signal's series it describes: the worst.
 const maxNotes = 6
 
+// noteValues is how many of a series' newest values its note keeps: an hour at a minute's step.
+const noteValues = 60
+
 // notes describes g's anomalous series, worst first, for triage and the web UI.
 func notes(g Group) []detect.SeriesNote {
 	out := make([]detect.SeriesNote, 0, min(len(g.Anomalous), maxNotes))
 	for _, s := range g.Anomalous[:min(len(g.Anomalous), maxNotes)] {
-		out = append(out, detect.SeriesNote{
-			Query: promQL(s.Labels, s.Kind), Kind: s.Kind.String(), Shape: s.KMeans, Level: s.Level,
+		n := detect.SeriesNote{
+			Key: s.Key, Query: promQL(s.Labels, s.Kind), Kind: s.Kind.String(), Shape: s.KMeans, Level: s.Level,
 			Value: s.X, Lo: s.Lo, Hi: s.Hi, Since: s.Since,
-		})
+		}
+		if s.src != nil {
+			w := &s.src.win
+			for i := max(0, w.len()-noteValues); i < w.len(); i++ {
+				_, x := w.at(i)
+				n.Values = append(n.Values, fourFigures(x))
+			}
+		}
+		out = append(out, n)
 	}
 	return out
+}
+
+// fourFigures rounds x to four significant figures, which a chart needs, and keeps a stored note short.
+func fourFigures(x float64) float64 {
+	v, err := strconv.ParseFloat(strconv.FormatFloat(x, 'g', 4, 64), 64)
+	if err != nil {
+		return x
+	}
+	return v
 }
 
 // promQL is a query for the series with labels as it's modelled: the value, its rate, its mean or its age.

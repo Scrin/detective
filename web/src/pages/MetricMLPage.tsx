@@ -9,6 +9,8 @@ import { LineChart, type Point } from '../components/LineChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatBytes, formatClock, formatNumber, formatShort } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
+import Spark from '../components/Spark'
+import { seriesLink } from '../lib/series'
 
 // The learned models of metric series: how they stand, every family and how often its series stand out, the series
 // anomalous now, and the live displays.
@@ -21,9 +23,6 @@ const tabs = [
 ] as const
 
 type Tab = (typeof tabs)[number]['key']
-
-/** A link to a series' page. */
-export const seriesLink = (key: string) => `/metricml/series?key=${encodeURIComponent(key)}`
 
 const percent = (n: number, of: number) => (of > 0 ? `${((100 * n) / of).toFixed(of >= 1000 ? 2 : 1)}%` : '–')
 
@@ -292,32 +291,6 @@ function Families({ rows }: { rows: FamilyRow[] }) {
         noise.
       </p>
     </div>
-  )
-}
-
-/** A series' newest values against its usual range, small. */
-export function Spark({ values, lo, hi, hot }: { values: number[]; lo: number; hi: number; hot?: boolean }) {
-  if (values.length < 2) return null
-  const w = 120
-  const h = 28
-  const min = Math.min(...values, lo)
-  const max = Math.max(...values, hi)
-  const span = max - min || 1
-  const y = (v: number) => h - 2 - ((v - min) / span) * (h - 4)
-  const d = values
-    .map((v, i) => `${i ? 'L' : 'M'} ${((i / (values.length - 1)) * w).toFixed(1)} ${y(v).toFixed(1)}`)
-    .join(' ')
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-7 w-30" preserveAspectRatio="none" aria-hidden>
-      <rect x={0} y={y(hi)} width={w} height={Math.max(1, y(lo) - y(hi))} fill="#14b8a6" opacity={0.15} />
-      <path
-        d={d}
-        fill="none"
-        stroke={hot ? '#fbbf24' : '#93c5fd'}
-        strokeWidth={1.5}
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
   )
 }
 
