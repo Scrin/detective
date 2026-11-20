@@ -39,8 +39,23 @@ async function get<T>(path: string): Promise<T> {
   return (await request(path)).json() as Promise<T>
 }
 
+/** The most pages getAll follows, as a guard against a server that keeps linking. */
+const maxPages = 100
+
+/** A list the API sends a page at a time: each page links to the next in its Link header, and the last to none. */
+async function getAll<T>(path: string): Promise<T[]> {
+  const all: T[] = []
+  let next: string | undefined = path
+  for (let page = 0; next && page < maxPages; page++) {
+    const res = await request(next)
+    all.push(...((await res.json()) as T[]))
+    next = /<([^>]+)>\s*;\s*rel="next"/.exec(res.headers.get('Link') ?? '')?.[1]
+  }
+  return all
+}
+
 export const api = {
-  findings: (since: string) => get<Finding[]>(`/api/findings?since=${encodeURIComponent(since)}`),
+  findings: (since: string) => getAll<Finding>(`/api/findings?since=${encodeURIComponent(since)}`),
   finding: (id: string) => get<Detail>(`/api/findings/${encodeURIComponent(id)}`),
   candidates: (since: string) => get<CandidateItem[]>(`/api/candidates?since=${encodeURIComponent(since)}`),
   candidate: (id: string) => get<CandidateDetail>(`/api/candidates/${encodeURIComponent(id)}`),

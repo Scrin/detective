@@ -385,6 +385,7 @@ export interface Problem {
     | 'llm_failing'
     | 'triage_behind'
     | 'notifications_unsent'
+    | 'annotations_unwritten'
     | 'annotations_off'
     | 'classification_behind'
     | 'signal_skipped'

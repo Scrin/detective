@@ -37,6 +37,8 @@ type metrics struct {
 	templates        prometheus.Gauge
 	annotations      *prometheus.CounterVec
 	annotationErrors prometheus.Counter
+	unwritten        prometheus.Gauge
+	annotationsLost  prometheus.Counter
 	skipped          *prometheus.GaugeVec
 	queries          *prometheus.CounterVec
 	queryDuration    *prometheus.HistogramVec
@@ -126,19 +128,27 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_annotations_written_total", Help: "Grafana annotations written, by op: created, updated or deleted.",
 		}, []string{"op"}),
 		annotationErrors: prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_annotation_errors_total", Help: "Grafana annotation writes that failed."}),
-		skipped:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
-		queries:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
-		llmRequests:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_requests_total", Help: "LLM requests by purpose and result: ok, or error once retries ran out."}, []string{"purpose", "result"}),
-		llmRetries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_retries_total", Help: "LLM requests repeated after a 429 or a server error, by purpose."}, []string{"purpose"}),
-		llmTokens:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_tokens_total", Help: "LLM tokens by purpose and kind: prompt or completion."}, []string{"purpose", "kind"}),
-		logEvents:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_events_total", Help: "Log lines read from the scopes, by entity group, workload and class: error, warning, info, debug, or unknown while unclassified."}, []string{"group", "workload", "class"}),
-		unclassified:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
-		findings:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
-		rejudgements:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_rejudgements_total", Help: "Findings judged again because signals joined their candidate, by result: done; failed, when the LLM couldn't be reached in time; or capped, when the limit held one back."}, []string{"result"}),
-		storeErrors:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_store_errors_total", Help: "Store reads and writes that failed, by what they were about: candidate, finding, cursor, templates, baselines, classifications or read."}, []string{"op"}),
-		notifications:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_notifications_total", Help: "Findings sent to Alertmanager, by result."}, []string{"result"}),
-		feedback:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_feedback_total", Help: "Feedback recorded on findings: useful, noise or wrong-cause."}, []string{"feedback"}),
-		pendingTriage:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
+		unwritten: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "detective_annotations_unwritten",
+			Help: "Candidates whose annotation's last write failed and is tried again each evaluation, for up to an hour.",
+		}),
+		annotationsLost: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_annotations_given_up_total",
+			Help: "Annotation writes given up after an hour of failures: the annotation stays as Grafana last took it.",
+		}),
+		skipped:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
+		queries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
+		llmRequests:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_requests_total", Help: "LLM requests by purpose and result: ok, or error once retries ran out."}, []string{"purpose", "result"}),
+		llmRetries:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_retries_total", Help: "LLM requests repeated after a 429 or a server error, by purpose."}, []string{"purpose"}),
+		llmTokens:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_tokens_total", Help: "LLM tokens by purpose and kind: prompt or completion."}, []string{"purpose", "kind"}),
+		logEvents:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_events_total", Help: "Log lines read from the scopes, by entity group, workload and class: error, warning, info, debug, or unknown while unclassified."}, []string{"group", "workload", "class"}),
+		unclassified:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
+		findings:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
+		rejudgements:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_rejudgements_total", Help: "Findings judged again because signals joined their candidate, by result: done; failed, when the LLM couldn't be reached in time; or capped, when the limit held one back."}, []string{"result"}),
+		storeErrors:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_store_errors_total", Help: "Store reads and writes that failed, by what they were about: candidate, finding, cursor, templates, baselines, classifications or read."}, []string{"op"}),
+		notifications: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_notifications_total", Help: "Findings sent to Alertmanager, by result."}, []string{"result"}),
+		feedback:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_feedback_total", Help: "Feedback recorded on findings: useful, noise or wrong-cause."}, []string{"feedback"}),
+		pendingTriage: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
 		triageOldest: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "detective_triage_oldest_pending_seconds",
 			Help: "How long the candidate that has waited longest for triage has waited, at the last evaluation; 0 when none waits.",
@@ -306,6 +316,8 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.templates)
 	f(m.annotations)
 	f(m.annotationErrors)
+	f(m.unwritten)
+	f(m.annotationsLost)
 	f(m.skipped)
 	f(m.queries)
 	f(m.queryDuration)

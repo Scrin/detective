@@ -29,10 +29,19 @@ type fakeAPI struct {
 	feedback, via []string
 	levels        server.LogLevels
 	overviews     []server.OverviewQuery
+	limits        []int
 }
 
-func (*fakeAPI) Findings(context.Context, time.Duration) ([]server.Item, error) {
-	return []server.Item{{Finding: finding.Finding{ID: "c@1"}}}, nil
+// Findings has two pages: the first, and one after the cursor "page2". Another cursor is refused.
+func (a *fakeAPI) Findings(_ context.Context, _ time.Duration, after string, limit int) ([]server.Item, string, error) {
+	a.limits = append(a.limits, limit)
+	switch after {
+	case "":
+		return []server.Item{{Finding: finding.Finding{ID: "c@1"}}}, "page2", nil
+	case "page2":
+		return []server.Item{{Finding: finding.Finding{ID: "c@0"}}}, "", nil
+	}
+	return nil, "", fmt.Errorf("%w: after: not a cursor this API gave", server.ErrInvalid)
 }
 
 func (*fakeAPI) Finding(_ context.Context, id string) (server.Detail, error) {
@@ -168,6 +177,8 @@ func TestBearerAuthAndAPI(t *testing.T) {
 		{"GET", "/api/findings/c@1", "s3cret", "", 200},
 		{"GET", "/api/findings/nope", "s3cret", "", 404},
 		{"GET", "/api/findings?since=yesterday", "s3cret", "", 400},
+		{"GET", "/api/findings?limit=0", "s3cret", "", 400},
+		{"GET", "/api/findings?after=nonsense", "s3cret", "", 400},
 		{"GET", "/api/candidates?since=24h", "s3cret", "", 200},
 		{"GET", "/api/candidates?since=-1h", "s3cret", "", 400},
 		{"GET", "/api/candidates", "", "", 401},
@@ -188,6 +199,32 @@ func TestBearerAuthAndAPI(t *testing.T) {
 	base = start(t, config.Server{Auth: &config.ServerAuth{BearerTokenFile: token}, MetricsAuth: &open}, nil, nil)
 	if got := status(t, c, "GET", base+"/metrics", "", ""); got != 200 {
 		t.Errorf("/metrics with metrics_auth false: %d", got)
+	}
+}
+
+// TestFindingsPages: a page with another after it links to it, keeping the request's other parameters; the last
+// page links nowhere.
+func TestFindingsPages(t *testing.T) {
+	api := &fakeAPI{}
+	base := start(t, config.Server{}, api, nil)
+	res, err := http.Get(base + "/api/findings?since=24h&limit=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got, want := res.Header.Get("Link"), `</api/findings?after=page2&limit=1&since=24h>; rel="next"`; got != want {
+		t.Errorf("Link = %q, want %q", got, want)
+	}
+	res, err = http.Get(base + "/api/findings?since=24h&limit=1&after=page2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got := res.Header.Get("Link"); got != "" || res.StatusCode != http.StatusOK {
+		t.Errorf("the last page: %d, Link %q", res.StatusCode, got)
+	}
+	if !slices.Equal(api.limits, []int{1, 1}) {
+		t.Errorf("limits passed on: %v", api.limits)
 	}
 }
 

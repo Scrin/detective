@@ -377,6 +377,16 @@ func (s *Store) Candidates(ctx context.Context, from, to time.Time, limit int) (
 		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, from, to, limit))
 }
 
+// CandidatesByID returns the candidates with these IDs, in no particular order; an ID with no candidate is left out.
+func (s *Store) CandidatesByID(ctx context.Context, ids []string) (_ []Candidate, err error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ctx, end := s.call(ctx, OpRead, "candidates")
+	defer end(&err)
+	return candidates(query(ctx, s.pool, `SELECT data, COALESCE(annotation_id, 0) FROM candidates WHERE id = ANY($1)`, ids))
+}
+
 // UntriagedCandidates returns candidates that started from `since` and have no finding, oldest first: those a
 // restart caught waiting for triage.
 func (s *Store) UntriagedCandidates(ctx context.Context, since time.Time) (_ []Candidate, err error) {
@@ -701,11 +711,28 @@ func (s *Store) Finding(ctx context.Context, id string) (_ finding.Finding, _ *a
 var ErrNotFound = errors.New("not found")
 
 // Findings returns findings that started from `from` up to `to`, newest first, at most limit, without their cases.
-func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) (_ []finding.Finding, err error) {
+func (s *Store) Findings(ctx context.Context, from, to time.Time, limit int) ([]finding.Finding, error) {
+	return s.FindingsAfter(ctx, from, to, Position{}, limit)
+}
+
+// Position is a place in a list ordered newest first: the start and ID of the last row a page held. The next page
+// begins after it. The zero Position is the list's beginning.
+type Position struct {
+	Start time.Time
+	ID    string
+}
+
+// FindingsAfter is Findings from after a position, such as the last finding of the page before.
+func (s *Store) FindingsAfter(ctx context.Context, from, to time.Time, after Position, limit int) (_ []finding.Finding, err error) {
 	ctx, end := s.call(ctx, OpRead, "findings")
 	defer end(&err)
+	if after.ID == "" {
+		return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings
+			WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, from, to, limit))
+	}
 	return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings
-		WHERE start_at >= $1 AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, from, to, limit))
+		WHERE start_at >= $1 AND start_at < $2 AND (start_at, id) < ($3, $4) ORDER BY start_at DESC, id DESC LIMIT $5`,
+		from, to, after.Start, after.ID, limit))
 }
 
 // FindingOf returns the finding of the candidate with id, without its case.

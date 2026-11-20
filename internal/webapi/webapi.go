@@ -4,10 +4,13 @@ package webapi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Scrin/detective/internal/clock"
@@ -64,18 +67,40 @@ type GrafanaSettings struct {
 	OrgID int64  `json:"org_id"`
 }
 
-// Findings returns the findings that started within since, newest first. A finding without an end takes its
+// FindingsPage is the most findings a page of /api/findings holds, and how many it holds unless asked for fewer.
+const FindingsPage = 1000
+
+// Findings returns a page of the findings that started within since, newest first: at most limit of them
+// (FindingsPage when it's 0 or more than that), after the cursor the page before gave, or from the newest when after
+// is "". next is the cursor of the page after this one, "" when this is the last. A finding without an end takes its
 // candidate's, which findings from before Detective ended them at a restart lack.
-func (a *API) Findings(ctx context.Context, since time.Duration) ([]server.Item, error) {
+func (a *API) Findings(ctx context.Context, since time.Duration, after string, limit int) (_ []server.Item, next string, _ error) {
+	pos, err := decodeCursor(after)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: after: %w", server.ErrInvalid, err)
+	}
+	if limit <= 0 || limit > FindingsPage {
+		limit = FindingsPage
+	}
 	now := a.Clock.Now()
 	from, to := now.Add(-since), now.Add(time.Minute)
-	fs, err := a.Store.Findings(ctx, from, to, 1000)
+	// One more than the page holds says whether there's a page after it.
+	fs, err := a.Store.FindingsAfter(ctx, from, to, pos, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	cs, err := a.Store.Candidates(ctx, from, to, 1000)
+	if len(fs) > limit {
+		fs = fs[:limit]
+		last := fs[limit-1]
+		next = encodeCursor(store.Position{Start: last.Start, ID: last.ID})
+	}
+	ids := make([]string, len(fs))
+	for i, f := range fs {
+		ids[i] = f.ID
+	}
+	cs, err := a.Store.CandidatesByID(ctx, ids)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	byID := make(map[string]correlate.Candidate, len(cs))
 	for _, c := range cs {
@@ -100,7 +125,29 @@ func (a *API) Findings(ctx context.Context, since time.Duration) ([]server.Item,
 		}
 		items = append(items, it)
 	}
-	return items, nil
+	return items, next, nil
+}
+
+// encodeCursor writes a position in a list as an opaque cursor, safe in a URL.
+func encodeCursor(p store.Position) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(p.Start.UnixMilli(), 10) + " " + p.ID))
+}
+
+// decodeCursor reads a cursor encodeCursor wrote; "" is the start of the list.
+func decodeCursor(c string) (store.Position, error) {
+	if c == "" {
+		return store.Position{}, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(c)
+	if err != nil {
+		return store.Position{}, errors.New("not a cursor this API gave")
+	}
+	ms, id, ok := strings.Cut(string(b), " ")
+	n, err := strconv.ParseInt(ms, 10, 64)
+	if !ok || err != nil || id == "" {
+		return store.Position{}, errors.New("not a cursor this API gave")
+	}
+	return store.Position{Start: time.UnixMilli(n).UTC(), ID: id}, nil
 }
 
 // Finding returns a finding by its ID or short ID, with its case, its candidate and the earlier findings for the

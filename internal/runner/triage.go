@@ -445,6 +445,8 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	}
 	if a, ok := r.annIDs[id]; ok {
 		r.annotateWith(ctx, c, a, &f)
+	} else if w := r.unwritten[id]; w != nil {
+		w.f = &f
 	}
 }
 
@@ -551,6 +553,8 @@ func (r *Runner) notifyUntriaged(ctx context.Context, now time.Time, open []corr
 		r.findings[c.ID] = &f
 		if a, ok := r.annIDs[c.ID]; ok {
 			r.annotateWith(ctx, c, a, &f)
+		} else if w := r.unwritten[c.ID]; w != nil {
+			w.f = &f
 		}
 	}
 }

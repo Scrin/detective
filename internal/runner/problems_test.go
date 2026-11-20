@@ -42,6 +42,7 @@ func TestProblems(t *testing.T) {
 	r.pending["c@1"] = &pendingTriage{first: t0.Add(-45 * time.Minute)}
 	r.pending["c@2"] = &pendingTriage{first: t0.Add(-5 * time.Minute)}
 	r.unsent["c@3"], r.unsentSince = true, t0.Add(-2*time.Minute)
+	r.unwritten = map[string]*unwrittenAnnotation{"c@4": {since: t0.Add(-3 * time.Minute)}, "c@5": {since: t0.Add(-time.Minute)}}
 	r.annotationsOff = t0.Add(-time.Hour)
 	r.skipped = []detect.Skipped{
 		{Name: "kube_restarts", Reason: "no kube_pod_container_status_restarts_total series"}, // a catalogue signal for another stack
@@ -61,7 +62,7 @@ func TestProblems(t *testing.T) {
 	}
 	want := []string{
 		ProblemStoreFailing, ProblemReadsFailing, ProblemLLMFailing, ProblemTriageBehind, ProblemNotificationsUnsent,
-		ProblemAnnotationsOff, ProblemSignalSkipped, ProblemSignalSkipped, ProblemPlainCredential,
+		ProblemAnnotationsUnwritten, ProblemAnnotationsOff, ProblemSignalSkipped, ProblemSignalSkipped, ProblemPlainCredential,
 	}
 	if strings.Join(kinds, " ") != strings.Join(want, " ") {
 		t.Fatalf("kinds\n got %v\nwant %v", kinds, want)
@@ -72,8 +73,11 @@ func TestProblems(t *testing.T) {
 	if p := got[3]; !p.Since.Equal(t0.Add(-45*time.Minute)) || !strings.Contains(p.Text, "waited 45 minutes") {
 		t.Errorf("triage behind, from the oldest candidate: %+v", p)
 	}
-	if !strings.Contains(got[6].Text, "queue_depth") || !strings.Contains(got[7].Text, "node_cpu") {
-		t.Errorf("skipped: your signal, then one whose check failed; not a catalogue signal without series: %+v", got[6:8])
+	if p := got[5]; !p.Since.Equal(t0.Add(-3*time.Minute)) || !strings.Contains(p.Text, "2 annotations") {
+		t.Errorf("annotations unwritten, since the oldest failure: %+v", p)
+	}
+	if !strings.Contains(got[7].Text, "queue_depth") || !strings.Contains(got[8].Text, "node_cpu") {
+		t.Errorf("skipped: your signal, then one whose check failed; not a catalogue signal without series: %+v", got[7:9])
 	}
 
 	// A success ends the LLM's run of failures; a store failure is forgotten half an hour after the last.

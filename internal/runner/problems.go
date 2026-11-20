@@ -23,6 +23,7 @@ const (
 	ProblemStalled              = "stalled"
 	ProblemReadsFailing         = "reads_failing"
 	ProblemAnnotationsOff       = "annotations_off"
+	ProblemAnnotationsUnwritten = "annotations_unwritten"
 	ProblemLLMFailing           = "llm_failing"
 	ProblemTriageBehind         = "triage_behind"
 	ProblemNotificationsUnsent  = "notifications_unsent"
@@ -98,6 +99,19 @@ func (r *Runner) problems(now time.Time) []Problem {
 			Kind: ProblemNotificationsUnsent, Since: r.unsentSince, Metric: "detective_notifications_unsent",
 			Text: fmt.Sprintf("%d %s couldn't be sent to Alertmanager; Detective tries again each evaluation. Run "+
 				"detective check to see which Alertmanager fails.", n, plural(n, "finding", "findings")),
+		})
+	}
+	if n := len(r.unwritten); n > 0 {
+		var since time.Time
+		for _, w := range r.unwritten {
+			if since.IsZero() || w.since.Before(since) {
+				since = w.since
+			}
+		}
+		add(Problem{
+			Kind: ProblemAnnotationsUnwritten, Since: since, Metric: "detective_annotations_unwritten",
+			Text: fmt.Sprintf("Grafana didn't take the latest write of %d %s; Detective tries again each evaluation, for an "+
+				"hour. Until then Grafana shows them as they were. Run detective check to see what fails.", n, plural(n, "annotation", "annotations")),
 		})
 	}
 	if !r.annotationsOff.IsZero() {

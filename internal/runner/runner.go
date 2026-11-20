@@ -115,6 +115,8 @@ type Runner struct {
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
+	// unwritten holds the candidates whose annotation's last write failed, to write again each evaluation.
+	unwritten map[string]*unwrittenAnnotation
 	savedAt   time.Time
 	// baselinesSavedAt is when the signals' history was last saved; readWhole, how many signals read theirs whole at
 	// start.
@@ -145,6 +147,26 @@ type readFailure struct {
 type annotated struct {
 	id      int64
 	signals int
+}
+
+// annotationRetryFor is how long a failed annotation write is tried again before it's given up.
+const annotationRetryFor = time.Hour
+
+// unwrittenAnnotation is a candidate whose annotation's last write failed. It's written again at each evaluation,
+// as the candidate is then, until a write goes through or annotationRetryFor has passed since the first failure. It
+// lives in memory only: a restart forgets it, and the candidate's next change writes its annotation again.
+type unwrittenAnnotation struct {
+	// c is the candidate as it was last to be written, with its finding f; an open candidate is taken from the
+	// correlator instead, as it is at the retry.
+	c correlate.Candidate
+	f *finding.Finding
+	// id is the annotation, 0 when creating it failed; del, that the candidate was folded into another, so its
+	// annotation goes.
+	id  int64
+	del bool
+	// since is the first failure; at, the evaluation of the last, which isn't tried again until the next.
+	since time.Time
+	at    int
 }
 
 // Status is what /api/status shows. It has no log content.
@@ -658,6 +680,13 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		if a, ok := r.annotated[m.ID]; ok {
 			r.unannotate(ctx, m.ID, a.id)
 			delete(r.annotated, m.ID)
+		} else if w := r.unwritten[m.ID]; w != nil {
+			// A failed create left nothing in Grafana to delete; a failed update left an annotation that goes.
+			if w.id == 0 {
+				delete(r.unwritten, m.ID)
+			} else {
+				w.del = true
+			}
 		}
 		if err := r.st.DeleteCandidate(ctx, m.ID); err != nil {
 			r.storeFailed(ctx, "candidate", err, "candidate", m.ID)
@@ -693,6 +722,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		if a, ok := r.annotated[c.ID]; ok {
 			r.annotate(ctx, c, a.id)
 			delete(r.annotated, c.ID)
+		} else if w := r.unwritten[c.ID]; w != nil {
+			// Its annotation was never created: the retry creates it as the candidate ended.
+			w.c, w.f = c, cmp.Or(r.findings[c.ID], w.f)
 		}
 		r.endFinding(ctx, c.ID, c.End, to)
 		r.summary.closed++
@@ -702,6 +734,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
+	r.retryAnnotations(ctx)
 	r.m.pendingTriage.Set(float64(len(r.pending)))
 	var oldest time.Duration
 	for _, p := range r.pending {
@@ -946,17 +979,35 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 
 // unannotate removes the annotation of a candidate that was folded into another.
 func (r *Runner) unannotate(ctx context.Context, candidate string, id int64) {
-	if r.ann != nil && r.annotationOK(ctx, candidate, r.ann.Delete(ctx, id)) {
-		r.m.annotations.WithLabelValues("deleted").Inc()
-		r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", candidate, "annotation", id, "action", "deleted")
+	r.deleteAnnotation(ctx, candidate, id, false)
+}
+
+// deleteAnnotation deletes a candidate's annotation; one that's gone already counts as deleted. A delete that fails
+// is tried again at the next evaluation; retry says this is that, which logs its failure at DEBUG.
+func (r *Runner) deleteAnnotation(ctx context.Context, candidate string, id int64, retry bool) bool {
+	if r.ann == nil {
+		return false
 	}
+	err := r.ann.Delete(ctx, id)
+	if conn.StatusCode(err) == 404 {
+		err = nil
+	}
+	if !r.annotationOK(ctx, candidate, err, retry) {
+		r.writeFailed(correlate.Candidate{ID: candidate}, nil, id, true)
+		return false
+	}
+	delete(r.unwritten, candidate)
+	r.m.annotations.WithLabelValues("deleted").Inc()
+	r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", candidate, "annotation", id, "action", "deleted", "retry", retry)
+	return true
 }
 
 // annotationOK reports whether an annotation write succeeded. A credential that may not write annotations turns
-// them off, once, with a hint.
-func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) bool {
+// them off, once, with a hint. Another failure is a WARN, or DEBUG when retry says it's a write failing again.
+func (r *Runner) annotationOK(ctx context.Context, candidate string, err error, retry bool) bool {
 	if code := conn.StatusCode(err); code == 401 || code == 403 {
 		r.ann = nil
+		clear(r.unwritten)
 		msg := "off: the Grafana credential may not write annotations; set sources.grafana.annotations_http_config to a token with the Editor role"
 		r.logs.annotate.ErrorContext(ctx, "annotations turned off", "reason", msg, "err", err)
 		r.update(func(s *Status) { s.Annotations = msg })
@@ -966,10 +1017,83 @@ func (r *Runner) annotationOK(ctx context.Context, candidate string, err error) 
 	}
 	if err != nil {
 		r.m.annotationErrors.Inc()
-		r.logs.annotate.WarnContext(ctx, "annotation", "candidate", candidate, "err", err)
+		if retry {
+			r.logs.annotate.DebugContext(ctx, "annotation failed again", "candidate", candidate, "err", err)
+		} else {
+			r.logs.annotate.WarnContext(ctx, "annotation", "candidate", candidate, "err", err, "retry", "each evaluation, for an hour")
+		}
 		return false
 	}
 	return true
+}
+
+// writeFailed remembers that a write of candidate c's annotation failed, to try it again at the next evaluation.
+func (r *Runner) writeFailed(c correlate.Candidate, f *finding.Finding, id int64, del bool) {
+	if r.ann == nil {
+		return
+	}
+	if r.unwritten == nil {
+		r.unwritten = map[string]*unwrittenAnnotation{}
+	}
+	since := r.clk.Now()
+	if w := r.unwritten[c.ID]; w != nil {
+		since = w.since
+	}
+	r.unwritten[c.ID] = &unwrittenAnnotation{c: c, f: f, id: id, del: del, since: since, at: r.evaluations}
+}
+
+// retryAnnotations writes again the annotations whose last write failed in an earlier evaluation, oldest first: an
+// open candidate as the correlator has it now, an ended one as it ended, and a folded one deleted. It stops at the first failure, as
+// Grafana is then likely still failing, and gives a write up annotationRetryFor after its first failure.
+func (r *Runner) retryAnnotations(ctx context.Context) {
+	defer func() { r.m.unwritten.Set(float64(len(r.unwritten))) }()
+	if len(r.unwritten) == 0 || r.ann == nil {
+		return
+	}
+	now := r.clk.Now()
+	open := map[string]correlate.Candidate{}
+	for _, c := range r.corr.Open() {
+		open[c.ID] = c
+	}
+	ids := make([]string, 0, len(r.unwritten))
+	for id := range r.unwritten {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		return cmp.Or(r.unwritten[a].since.Compare(r.unwritten[b].since), cmp.Compare(a, b))
+	})
+	for _, id := range ids {
+		w := r.unwritten[id]
+		if w == nil {
+			continue
+		}
+		if now.Sub(w.since) > annotationRetryFor {
+			delete(r.unwritten, id)
+			r.m.annotationsLost.Inc()
+			r.logs.annotate.WarnContext(ctx, "annotation given up", "candidate", id, "annotation", w.id, "failing_since", w.since.UTC(),
+				"deleting", w.del)
+			continue
+		}
+		if w.at == r.evaluations {
+			continue
+		}
+		var ok bool
+		switch c, isOpen := open[id]; {
+		case w.del:
+			ok = r.deleteAnnotation(ctx, id, w.id, true)
+		case isOpen:
+			ann := w.id
+			if a, found := r.annotated[id]; found {
+				ann = a.id
+			}
+			ok = r.writeAnnotation(ctx, c, ann, cmp.Or(r.findings[id], w.f), true)
+		default:
+			ok = r.writeAnnotation(ctx, w.c, w.id, w.f, true)
+		}
+		if !ok {
+			return
+		}
+	}
 }
 
 func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
@@ -985,23 +1109,35 @@ func (r *Runner) annotate(ctx context.Context, c correlate.Candidate, id int64) 
 
 // annotateWith is annotate with the candidate's finding f, when it has one.
 func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int64, f *finding.Finding) {
+	r.writeAnnotation(ctx, c, id, f, false)
+}
+
+// writeAnnotation creates candidate c's annotation when id is 0 and updates it otherwise, with its finding f. A
+// write that fails is tried again at the next evaluation; retry says this is that, which logs its failure at DEBUG.
+func (r *Runner) writeAnnotation(ctx context.Context, c correlate.Candidate, id int64, f *finding.Finding, retry bool) bool {
 	if r.ann == nil {
-		return
+		return false
 	}
 	var err error
 	action := "updated"
 	if id == 0 {
 		action = "created"
-		id, err = r.ann.Create(ctx, c, f)
+		var created int64
+		created, err = r.ann.Create(ctx, c, f)
+		if err == nil {
+			id = created
+		}
 	} else {
 		err = r.ann.Update(ctx, id, c, f)
 	}
-	if !r.annotationOK(ctx, c.ID, err) {
-		return
+	if !r.annotationOK(ctx, c.ID, err, retry) {
+		r.writeFailed(c, f, id, false)
+		return false
 	}
+	delete(r.unwritten, c.ID)
 	r.m.annotations.WithLabelValues(action).Inc()
 	r.logs.annotate.DebugContext(ctx, "annotation written", "candidate", c.ID, "annotation", id, "action", action, "with_finding", f != nil,
-		"ended", !c.Open())
+		"ended", !c.Open(), "retry", retry)
 	r.annIDs[c.ID] = id
 	if c.Open() {
 		r.annotated[c.ID] = annotated{id: id, signals: len(c.Signals)}
@@ -1009,6 +1145,7 @@ func (r *Runner) annotateWith(ctx context.Context, c correlate.Candidate, id int
 	if err := r.st.SaveCandidate(ctx, c, id, r.clk.Now()); err != nil {
 		r.storeFailed(ctx, "candidate", err, "candidate", c.ID)
 	}
+	return true
 }
 
 // countStore sets the metrics of what the store holds.

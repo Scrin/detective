@@ -112,6 +112,8 @@ metrics.
 | `detective_notifications_unsent` | gauge | — | Findings whose notification failed and is tried again each evaluation |
 | `detective_annotations_written_total` | counter | `op`: `created`, `updated`, `deleted` | Grafana annotations written |
 | `detective_annotation_errors_total` | counter | — | Annotation writes that failed |
+| `detective_annotations_unwritten` | gauge | — | Candidates whose annotation's last write failed. Detective writes each again at every evaluation, as the candidate is then, for up to an hour; a restart forgets them. Above 0 for more than a few minutes: Grafana is failing or refusing writes, and its annotations lag behind |
+| `detective_annotations_given_up_total` | counter | — | Annotation writes given up after an hour of failures; such an annotation stays as Grafana last took it, such as open-ended or without its verdict, while the web UI and alerts are right |
 
 ## The store, the server and Detective's own telemetry
 

@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -39,7 +40,9 @@ import (
 // API is what /api serves: findings, what's behind them, feedback on them, the settings the web UI needs, and the
 // logging levels.
 type API interface {
-	Findings(ctx context.Context, since time.Duration) ([]Item, error)
+	// Findings returns a page of the findings that started within since, newest first: at most limit, after the
+	// cursor the page before gave ("" for the first), and the cursor of the next page, "" after the last.
+	Findings(ctx context.Context, since time.Duration, after string, limit int) (items []Item, next string, err error)
 	// Finding returns a finding by its ID or short ID, with what's behind it.
 	Finding(ctx context.Context, id string) (Detail, error)
 	// Feedback records feedback; via says where it came from, such as the web UI, for the log.
@@ -226,10 +229,23 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			if !ok {
 				return
 			}
-			fs, err := api.Findings(r.Context(), since)
-			if err != nil {
+			limit, ok := limitParam(w, r)
+			if !ok {
+				return
+			}
+			fs, next, err := api.Findings(r.Context(), since, r.URL.Query().Get("after"), limit)
+			switch {
+			case errors.Is(err, ErrInvalid):
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			case err != nil:
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
+			}
+			if next != "" {
+				q := r.URL.Query()
+				q.Set("after", next)
+				w.Header().Set("Link", "<"+(&url.URL{Path: r.URL.Path, RawQuery: q.Encode()}).String()+`>; rel="next"`)
 			}
 			writeJSON(w, fs)
 		})))
@@ -518,6 +534,21 @@ func sinceParam(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 		return 0, false
 	}
 	return d, true
+}
+
+// limitParam is the request's limit, how many rows a page may hold at most; 0 without one, which leaves it to the
+// API. It answers a bad one with 400.
+func limitParam(w http.ResponseWriter, r *http.Request) (int, bool) {
+	v := r.URL.Query().Get("limit")
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		http.Error(w, "limit: want a positive number of rows", http.StatusBadRequest)
+		return 0, false
+	}
+	return n, true
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

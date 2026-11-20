@@ -182,9 +182,24 @@ func TestAPI(t *testing.T) {
 		Log: log, Levels: levels, Links: resolver,
 	}
 
-	items, err := api.Findings(ctx, 7*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
+	items, next, err := api.Findings(ctx, 7*24*time.Hour, "", 0)
+	if err != nil || next != "" {
+		t.Fatalf("findings: next %q, err %v", next, err)
+	}
+	// A page at a time: the same findings in the same order, then no next page; a cursor the API didn't give is refused.
+	var paged []string
+	for after, pages := "", 0; pages == 0 || after != ""; pages++ {
+		page, n, err := api.Findings(ctx, 7*24*time.Hour, after, 1)
+		if err != nil || len(page) != 1 || pages > 2 {
+			t.Fatalf("page %d after %q: %d findings, %v", pages, after, len(page), err)
+		}
+		paged, after = append(paged, page[0].ID), n
+	}
+	if len(items) != 2 || !slices.Equal(paged, []string{items[0].ID, items[1].ID}) {
+		t.Errorf("paged %v, want %v and %v", paged, items[0].ID, items[1].ID)
+	}
+	if _, _, err := api.Findings(ctx, 7*24*time.Hour, "nonsense", 1); !errors.Is(err, server.ErrInvalid) {
+		t.Errorf("a cursor the API didn't give: %v, want server.ErrInvalid", err)
 	}
 	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify ||
 		items[0].Feedback != "" || items[0].Judgement != 2 || items[1].WouldNotify || items[1].Feedback != finding.Noise ||

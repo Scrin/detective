@@ -339,6 +339,11 @@ endpoint and suggests `features`.
 | `notify.grafana_annotations.tags` | `[detective]` | Tags on Detective's annotations. Annotations with these tags aren't read back as changes. |
 | `notify.grafana_annotations.disabled` | `false` | Write no annotations, but still read them as changes: for a second Detective, such as a test instance, that shares a Grafana org with one whose annotations count. |
 
+Each candidate's annotation is created when it opens, updated as signals join it and when it's judged, and given its
+end when it ends. A write Grafana doesn't take is tried again each evaluation, as the candidate is then, for up to an
+hour (`detective_annotations_unwritten`); a credential Grafana refuses turns annotations off until a restart. The
+Status page says so in either case.
+
 Alerts are named `DetectiveFinding`. Their labels are the severity, the entity's labels, a short `finding` ID and
 `extra_labels`; their annotations hold the title, a description, the triage's `trace_id`, an `explore_url` into
 Grafana and, with `server.external_url`, a `finding_url` to the finding's page, which is also the alert's

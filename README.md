@@ -80,7 +80,7 @@ The evidence goes to every variant's endpoint, redacted again with the config's 
 | DEBUG | Each unit of work: every evaluation, each scope's log read, near misses a detector held back, LLM requests and tool calls, annotation writes, API requests | about 350 an hour, plus one per API request while the web UI is open |
 | INFO | What a person wants to know: signals and candidates opening and closing, findings, the configuration at start, an hourly summary | 150–250 a day, NOTICE included |
 | NOTICE | The significant normal events: starts and stops, findings that notify or would, notifications sent or held back, reads that recover after failing, feedback and log level changes (with `via`: the web UI or the API) | a few a day |
-| WARN | A failure Detective carries on from or retries: reads that start failing (a signal's query, a scope's logs, Grafana's annotations; once until they recover), a triage attempt, a notification, a store write; and what's worth a look: a credential sent over plain HTTP (at start), wrong credentials given to the API or web UI (at most once a minute) | |
+| WARN | A failure Detective carries on from or retries: reads that start failing (a signal's query, a scope's logs, Grafana's annotations; once until they recover), a triage attempt, a notification, an annotation write, a store write; and what's worth a look: a credential sent over plain HTTP (at start), wrong credentials given to the API or web UI (at most once a minute) | |
 | ERROR | A function stopped working: triage given up for a candidate, annotations turned off by a refused credential | |
 | CRITICAL | Detective can't start, or stops because of a failure | |
 

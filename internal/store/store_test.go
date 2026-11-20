@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -487,5 +488,50 @@ func TestTimesInMilliseconds(t *testing.T) {
 	}
 	if got, _ := s.Findings(ctx, start.Add(-time.Hour), start, 10); len(got) != 1 || got[0].ID != "c@0" {
 		t.Errorf("findings up to its start = %+v, want only the earlier one", got)
+	}
+}
+
+// TestFindingsAfter pages through findings newest first, one at a time, from where each page ended: two that started
+// in the same millisecond are told apart by their IDs, so none is skipped or listed twice. CandidatesByID finds the
+// candidates of a page's findings.
+func TestFindingsAfter(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	for id, at := range map[string]time.Time{"a": t0, "b": t0.Add(time.Minute), "c": t0.Add(time.Minute), "d": t0.Add(2 * time.Minute)} {
+		f := finding.Finding{ID: id, Start: at, Verdict: agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "low", Title: id}}
+		if err := s.SaveFinding(ctx, f, nil, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveCandidate(ctx, correlate.Candidate{ID: id, Start: at, Title: id}, 0, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	var after store.Position
+	for range 5 {
+		page, err := s.FindingsAfter(ctx, t0, t0.Add(time.Hour), after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		got = append(got, page[0].ID)
+		after = store.Position{Start: page[0].Start, ID: page[0].ID}
+	}
+	if !slices.Equal(got, []string{"d", "c", "b", "a"}) {
+		t.Errorf("paged %v, want newest first, the same start by ID: d c b a", got)
+	}
+	cs, err := s.CandidatesByID(ctx, []string{"b", "d", "nope"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range cs {
+		ids = append(ids, c.ID)
+	}
+	if slices.Sort(ids); !slices.Equal(ids, []string{"b", "d"}) {
+		t.Errorf("candidates by ID: %v, want b and d", ids)
 	}
 }
