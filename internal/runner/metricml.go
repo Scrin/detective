@@ -65,6 +65,11 @@ type mlState struct {
 	savedSeries int
 	// candidates counts the closed candidates the models' signals took part in, by role: alone, led or joined.
 	candidates map[string]int
+	// keep is metricml.keep_intervals, 0 for good; prune deletes the intervals that ended before a time, a day after
+	// prunedAt, the first evaluation's included.
+	keep     time.Duration
+	prune    func(ctx context.Context, before time.Time) (int64, error)
+	prunedAt time.Time
 	// history is the models' own numbers, a point an evaluation, over the last day, for the Metric ML page.
 	history []metricml.HistoryPoint
 }
@@ -74,6 +79,9 @@ const historyFor = 24 * time.Hour
 
 // checkpointEvery is how often the models' changed states are saved, besides at a stop.
 const checkpointEvery = 10 * time.Minute
+
+// pruneEvery is how often the intervals older than metricml.keep_intervals are deleted.
+const pruneEvery = 24 * time.Hour
 
 // warmResult is how the warm start ended: its error, how long it took, and when it ended.
 type warmResult struct {
@@ -118,6 +126,14 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	ml := &mlState{
 		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(r.reg), log: log, savedAt: now,
 		warmStarted: now, warmFor: time.Duration(mc.WarmStart), capPerDay: mc.MaxCandidatesPerDay,
+		keep: time.Duration(mc.KeepIntervals),
+	}
+	ml.prune = func(ctx context.Context, before time.Time) (int64, error) {
+		n, err := r.st.DeleteMetricMLIntervals(ctx, before)
+		if err != nil {
+			r.storeFailed(ctx, store.OpMetricML, err)
+		}
+		return n, err
 	}
 	ml.save = func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error {
 		ss := make([]store.MetricMLSeries, len(saved))
@@ -256,6 +272,13 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ml.mu.Unlock()
 	if due {
 		ml.checkpoint(ctx, to, through, saved, ended)
+	}
+	if ml.keep > 0 && ml.prune != nil && to.Sub(ml.prunedAt) >= pruneEvery {
+		// A failure waits for the next day too: it costs only space, and the store's problem says so meanwhile.
+		ml.prunedAt = to
+		if n, err := ml.prune(ctx, to.Add(-ml.keep)); err == nil {
+			ml.log.DebugContext(ctx, "intervals deleted", "intervals", n, "before", to.Add(-ml.keep).UTC())
+		}
 	}
 	res.Opened = append(res.Opened, mr.Opened...)
 	res.Closed = append(res.Closed, mr.Closed...)

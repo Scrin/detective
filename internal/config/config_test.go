@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -158,6 +159,7 @@ func TestParseErrors(t *testing.T) {
 		{"too many connections", "store: { url: postgres://db.example.com/detective, max_connections: 500 }\n", "store: max_connections: 500 is out of range"},
 		{"no connections", "store: { url: postgres://db.example.com/detective, max_connections: 0 }\n", "store: max_connections: 0 is out of range"},
 		{"password without a url", "store: { password_file: pw }\n", "password_file is set without url"},
+		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := config.Parse([]byte(tc.yaml), ".")
@@ -165,6 +167,23 @@ func TestParseErrors(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// The learned models' intervals stay 30 days unless the configuration says otherwise, and 0 keeps them for good.
+func TestMetricMLKeepIntervals(t *testing.T) {
+	const base = "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}']%s }\n"
+	for _, tc := range []struct {
+		extra string
+		want  time.Duration
+	}{{"", 30 * 24 * time.Hour}, {", keep_intervals: 7d", 7 * 24 * time.Hour}, {", keep_intervals: 0s", 0}} {
+		cfg, err := config.Parse([]byte(fmt.Sprintf(base, tc.extra)), ".")
+		if err != nil {
+			t.Fatalf("%q: %v", tc.extra, err)
+		}
+		if got := time.Duration(cfg.MetricML.KeepIntervals); got != tc.want {
+			t.Errorf("%q: keep_intervals %v, want %v", tc.extra, got, tc.want)
+		}
 	}
 }
 

@@ -104,6 +104,17 @@ func (s *Store) MetricML(ctx context.Context, since, endedSince time.Time) (_ []
 	return series, intervals, rows.Err()
 }
 
+// DeleteMetricMLIntervals deletes the intervals that ended before before, and returns how many it deleted.
+func (s *Store) DeleteMetricMLIntervals(ctx context.Context, before time.Time) (_ int64, err error) {
+	ctx, end := s.call(ctx, OpMetricML, "metricml_intervals")
+	defer end(&err)
+	tag, err := exec(ctx, s.pool, `DELETE FROM metricml_intervals WHERE end_at < $1`, before)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // MetricMLIntervalsOf returns the intervals the series with key was anomalous in that ended since, oldest first.
 func (s *Store) MetricMLIntervalsOf(ctx context.Context, key string, since time.Time) (_ []MetricMLInterval, err error) {
 	ctx, end := s.call(ctx, OpRead, "metricml_intervals")

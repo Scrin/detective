@@ -539,7 +539,7 @@ func TestFindingsAfter(t *testing.T) {
 
 // TestMetricML: series' states are upserted and returned; states saved before the cut-off are deleted when read;
 // intervals are kept, an interval saved again takes its new end, and only those that ended since come back; the
-// cursor holds how far the last save's models had read.
+// cursor holds how far the last save's models had read; intervals that ended before a time are deleted.
 func TestMetricML(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)
@@ -568,5 +568,11 @@ func TestMetricML(t *testing.T) {
 	}
 	if all, _, _ := s.MetricML(ctx, t0.Add(-100*time.Hour), t0.Add(-100*time.Hour)); len(all) != 1 {
 		t.Errorf("b came back after it was deleted: %+v", all)
+	}
+	if n, err := s.DeleteMetricMLIntervals(ctx, t0.Add(-time.Hour)); err != nil || n != 1 {
+		t.Errorf("deleted %d intervals (%v), want the one that ended 4 hours ago", n, err)
+	}
+	if _, left, _ := s.MetricML(ctx, t0.Add(-100*time.Hour), t0.Add(-100*time.Hour)); len(left) != 1 || !left[0].To.Equal(t0.Add(-30*time.Minute)) {
+		t.Errorf("intervals left %+v: want the newer one", left)
 	}
 }

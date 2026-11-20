@@ -244,3 +244,33 @@ func TestMetricMLClosed(t *testing.T) {
 		t.Errorf("stats' candidates = %v", st.Candidates)
 	}
 }
+
+// TestMetricMLPrune: the intervals older than keep_intervals are deleted at the first evaluation, then once a day.
+func TestMetricMLPrune(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	mc := config.DefaultMetricML()
+	live, err := metricml.NewLive(queueWorld{t0: t0.Add(-100 * time.Hour), fault: t0.Add(100 * time.Hour)}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}), Tiers: metricml.NewTiers(rollupOf(mc.Join, 0), rollupOf(mc.Open, 0), 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml := &mlState{
+		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler),
+		savedAt: t0, keep: time.Duration(mc.KeepIntervals),
+	}
+	var befores []time.Time
+	ml.prune = func(_ context.Context, before time.Time) (int64, error) {
+		befores = append(befores, before)
+		return 0, nil
+	}
+	ml.ready <- warmResult{}
+	for _, at := range []time.Time{t0, t0.Add(time.Minute), t0.Add(23 * time.Hour), t0.Add(24 * time.Hour)} {
+		var res detect.Result
+		ml.evaluate(t.Context(), at, &res)
+	}
+	if len(befores) != 2 || !befores[0].Equal(t0.Add(-30*24*time.Hour)) || !befores[1].Equal(t0.Add(-29*24*time.Hour)) {
+		t.Errorf("pruned before %v: want 30 days before the first evaluation, and again a day later", befores)
+	}
+}

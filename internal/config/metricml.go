@@ -28,7 +28,14 @@ type MetricML struct {
 	MaxCandidatesPerDay int `yaml:"max_candidates_per_day"`
 	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
 	Workers int `yaml:"workers"`
+	// KeepIntervals is how long the spans each series was anomalous in stay in the store, for its page in the web UI;
+	// 0 keeps them for good.
+	KeepIntervals model.Duration `yaml:"keep_intervals"`
 }
+
+// metricmlTrainWindow is the models' training window: a restart restores the intervals that ended within it, so
+// keep_intervals keeps at least that.
+const metricmlTrainWindow = 6 * time.Hour
 
 // MetricMLConditions are when an entity's anomalous series of one family make a signal: Share of its scored series
 // anomalous at once, at least MinAnomalous of them; or one series anomalous for SustainedFor at SustainedRatio of
@@ -57,6 +64,7 @@ func DefaultMetricML() MetricML {
 		},
 		CloseAfter:          model.Duration(30 * time.Minute),
 		MaxCandidatesPerDay: 10,
+		KeepIntervals:       model.Duration(30 * 24 * time.Hour),
 	}
 }
 
@@ -85,6 +93,10 @@ func (m *MetricML) validate() error {
 	}
 	if m.Workers < 0 {
 		errs = append(errs, errors.New("workers must not be negative (0 means one per CPU)"))
+	}
+	if m.KeepIntervals < 0 || m.KeepIntervals > 0 && time.Duration(m.KeepIntervals) < metricmlTrainWindow {
+		errs = append(errs, fmt.Errorf("keep_intervals is %s: keep at least 6h, the training window a restart restores "+
+			"intervals from, or 0 to keep them for good", m.KeepIntervals))
 	}
 	return errors.Join(errs...)
 }
