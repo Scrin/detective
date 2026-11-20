@@ -610,3 +610,130 @@ export interface JuryModel {
   lo: number
   hi: number
 }
+
+/** The learned models at a glance: totals, series by state and kind, every family, the series anomalous now. */
+export interface MetricMLOverview {
+  at: string
+  totals: MetricMLTotals
+  /** Series by their state now: warming, constant, calm, stale, kmeans, level, both. */
+  states: Record<string, number>
+  /** Series by how they're modelled: gauge, rate, mean, age. */
+  kinds: Record<string, number>
+  families: FamilyRow[]
+  /** Furthest beyond their bar first; anomalous_more is how many more there are. */
+  anomalous: AnomalousRow[]
+  anomalous_more: number
+  /** The models' own numbers, a point an evaluation, over the last day. */
+  history: HistoryPoint[]
+}
+
+export interface MetricMLTotals {
+  series: number
+  skipped: number
+  scored: number
+  kmeans: number
+  level: number
+  anomalous: number
+  lit: number
+  retyped: number
+  reverted: number
+  trained: number
+  kept_old: number
+  too_few: number
+  absorbed: number
+  models: number
+}
+
+/** A job's family: its series, how many are scored and anomalous now, and how often they set bits, lately (the
+ * newest samples, up to 64 a series) and since the start. */
+export interface FamilyRow {
+  job: string
+  family: string
+  kind: string
+  series: number
+  scored: number
+  anomalous: number
+  recent: number
+  recent_kmeans: number
+  recent_level: number
+  samples: number
+  kmeans: number
+  level: number
+}
+
+export interface AnomalousRow {
+  key: string
+  job: string
+  family: string
+  entity: string
+  kind: string
+  /** The series' labels from the metrics store: data from the stack, shown as text only. */
+  labels: Record<string, string>
+  shape: boolean
+  level: boolean
+  ratio: number
+  since: string
+  value: number
+  lo: number
+  hi: number
+  values: number[] | null
+  query: string
+}
+
+export interface HistoryPoint {
+  at: string
+  series: number
+  anomalous: number
+  lit: number
+  /** Since the point before. */
+  samples: number
+  kmeans: number
+  level: number
+  trained: number
+  /** Signals open: joining only, and promoted. */
+  join: number
+  open: number
+  seconds: number
+  heap_bytes: number
+}
+
+/** One modelled series in detail. */
+export interface MetricMLSeries {
+  key: string
+  job: string
+  family: string
+  entity: string
+  kind: string
+  labels: Record<string, string>
+  query: string
+  step_seconds: number
+  first: string
+  retyped: boolean
+  reverted: boolean
+  constant: boolean
+  /** Its values over its training window, oldest first. */
+  values: { t: string; x: number }[] | null
+  /** Its newest scored samples' bits, oldest first: c calm, k k-means, l level, b both. */
+  tape: string
+  band: [number, number]
+  models: SeriesModel[] | null
+  next_train?: string
+  kept_old: number
+  absorbed: number
+  verdict: { kmeans: boolean; level: boolean; voters: number; agree: number; level_agree: number }
+  ratio: number
+  anomalous: boolean
+  since?: string
+  stats: { scored: number; kmeans: number; level: number; anomalous: number }
+  /** The spans it was anomalous in over the last week, from the store. */
+  intervals: { from: string; to: string }[]
+}
+
+export interface SeriesModel {
+  from: string
+  to: string
+  lo: number
+  hi: number
+  flat: boolean
+  integer: boolean
+}

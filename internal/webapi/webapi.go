@@ -52,6 +52,55 @@ type API struct {
 type MetricMLViews interface {
 	Wall(version int) (metricml.WallView, error)
 	Jury(version, pixel int) (metricml.JuryView, error)
+	Overview() (metricml.OverviewView, error)
+	SeriesDetail(key string) (metricml.SeriesDetailView, error)
+}
+
+// MetricMLSeries is one modelled series in detail, with the intervals it was anomalous in over the last week.
+type MetricMLSeries struct {
+	metricml.SeriesDetailView
+	Intervals []MetricMLInterval `json:"intervals"`
+}
+
+// MetricMLInterval is a span a series was anomalous in.
+type MetricMLInterval struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// seriesIntervalsFor is how far back a series' page shows when it was anomalous.
+const seriesIntervalsFor = 7 * 24 * time.Hour
+
+// MetricMLOverview returns the models at a glance; see server.API.
+func (a *API) MetricMLOverview() (any, error) {
+	h := a.metricml.Load()
+	if h == nil {
+		return nil, errNoMetricML
+	}
+	return h.v.Overview()
+}
+
+// MetricMLSeries returns one series in detail, with the intervals the store has of it; see server.API.
+func (a *API) MetricMLSeries(ctx context.Context, key string) (any, error) {
+	h := a.metricml.Load()
+	if h == nil {
+		return nil, errNoMetricML
+	}
+	d, err := h.v.SeriesDetail(key)
+	if err != nil {
+		return nil, err
+	}
+	out := MetricMLSeries{SeriesDetailView: d, Intervals: []MetricMLInterval{}}
+	if a.Store != nil {
+		ivs, err := a.Store.MetricMLIntervalsOf(ctx, key, a.Clock.Now().Add(-seriesIntervalsFor))
+		if err != nil {
+			return nil, err
+		}
+		for _, iv := range ivs {
+			out.Intervals = append(out.Intervals, MetricMLInterval{From: iv.From, To: iv.To})
+		}
+	}
+	return out, nil
 }
 
 type mlViews struct{ v MetricMLViews }

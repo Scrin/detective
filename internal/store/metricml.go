@@ -96,3 +96,23 @@ func (s *Store) MetricML(ctx context.Context, since, endedSince time.Time) (_ []
 	}
 	return series, intervals, rows.Err()
 }
+
+// MetricMLIntervalsOf returns the intervals the series with key was anomalous in that ended since, oldest first.
+func (s *Store) MetricMLIntervalsOf(ctx context.Context, key string, since time.Time) (_ []MetricMLInterval, err error) {
+	ctx, end := s.call(ctx, OpRead, "metricml_intervals")
+	defer end(&err)
+	rows, err := query(ctx, s.pool, `SELECT key, start_at, end_at FROM metricml_intervals WHERE key = $1 AND end_at >= $2 ORDER BY start_at`, key, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MetricMLInterval
+	for rows.Next() {
+		var iv MetricMLInterval
+		if err := rows.Scan(&iv.Key, &iv.From, &iv.To); err != nil {
+			return nil, err
+		}
+		out = append(out, iv)
+	}
+	return out, rows.Err()
+}

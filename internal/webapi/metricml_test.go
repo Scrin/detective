@@ -44,6 +44,16 @@ type liveViews struct{ l *metricml.Live }
 
 func (v liveViews) Wall(version int) (metricml.WallView, error) { return v.l.Wall(version), nil }
 
+func (v liveViews) Overview() (metricml.OverviewView, error) { return v.l.Overview(), nil }
+
+func (v liveViews) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
+	d, ok := v.l.SeriesDetail(key)
+	if !ok {
+		return d, server.ErrNotFound
+	}
+	return d, nil
+}
+
 func (v liveViews) Jury(version, pixel int) (metricml.JuryView, error) {
 	j, ok := v.l.Jury(version, pixel)
 	if !ok {
@@ -98,4 +108,25 @@ func TestMetricMLViews(t *testing.T) {
 	}
 	golden(t, "metricml-wall.json", wall)
 	golden(t, "metricml-jury.json", jury)
+
+	ov, err := api.MetricMLOverview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ov.(metricml.OverviewView)
+	if o.Totals.Series != 4 || len(o.Families) != 2 || len(o.Anomalous) != 1 || o.Anomalous[0].Labels["host"] != "h1.example.com" || o.States["calm"] != 3 {
+		t.Fatalf("overview %+v: want 4 series in 2 families, h1's queue anomalous", o)
+	}
+	golden(t, "metricml-overview.json", ov)
+	sd, err := api.MetricMLSeries(t.Context(), o.Anomalous[0].Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := sd.(webapi.MetricMLSeries); !d.Anomalous || len(d.Models) == 0 || len(d.Values) == 0 || d.Intervals == nil {
+		t.Fatalf("series %+v", d)
+	}
+	golden(t, "metricml-series.json", sd)
+	if _, err := api.MetricMLSeries(t.Context(), "nope"); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a series not modelled: %v, want not found", err)
+	}
 }

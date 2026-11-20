@@ -64,6 +64,24 @@ export function useWall() {
   })
 }
 
+/** The learned models at a glance, as often as they take a minute's samples. */
+export const useMetricML = () =>
+  useQuery({
+    queryKey: ['metricml'],
+    queryFn: api.metricml,
+    refetchInterval: 30_000,
+    placeholderData: keepPreviousData,
+    retry: false,
+  })
+
+export const useMetricMLSeries = (key: string) =>
+  useQuery({
+    queryKey: ['metricml-series', key],
+    queryFn: () => api.metricmlSeries(key),
+    refetchInterval: 30_000,
+    retry: false,
+  })
+
 export const useJury = (pin?: { layout: number; pixel: number }) =>
   useQuery({
     queryKey: ['jury', pin?.layout, pin?.pixel],

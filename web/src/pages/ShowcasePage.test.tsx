@@ -32,11 +32,11 @@ describe('ShowcasePage', () => {
     expect(await screen.findByText(/the learned models run in detective run/)).toBeInTheDocument()
   })
 
-  it('links to the showcase from the navigation when the models are on', async () => {
+  it('links to the learned models from the navigation when they are on, and to the showcase from there', async () => {
     mockApi({ settings: { ...fixtures.settings, metricml: true } })
     renderAt('/status')
-    const link = await screen.findByRole('link', { name: 'Showcase' })
-    fireEvent.click(link)
+    fireEvent.click(await screen.findByRole('link', { name: 'Metric ML' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'Full screen displays' }))
     expect(await screen.findByRole('img', { name: /LED wall/ })).toBeInTheDocument()
   })
 })

@@ -2,6 +2,7 @@ package metricml
 
 import (
 	"cmp"
+	"math/bits"
 	"slices"
 	"time"
 )
@@ -329,4 +330,228 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	}
 	v.Tape = string(tape)
 	return v
+}
+
+// The Metric ML page's views: an overview of every series, by state, kind and family, and the series anomalous now;
+// and one series in detail.
+
+// OverviewView is the models at a glance.
+type OverviewView struct {
+	At     time.Time `json:"at"`
+	Totals Totals    `json:"totals"`
+	// States counts the series by their state now: warming, constant, calm, stale, kmeans, level, both; Kinds, by
+	// how they're modelled: gauge, rate, mean, age.
+	States map[string]int `json:"states"`
+	Kinds  map[string]int `json:"kinds"`
+	// Families are every job's families, by job then family.
+	Families []FamilyRow `json:"families"`
+	// Anomalous are the series anomalous now, furthest beyond their bar first, at most maxAnomalousRows.
+	Anomalous     []AnomalousRow `json:"anomalous"`
+	AnomalousMore int            `json:"anomalous_more"`
+	// History is the models' own numbers, a point an evaluation, over the last day: filled in by the runner.
+	History []HistoryPoint `json:"history"`
+}
+
+// FamilyRow is one job's family of series: how many, how many scored and anomalous now, and how often their samples
+// set a bit, over the newest samples (the tapes, up to 64 a series) and since the start.
+type FamilyRow struct {
+	Job          string `json:"job"`
+	Family       string `json:"family"`
+	Kind         string `json:"kind"`
+	Series       int    `json:"series"`
+	Scored       int    `json:"scored"`
+	Anomalous    int    `json:"anomalous"`
+	Recent       int    `json:"recent"`
+	RecentKMeans int    `json:"recent_kmeans"`
+	RecentLevel  int    `json:"recent_level"`
+	Samples      int    `json:"samples"`
+	KMeans       int    `json:"kmeans"`
+	Level        int    `json:"level"`
+}
+
+// AnomalousRow is a series anomalous now, with its newest values against its usual range.
+type AnomalousRow struct {
+	Key    string            `json:"key"`
+	Job    string            `json:"job"`
+	Family string            `json:"family"`
+	Entity string            `json:"entity"`
+	Kind   string            `json:"kind"`
+	Labels map[string]string `json:"labels"`
+	Shape  bool              `json:"shape"`
+	Level  bool              `json:"level"`
+	Ratio  float64           `json:"ratio"`
+	Since  time.Time         `json:"since"`
+	Value  float64           `json:"value"`
+	Lo     float64           `json:"lo"`
+	Hi     float64           `json:"hi"`
+	Values []float64         `json:"values"`
+	Query  string            `json:"query"`
+}
+
+// HistoryPoint is the models' own numbers at an evaluation.
+type HistoryPoint struct {
+	At        time.Time `json:"at"`
+	Series    int       `json:"series"`
+	Anomalous int       `json:"anomalous"`
+	Lit       int       `json:"lit"`
+	// Samples, KMeans, Level and Trained count what happened since the point before.
+	Samples int `json:"samples"`
+	KMeans  int `json:"kmeans"`
+	Level   int `json:"level"`
+	Trained int `json:"trained"`
+	// Join and Open are the signals open, joining only and promoted.
+	Join int `json:"join"`
+	Open int `json:"open"`
+	// Seconds is how long the evaluation took; HeapBytes, Detective's heap after it.
+	Seconds   float64 `json:"seconds"`
+	HeapBytes uint64  `json:"heap_bytes"`
+}
+
+const (
+	maxAnomalousRows = 100
+	rowValues        = 60
+)
+
+var stateNames = map[byte]string{
+	StateWarming: "warming", StateConstant: "constant", StateCalm: "calm", StateStale: "stale",
+	StateKMeans: "kmeans", StateLevel: "level", StateBoth: "both",
+}
+
+// Overview returns the models at t.
+func (d *Detector) Overview(t time.Time) OverviewView {
+	o := d.layoutNow()
+	v := OverviewView{At: t, Totals: d.Totals(), States: map[string]int{}, Kinds: map[string]int{}, History: []HistoryPoint{}}
+	rows := map[[2]string]*FamilyRow{}
+	var anomalous []*series
+	for _, s := range o.series {
+		v.States[stateNames[s.pixel(t)&0xf]]++
+		v.Kinds[s.kind.String()]++
+		job := cmp.Or(s.labels["job"], "(no job)")
+		r := rows[[2]string{job, s.family}]
+		if r == nil {
+			r = &FamilyRow{Job: job, Family: s.family, Kind: s.kind.String()}
+			rows[[2]string{job, s.family}] = r
+		}
+		r.Series++
+		if s.last.scored && s.fresh(t) {
+			r.Scored++
+		}
+		if s.state.anomalous {
+			r.Anomalous++
+			anomalous = append(anomalous, s)
+		}
+		mask := uint64(1)<<s.taped - 1
+		if s.taped == 64 {
+			mask = ^uint64(0)
+		}
+		r.Recent += s.taped
+		r.RecentKMeans += bits.OnesCount64(s.tapeKM & mask)
+		r.RecentLevel += bits.OnesCount64(s.tapeLV & mask)
+		r.Samples += s.stats.Scored
+		r.KMeans += s.stats.KMeans
+		r.Level += s.stats.Level
+	}
+	// The layout's order is by job, then family, so the rows come out in it.
+	seen := map[[2]string]bool{}
+	for _, s := range o.series {
+		k := [2]string{cmp.Or(s.labels["job"], "(no job)"), s.family}
+		if !seen[k] {
+			seen[k] = true
+			v.Families = append(v.Families, *rows[k])
+		}
+	}
+	ratio := func(s *series) float64 { return max(s.last.kmRatio, s.last.lvRatio) }
+	slices.SortFunc(anomalous, func(a, b *series) int { return cmp.Or(cmp.Compare(ratio(b), ratio(a)), cmp.Compare(a.key, b.key)) })
+	if len(anomalous) > maxAnomalousRows {
+		v.AnomalousMore = len(anomalous) - maxAnomalousRows
+		anomalous = anomalous[:maxAnomalousRows]
+	}
+	v.Anomalous = make([]AnomalousRow, 0, len(anomalous))
+	for _, s := range anomalous {
+		r := AnomalousRow{
+			Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
+			Labels: s.labels, Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since,
+			Value: s.last.x, Query: promQL(s.labels, s.kind),
+		}
+		if n := len(s.models); n > 0 {
+			r.Lo, r.Hi = s.models[n-1].Lo, s.models[n-1].Hi
+		}
+		for i := max(0, s.win.len()-rowValues); i < s.win.len(); i++ {
+			_, x := s.win.at(i)
+			r.Values = append(r.Values, x)
+		}
+		v.Anomalous = append(v.Anomalous, r)
+	}
+	return v
+}
+
+// SeriesDetailView is one series in detail: how it's modelled, its values over its training window, its ring of
+// models and its verdict.
+type SeriesDetailView struct {
+	Key      string            `json:"key"`
+	Job      string            `json:"job"`
+	Family   string            `json:"family"`
+	Entity   string            `json:"entity"`
+	Kind     string            `json:"kind"`
+	Labels   map[string]string `json:"labels"`
+	Query    string            `json:"query"`
+	Step     float64           `json:"step_seconds"`
+	First    time.Time         `json:"first"`
+	Retyped  bool              `json:"retyped"`
+	Reverted bool              `json:"reverted"`
+	Constant bool              `json:"constant"`
+	// Values are its values over its training window, oldest first; Tape, its newest scored samples' bits, oldest
+	// first, c calm, k k-means, l level, b both; Band, the newest model's range.
+	Values []JuryPoint `json:"values"`
+	Tape   string      `json:"tape"`
+	Band   [2]float64  `json:"band"`
+	// Models is the ring, oldest first; NextTrain, when it gets its next model.
+	Models    []SeriesModel `json:"models"`
+	NextTrain time.Time     `json:"next_train,omitzero"`
+	KeptOld   int           `json:"kept_old"`
+	Absorbed  int           `json:"absorbed"`
+	Verdict   JuryVerdict   `json:"verdict"`
+	Ratio     float64       `json:"ratio"`
+	Anomalous bool          `json:"anomalous"`
+	Since     time.Time     `json:"since,omitzero"`
+	Stats     SeriesStats   `json:"stats"`
+}
+
+// SeriesModel is one model of a series: the window it learned from, its range, and whether it's flat.
+type SeriesModel struct {
+	From    time.Time `json:"from"`
+	To      time.Time `json:"to"`
+	Lo      float64   `json:"lo"`
+	Hi      float64   `json:"hi"`
+	Flat    bool      `json:"flat"`
+	Integer bool      `json:"integer"`
+}
+
+// SeriesDetail returns the series with key, or false when there's none.
+func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
+	s := d.series[key]
+	if s == nil {
+		return SeriesDetailView{}, false
+	}
+	j := d.cfg.jury(s, -1, 0, "")
+	v := SeriesDetailView{
+		Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
+		Labels: s.labels, Query: promQL(s.labels, s.kind), Step: s.step.Seconds(), First: s.first, Retyped: s.retyped,
+		Reverted: s.reverted, Constant: s.constant, Tape: j.Tape, Band: j.Band, KeptOld: s.keptOld, Absorbed: s.absorbed,
+		Verdict: j.Verdict, Ratio: min(max(s.last.kmRatio, s.last.lvRatio), ratioCap), Anomalous: s.state.anomalous, Stats: s.stats,
+	}
+	if s.state.anomalous {
+		v.Since = s.state.since
+	}
+	if !s.lastTrain.IsZero() {
+		v.NextTrain = s.lastTrain.Add(d.cfg.TrainEvery)
+	}
+	for i := range s.win.len() {
+		at, x := s.win.at(i)
+		v.Values = append(v.Values, JuryPoint{T: at, X: x})
+	}
+	for _, m := range s.models {
+		v.Models = append(v.Models, SeriesModel{From: m.From, To: m.To, Lo: m.Lo, Hi: m.Hi, Flat: m.flat(), Integer: m.Integer})
+	}
+	return v, true
 }

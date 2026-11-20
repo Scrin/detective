@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	runtimemetrics "runtime/metrics"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,7 +49,12 @@ type mlState struct {
 	savedAt time.Time
 	saveAll bool
 	unsaved []metricml.Ended
+	// history is the models' own numbers, a point an evaluation, over the last day, for the Metric ML page.
+	history []metricml.HistoryPoint
 }
+
+// historyFor is how long the models' own numbers are kept for the Metric ML page.
+const historyFor = 24 * time.Hour
 
 // checkpointEvery is how often the models' changed states are saved, besides at a stop.
 const checkpointEvery = 10 * time.Minute
@@ -208,7 +215,9 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	}
 	res.Opened = append(res.Opened, mr.Opened...)
 	res.Closed = append(res.Closed, mr.Closed...)
-	ml.m.evalSeconds.Set(time.Since(started).Seconds())
+	took := time.Since(started)
+	ml.m.evalSeconds.Set(took.Seconds())
+	ml.record(to, t, ts, took)
 	ml.m.observe(ml.last, t, ml.lastTiers, ts)
 	ml.last, ml.lastTiers = t, ts
 	span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.anomalous", t.Anomalous),
@@ -224,6 +233,27 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		}
 		ml.log.InfoContext(ctx, "signal", "tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary)
 	}
+}
+
+// record adds a point to the history, what changed since ml.last, and drops the points older than a day.
+func (ml *mlState) record(at time.Time, t metricml.Totals, ts metricml.TierStats, took time.Duration) {
+	sample := []runtimemetrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	runtimemetrics.Read(sample)
+	p := metricml.HistoryPoint{
+		At: at, Series: t.Series, Anomalous: t.Anomalous, Lit: t.Lit, Samples: t.Scored - ml.last.Scored,
+		KMeans: t.KMeans - ml.last.KMeans, Level: t.Level - ml.last.Level, Trained: t.Trained - ml.last.Trained,
+		Join: ts.Open - ts.OpenPromoted, Open: ts.OpenPromoted, Seconds: took.Seconds(),
+	}
+	if sample[0].Value.Kind() == runtimemetrics.KindUint64 {
+		p.HeapBytes = sample[0].Value.Uint64()
+	}
+	ml.mu.Lock()
+	defer ml.mu.Unlock()
+	cut := 0
+	for cut < len(ml.history) && ml.history[cut].At.Before(at.Add(-historyFor)) {
+		cut++
+	}
+	ml.history = append(ml.history[cut:], p)
 }
 
 // checkpoint writes what changed, outside the lock. After a failure the next checkpoint saves every series, and the
@@ -281,6 +311,34 @@ func (ml *mlState) Wall(version int) (metricml.WallView, error) {
 		return metricml.WallView{}, errWarming
 	}
 	return ml.live.Wall(version), nil
+}
+
+// Overview returns the models at a glance, with their own numbers over the last day.
+func (ml *mlState) Overview() (metricml.OverviewView, error) {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	if !ml.on {
+		return metricml.OverviewView{}, errWarming
+	}
+	v := ml.live.Overview()
+	if len(ml.history) > 0 {
+		v.History = slices.Clone(ml.history)
+	}
+	return v, nil
+}
+
+// SeriesDetail returns one series in detail.
+func (ml *mlState) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	if !ml.on {
+		return metricml.SeriesDetailView{}, errWarming
+	}
+	v, ok := ml.live.SeriesDetail(key)
+	if !ok {
+		return v, fmt.Errorf("%w: no series %s is modelled", server.ErrNotFound, key)
+	}
+	return v, nil
 }
 
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks.

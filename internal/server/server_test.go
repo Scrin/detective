@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -106,6 +107,20 @@ func (f *fakeAPI) MetricMLWall(version int) (any, error) {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}
 	return map[string]int{"layout": version}, nil
+}
+
+func (f *fakeAPI) MetricMLOverview() (any, error) {
+	if !f.metricml {
+		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
+	}
+	return map[string]string{"overview": "yes"}, nil
+}
+
+func (f *fakeAPI) MetricMLSeries(_ context.Context, key string) (any, error) {
+	if key == "missing" {
+		return nil, fmt.Errorf("%w: no series %s", server.ErrNotFound, key)
+	}
+	return map[string]string{"key": key}, nil
 }
 
 func (f *fakeAPI) MetricMLJury(version, pixel int) (any, error) {
@@ -334,10 +349,20 @@ func TestMetricMLDisplays(t *testing.T) {
 			t.Errorf("%s: %d %s, want %s", path, r.StatusCode, r.Body, want)
 		}
 	}
-	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3"} {
+	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3", "/api/metricml/series"} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", path, r.StatusCode)
 		}
+	}
+	if r := send(t, c, "GET", base+"/api/metricml", "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, "overview") {
+		t.Errorf("overview: %d %s", r.StatusCode, r.Body)
+	}
+	// A key holds commas and equals signs, escaped in the URL.
+	if r := send(t, c, "GET", base+"/api/metricml/series?key="+url.QueryEscape(`cpu,host=a`), "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, `"key": "cpu,host=a"`) {
+		t.Errorf("series: %d %s", r.StatusCode, r.Body)
+	}
+	if r := send(t, c, "GET", base+"/api/metricml/series?key=missing", "", "", nil); r.StatusCode != http.StatusNotFound {
+		t.Errorf("a series not modelled: %d, want 404", r.StatusCode)
 	}
 }
 

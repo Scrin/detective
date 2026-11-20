@@ -9,6 +9,8 @@ import type {
   Overview,
   Settings,
   JuryView,
+  MetricMLOverview,
+  MetricMLSeries,
   Status,
   StoreInfo,
   WallView,
@@ -66,6 +68,8 @@ export const api = {
   status: () => get<Status>('/api/status'),
   store: () => get<StoreInfo>('/api/store'),
   log: () => get<LogState>('/api/log'),
+  metricml: () => get<MetricMLOverview>('/api/metricml'),
+  metricmlSeries: (key: string) => get<MetricMLSeries>(`/api/metricml/series?key=${encodeURIComponent(key)}`),
   /** The wall's frame, with its layout when layout (a version) isn't the current one. */
   wall: (layout?: number) => get<WallView>(`/api/metricml/wall${layout === undefined ? '' : `?layout=${layout}`}`),
   /** The jury on the series at pixel in layout, or the one autopilot picks without them. */

@@ -66,6 +66,10 @@ type API interface {
 	// version, or one autopilot picks. Both are ErrUnavailable where the models don't run.
 	MetricMLWall(version int) (any, error)
 	MetricMLJury(version, pixel int) (any, error)
+	// MetricMLOverview returns the models at a glance, and MetricMLSeries one series in detail, ErrNotFound when it
+	// isn't modelled; both ErrUnavailable where the models don't run.
+	MetricMLOverview() (any, error)
+	MetricMLSeries(ctx context.Context, key string) (any, error)
 }
 
 // OverviewQuery is the period an overview covers, and the triage prompt version it's narrowed to, if any. From, a
@@ -309,6 +313,19 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			writeJSON(w, info)
 		})))
+		mux.Handle("GET /api/metricml", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			v, err := api.MetricMLOverview()
+			answer(w, v, err)
+		})))
+		mux.Handle("GET /api/metricml/series", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := r.URL.Query().Get("key")
+			if key == "" {
+				http.Error(w, "key: want the series' key, as the Metric ML page links to it", http.StatusBadRequest)
+				return
+			}
+			v, err := api.MetricMLSeries(r.Context(), key)
+			answer(w, v, err)
+		})))
 		mux.Handle("GET /api/metricml/wall", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			version, ok := intParam(w, r, "layout")
 			if !ok {
@@ -415,6 +432,8 @@ func via(r *http.Request) string {
 // answer writes v as JSON, or err as the status it means.
 func answer(w http.ResponseWriter, v any, err error) {
 	switch {
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, ErrInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrUnavailable):

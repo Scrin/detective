@@ -17,9 +17,9 @@ function Logo() {
 }
 
 const navLink = ({ isActive }: { isActive: boolean }) =>
-  `relative px-1 py-3.5 text-sm transition-colors ${
+  `relative px-1 py-3.5 text-sm whitespace-nowrap transition-colors ${
     isActive
-      ? 'text-zinc-50 after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:rounded-full after:bg-gradient-to-r after:from-indigo-400 after:to-violet-400'
+      ? 'text-zinc-50 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-gradient-to-r after:from-indigo-400 after:to-violet-400'
       : 'text-zinc-400 hover:text-zinc-200'
   }`
 
@@ -40,7 +40,7 @@ export default function Layout() {
             <Logo />
             Detective
           </NavLink>
-          <nav className="order-last flex w-full gap-5 sm:order-none sm:w-auto">
+          <nav className="order-last flex w-full gap-4 overflow-x-auto sm:order-none sm:w-auto sm:gap-5">
             <Link to="/" className={navLink({ isActive: atFindings })} aria-current={atFindings ? 'page' : undefined}>
               Findings
             </Link>
@@ -54,8 +54,12 @@ export default function Layout() {
               Status
             </NavLink>
             {settings.data?.metricml && (
-              <NavLink to="/showcase" className={navLink} title="The learned models' live displays, full screen">
-                Showcase
+              <NavLink
+                to="/metricml"
+                className={navLink}
+                title="The learned models of every series, and their live displays"
+              >
+                Metric ML
               </NavLink>
             )}
           </nav>

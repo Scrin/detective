@@ -1,0 +1,43 @@
+import { fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fixtures, mockApi, renderAt } from '../test/render'
+
+describe('MetricMLPage', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('shows the totals, the series by state and the charts of the day', async () => {
+    mockApi()
+    renderAt('/metricml')
+    const o = fixtures.mlOverview
+    expect(await screen.findByText('Anomalous now', { selector: 'div' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'series by state' })).toBeInTheDocument()
+    // The golden overview comes from models outside the runner, so its day has no points yet.
+    expect(screen.getAllByText(/No points yet/)).toHaveLength(9)
+    expect(screen.getByRole('button', { name: /Anomalous now/ })).toHaveTextContent(String(o.totals.anomalous))
+  })
+
+  it('lists the families, filtered', async () => {
+    mockApi()
+    renderAt('/metricml?tab=families')
+    const table = await screen.findByRole('table')
+    expect(within(table).getByText('queue_depth')).toBeInTheDocument()
+    expect(within(table).getByText('requests_total')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter families' }), { target: { value: 'queue' } })
+    expect(within(table).queryByText('requests_total')).not.toBeInTheDocument()
+  })
+
+  it('lists the series anomalous now, linking to each', async () => {
+    mockApi()
+    renderAt('/metricml?tab=anomalous')
+    const row = fixtures.mlOverview.anomalous[0]!
+    const link = await screen.findByRole('link', { name: row.query })
+    expect(link).toHaveAttribute('href', `/metricml/series?key=${encodeURIComponent(row.key)}`)
+    fireEvent.click(link)
+    expect(await screen.findByRole('heading', { name: fixtures.mlSeries.query })).toBeInTheDocument()
+    expect(screen.getByText(/anomalous since/i)).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'its values against the usual range' })).toBeInTheDocument()
+    expect(screen.getByText(/models, oldest first/)).toBeInTheDocument()
+  })
+})

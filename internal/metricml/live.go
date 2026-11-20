@@ -132,6 +132,12 @@ func (l *Live) Wall(version int) WallView {
 	return l.d.Wall(l.read, version, open)
 }
 
+// Overview returns the models at a glance, as of the newest step read: see Detector.Overview.
+func (l *Live) Overview() OverviewView { return l.d.Overview(l.read) }
+
+// SeriesDetail returns the series with key in detail: see Detector.SeriesDetail.
+func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
+
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks: see Detector.Jury.
 func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.read, version, pixel) }
 

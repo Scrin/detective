@@ -367,6 +367,8 @@ type Totals struct {
 	KMeans    int `json:"kmeans"`
 	Level     int `json:"level"`
 	Anomalous int `json:"anomalous"`
+	// Lit counts the series whose newest sample set a bit.
+	Lit int `json:"lit"`
 	// Retyped counts the gauges modelled as counters' rates, since they only rose; Reverted, those of them that later
 	// fell as gauges do, and are gauges again.
 	Retyped  int `json:"retyped"`
@@ -392,6 +394,9 @@ func (d *Detector) Totals() Totals {
 		t.Level += s.stats.Level
 		if s.state.anomalous {
 			t.Anomalous++
+		}
+		if s.last.kmeans || s.last.level {
+			t.Lit++
 		}
 		if s.retyped {
 			t.Retyped++

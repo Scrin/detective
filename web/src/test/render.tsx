@@ -9,6 +9,8 @@ import type {
   Finding,
   JuryView,
   LogState,
+  MetricMLOverview,
+  MetricMLSeries,
   Overview,
   Settings,
   Status,
@@ -23,6 +25,8 @@ import detail from '../../../internal/webapi/testdata/finding.json'
 import findings from '../../../internal/webapi/testdata/findings.json'
 import log from '../../../internal/webapi/testdata/log.json'
 import jury from '../../../internal/webapi/testdata/metricml-jury.json'
+import mlOverview from '../../../internal/webapi/testdata/metricml-overview.json'
+import mlSeries from '../../../internal/webapi/testdata/metricml-series.json'
 import wall from '../../../internal/webapi/testdata/metricml-wall.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
@@ -39,6 +43,8 @@ export const fixtures = {
   store: store as unknown as StoreInfo,
   wall: wall as unknown as WallView,
   jury: jury as unknown as JuryView,
+  mlOverview: mlOverview as unknown as MetricMLOverview,
+  mlSeries: mlSeries as unknown as MetricMLSeries,
   // The runner's status has no golden file: this is its shape while running.
   status: {
     version: 'edge (0123456789ab)',
@@ -168,6 +174,8 @@ export function mockApi(
     '/api/overview': fixtures.overview,
     '/api/store': fixtures.store,
     '/api/status': instead.status ?? fixtures.status,
+    '/api/metricml': fixtures.mlOverview,
+    '/api/metricml/series': fixtures.mlSeries,
     '/api/metricml/wall': fixtures.wall,
     '/api/metricml/jury': fixtures.jury,
   }
