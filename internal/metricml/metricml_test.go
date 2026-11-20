@@ -31,6 +31,13 @@ func daily(key string, t time.Time) float64 {
 	return 100 + 20*math.Sin(2*math.Pi*day) + 2*noise(key, t)
 }
 
+// trimmedConfig is the defaults with the trimmed rule scored too, which the tests compare.
+func trimmedConfig() Config {
+	c := DefaultConfig()
+	c.Trimmed = true
+	return c
+}
+
 func compose() inventory.Mapping { return inventory.NewMapping(config.Entities{Preset: "compose"}) }
 
 func gauge(host string) map[string]string {
@@ -144,7 +151,7 @@ func TestTransform(t *testing.T) {
 }
 
 func TestPairs(t *testing.T) {
-	d := New(DefaultConfig(), compose(), nil)
+	d := New(trimmedConfig(), compose(), nil)
 	pt := []query.Point{{T: t0, V: 1}}
 	d.Ingest([]query.Series{
 		{Labels: map[string]string{"__name__": "lat_sum", "host": "h1"}, Points: pt},
@@ -167,7 +174,7 @@ func TestPairs(t *testing.T) {
 // TestCalmThenSpike: three calm days of a daily cycle fill the ring with few bits; then a spike makes the series
 // anomalous within minutes, and it's calm again a few minutes after.
 func TestCalmThenSpike(t *testing.T) {
-	d := New(DefaultConfig(), compose(), nil)
+	d := New(trimmedConfig(), compose(), nil)
 	labels := gauge("h1")
 	d.CountFrom(t0.Add(48 * time.Hour))
 	end := t0.Add(72 * time.Hour)
@@ -211,7 +218,7 @@ func TestCalmThenSpike(t *testing.T) {
 // after the k-means bit has stopped seeing the step, because training leaves the anomalous span out; after a day
 // the new level is learned (absorbed) and the series is calm.
 func TestLevelShift(t *testing.T) {
-	d := New(DefaultConfig(), compose(), nil)
+	d := New(trimmedConfig(), compose(), nil)
 	labels := gauge("h1")
 	shift := t0.Add(72 * time.Hour)
 	run(d, labels, t0, shift, func(t time.Time) float64 { return daily("h1", t) }, nil)
@@ -238,7 +245,7 @@ func TestLevelShift(t *testing.T) {
 // TestFlatModelVotes: a series whose older model learned growth and whose newer ones learned a constant isn't called
 // unusual for staying constant: the flat models vote normal for it, though they abstain for anything else.
 func TestFlatModelVotes(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := trimmedConfig()
 	growth := &Model{Centres: [2]vec{{5, 5, 5, 5, 5, 5}, {6, 6, 6, 6, 6, 6}}, MinDist: 0, MaxDist: 1, TrimDist: 0.8, Lo: 0, Hi: 1e6}
 	flat := &Model{Lo: 0, Hi: 0}
 	s := &series{models: []*Model{growth, flat}}
@@ -255,7 +262,7 @@ func TestFlatModelVotes(t *testing.T) {
 // TestCounterAsGauge: a counter its exporter types as a gauge rises out of every range it's trained on; once its
 // first window shows it only rises, apart from a reset, its rate is modelled, which is calm.
 func TestCounterAsGauge(t *testing.T) {
-	d := New(DefaultConfig(), compose(), map[string]string{"cache_hits": "gauge"})
+	d := New(trimmedConfig(), compose(), map[string]string{"cache_hits": "gauge"})
 	labels := map[string]string{"__name__": "cache_hits", "host": "h1", "job": "app"}
 	d.CountFrom(t0.Add(48 * time.Hour))
 	var total float64
@@ -310,7 +317,7 @@ func TestRetyping(t *testing.T) {
 		}, "rate", true, false},
 	}
 	for _, tc := range cases {
-		d := New(DefaultConfig(), compose(), map[string]string{"x": "gauge"})
+		d := New(trimmedConfig(), compose(), map[string]string{"x": "gauge"})
 		run(d, map[string]string{"__name__": "x", "host": "h1", "job": "app"}, t0, t0.Add(12*time.Hour), tc.f, nil)
 		s := d.Series()[0]
 		if s.Kind != tc.kind || s.Retyped != tc.retyped || s.Reverted != tc.reverted {
@@ -325,7 +332,7 @@ func TestShardsAgree(t *testing.T) {
 	fault := t0.Add(60 * time.Hour)
 	reports := make([]*ReplayReport, 0, 2)
 	for _, workers := range []int{1, 5} {
-		cfg := DefaultConfig()
+		cfg := trimmedConfig()
 		cfg.Workers = workers
 		rep, err := Replay(t.Context(), manyHosts{fault: fault}, ReplayOptions{
 			Selectors: []string{`{job="app"}`}, From: t0, To: t0.Add(66 * time.Hour), Step: time.Minute, Chunk: 3 * time.Hour,
@@ -379,7 +386,7 @@ func TestTrimmedRule(t *testing.T) {
 	spike, fault := t0.Add(10*time.Minute), t0.Add(30*time.Hour)
 	// seen reports whether each rule found the series anomalous within 5 minutes of the fault, and the first model.
 	seen := func(withSpike bool) (nd, trim bool, first *Model) {
-		d := New(DefaultConfig(), compose(), nil)
+		d := New(trimmedConfig(), compose(), nil)
 		labels := gauge("h1")
 		run(d, labels, t0, fault.Add(5*time.Minute), func(at time.Time) float64 {
 			v := daily("h1", at)
@@ -539,7 +546,7 @@ func TestReplay(t *testing.T) {
 	tight.Share = 0.6
 	rep, err := Replay(t.Context(), world{fault: fault}, ReplayOptions{
 		Selectors: []string{`{job="app"}`}, From: t0, To: t0.Add(84 * time.Hour), Step: time.Minute, Chunk: 2 * time.Hour,
-		Warmup: 48 * time.Hour, Config: DefaultConfig(), Rollups: []RollupConfig{DefaultRollup(), tight}, Mapping: compose(),
+		Warmup: 48 * time.Hour, Config: trimmedConfig(), Rollups: []RollupConfig{DefaultRollup(), tight}, Mapping: compose(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -567,5 +574,82 @@ func TestReplay(t *testing.T) {
 	ms := MatchEvents([]Event{{At: fault.Add(time.Minute), Scope: "h1", Kind: "alert", Name: "QueueHigh"}, {At: fault, Scope: "h2"}}, sigs, 30*time.Minute)
 	if len(ms) != 2 || len(ms[0].Signals)+len(ms[1].Signals) != 1 {
 		t.Errorf("matches %+v: want the h1 event matched, the h2 one not", ms)
+	}
+}
+
+// TestTiers: a family that meets the join conditions opens a join-only signal; once it also meets the open
+// conditions for their hold, the signal is sent again, promoted; past the daily cap, others stay join-only.
+func TestTiers(t *testing.T) {
+	ent := func(h string) inventory.Entity {
+		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: h}, Group: inventory.Ref{Label: "job", Value: "app"}}
+	}
+	bad := func(h string, n int) Group {
+		var vs []SeriesView
+		for i := range n {
+			vs = append(vs, SeriesView{Key: h + strconv.Itoa(i), Labels: gauge(h), Ratio: 2, Since: t0, KMeans: true, Established: 48 * time.Hour})
+		}
+		return Group{Entity: ent(h), Family: "queue_depth", Scored: 4, Anomalous: vs}
+	}
+	open := DefaultRollup()
+	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
+	ts := NewTiers(DefaultRollup(), open, 1)
+	var sent []detect.Signal
+	for m := range 12 {
+		groups := []Group{bad("h1", 2), bad("h2", 2)}
+		if m >= 3 {
+			groups = []Group{bad("h1", 3), bad("h2", 3)} // both meet the open conditions from minute 3
+		}
+		o, _ := ts.Step(t0.Add(time.Duration(m)*time.Minute), groups)
+		sent = append(sent, o...)
+	}
+	var joinOnly, promoted []string
+	for _, s := range sent {
+		if s.JoinOnly {
+			joinOnly = append(joinOnly, s.Entity.Scope.Value)
+		} else {
+			promoted = append(promoted, s.Entity.Scope.Value)
+		}
+	}
+	if len(joinOnly) != 2 || len(promoted) != 1 || promoted[0] != "h1" {
+		t.Errorf("sent join-only on %v and promoted on %v; want join-only on both hosts, and one promoted within the cap of 1", joinOnly, promoted)
+	}
+	if st := ts.Stats(); st.Opened != 2 || st.Promoted != 1 || st.Capped != 1 || st.Open != 2 || st.OpenPromoted != 1 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+// TestLive warms up on two and a half days of history, then evaluates minute by minute through a fault on h1: a
+// join-only signal opens at the fault, is promoted once it's lasted, and closes after it.
+func TestLive(t *testing.T) {
+	fault := t0.Add(56 * time.Hour)
+	open := DefaultRollup()
+	open.EscapeAfter, open.EscapeRatio, open.Hold = 30*time.Minute, 2, 5*time.Minute
+	l, err := NewLive(world{fault: fault}, LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 2 * time.Hour, Config: DefaultConfig(), Mapping: compose(),
+		Tiers: NewTiers(DefaultRollup(), open, 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Warm(t.Context(), t0, fault.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if tot := l.Totals(); tot.Series != 2 || tot.Models < 2*16 {
+		t.Fatalf("after the warm start: %+v, want both series with nearly full rings", tot)
+	}
+	var opened, closed []detect.Signal
+	for at := fault.Add(-time.Hour + time.Minute); !at.After(fault.Add(4 * time.Hour)); at = at.Add(time.Minute) {
+		res, err := l.Evaluate(t.Context(), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, closed = append(opened, res.Opened...), append(closed, res.Closed...)
+	}
+	if len(opened) != 2 || !opened[0].JoinOnly || opened[1].JoinOnly || opened[0].Key() != opened[1].Key() || opened[0].Entity.Scope.Value != "h1" ||
+		opened[0].Start.Before(fault) || opened[0].Start.After(fault.Add(5*time.Minute)) {
+		t.Fatalf("opened %+v: want one signal on h1 from the fault, join-only, then sent again promoted", opened)
+	}
+	if len(closed) != 1 || closed[0].End.Before(fault.Add(2*time.Hour)) || len(l.Active()) != 0 {
+		t.Errorf("closed %+v, active %+v: want it closed after the fault", closed, l.Active())
 	}
 }

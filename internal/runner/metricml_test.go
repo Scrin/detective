@@ -1,0 +1,98 @@
+package runner
+
+import (
+	"context"
+	"log/slog"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/query"
+)
+
+// queueWorld serves one host's queue depth with a daily cycle, and a fault of +150 for two hours from fault.
+type queueWorld struct{ t0, fault time.Time }
+
+func (w queueWorld) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	s := query.Series{Labels: map[string]string{"__name__": "queue_depth", "host": "h1", "job": "app"}}
+	for t := start; !t.After(end); t = t.Add(step) {
+		day := float64(t.Sub(w.t0)) / float64(24*time.Hour)
+		v := 100 + 20*math.Sin(2*math.Pi*day) + float64(t.Unix()%7)/3.5 - 1
+		if !t.Before(w.fault) && t.Before(w.fault.Add(2*time.Hour)) {
+			v += 150
+		}
+		s.Points = append(s.Points, query.Point{T: t, V: v})
+	}
+	return []query.Series{s}, nil
+}
+
+// read is a metric's value.
+func read(m prometheus.Metric) float64 {
+	var d dto.Metric
+	_ = m.Write(&d)
+	return value(&d)
+}
+
+// TestMetricMLEvaluate runs the models as the loop does, after a warm start, through a fault: nothing until the warm
+// start is done; then a join-only signal that opens no candidate on its own; then, once its family has met the open
+// conditions, the same signal promoted, which opens one; and the metrics count each tier.
+func TestMetricMLEvaluate(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	fault := t0.Add(56 * time.Hour)
+	mc := config.DefaultMetricML()
+	mc.Open.SustainedFor, mc.Open.SustainedRatio = mc.Join.SustainedFor, 2
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	tiers := metricml.NewTiers(rollupOf(mc.Join, time.Duration(mc.CloseAfter)), rollupOf(mc.Open, time.Duration(mc.CloseAfter)), mc.MaxCandidatesPerDay)
+	live, err := metricml.NewLive(queueWorld{t0: t0, fault: fault}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(), Mapping: mapping, Tiers: tiers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler)}
+	ctx := t.Context()
+
+	var res detect.Result
+	ml.evaluate(ctx, fault, &res)
+	if ml.on || len(res.Opened) != 0 {
+		t.Fatal("evaluated before the warm start was done")
+	}
+	ml.ready <- live.Warm(ctx, t0, fault.Add(-time.Hour))
+
+	corr := correlate.New(time.UTC)
+	var joinOnly, candidates int
+	for at := fault.Add(-time.Hour + time.Minute); !at.After(fault.Add(3 * time.Hour)); at = at.Add(time.Minute) {
+		var res detect.Result
+		ml.evaluate(ctx, at, &res)
+		for _, s := range res.Opened {
+			if s.JoinOnly {
+				joinOnly++
+			}
+		}
+		opened, _, _ := corr.Update(res, at)
+		corr.Refresh(ml.active())
+		candidates += len(opened)
+		if joinOnly == 1 && candidates > 0 && opened != nil && opened[0].Signals[0].JoinOnly {
+			t.Fatalf("a candidate opened by a join-only signal: %+v", opened[0])
+		}
+	}
+	if joinOnly != 1 || candidates != 1 {
+		t.Errorf("%d join-only signals and %d candidates, want one of each: the signal, then its promotion", joinOnly, candidates)
+	}
+	for tier, want := range map[string]float64{"join": 1, "open": 1, "capped": 0} {
+		if got := read(ml.m.signals.WithLabelValues(tier)); got != want {
+			t.Errorf("detective_metricml_signals_total{tier=%q} = %v, want %v", tier, got, want)
+		}
+	}
+	if read(ml.m.ready) != 1 || read(ml.m.series) != 1 || read(ml.m.samples) == 0 {
+		t.Error("the ready, series and samples metrics weren't set")
+	}
+}

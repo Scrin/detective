@@ -49,7 +49,7 @@ type selectorFlags []string
 func (s *selectorFlags) String() string { return strings.Join(*s, " ") }
 
 func (s *selectorFlags) Set(v string) error {
-	if strings.TrimSpace(v) == "" || !plainSelector(v) {
+	if strings.TrimSpace(v) == "" || !config.PlainSelector(v) {
 		return fmt.Errorf("%q isn't a series selector such as {job=\"node\"}: the models take raw samples, so no functions or ranges", v)
 	}
 	*s = append(*s, v)
@@ -103,28 +103,6 @@ func (r *rollupFlags) Set(v string) error {
 	r.labels = append(r.labels, cmp.Or(strings.TrimSpace(v), "default"))
 	r.cfgs = append(r.cfgs, c)
 	return nil
-}
-
-// plainSelector reports whether v has no brackets outside its quoted values, so no function calls or ranges; a
-// regular expression's brackets inside quotes are fine. An unterminated quote isn't.
-func plainSelector(v string) bool {
-	var quote rune
-	escaped := false
-	for _, r := range v {
-		switch {
-		case quote == 0 && strings.ContainsRune(`"'`+"`", r):
-			quote = r
-		case quote == 0 && strings.ContainsRune("()[]", r):
-			return false
-		case quote != 0 && escaped:
-			escaped = false
-		case quote != 0 && quote != '`' && r == '\\':
-			escaped = true
-		case r == quote:
-			quote = 0
-		}
-	}
-	return quote == 0
 }
 
 func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (err error) {
@@ -225,7 +203,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	}
 	rep, err := metricml.Replay(ctx, ranger, metricml.ReplayOptions{
 		Selectors: selectors, From: from, To: to, Step: *step, Chunk: *chunk, Warmup: *warmup,
-		Config: metricml.DefaultConfig(), Rollups: rollups.cfgs, Mapping: mapping, Types: types,
+		Config: replayConfig(), Rollups: rollups.cfgs, Mapping: mapping, Types: types,
 		Progress: func(done time.Time, t metricml.Totals) {
 			fmt.Fprintf(os.Stderr, "  %s: %d series, %d models, %d raw series skipped\n", done.In(cfg.Location).Format(time.DateTime), t.Series, t.Models, t.Skipped)
 		},
@@ -330,6 +308,14 @@ func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, 
 
 // unlabelled is the label of a finding nobody gave feedback on.
 const unlabelled = "unlabelled"
+
+// replayConfig is the models' configuration for a replay: the defaults, with the trimmed rule scored beside
+// Netdata's to compare them.
+func replayConfig() metricml.Config {
+	c := metricml.DefaultConfig()
+	c.Trimmed = true
+	return c
+}
 
 // readFindings reads findings from a file with one finding's JSON a line, such as a store's findings table exported
 // with psql.

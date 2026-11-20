@@ -60,6 +60,8 @@ type Config struct {
 	Log        Log    `yaml:"log"`
 	// Tracing sends Detective's own traces to an OTLP endpoint. Without it, the standard OTEL_* variables apply.
 	Tracing *Tracing `yaml:"tracing"`
+	// MetricML learns models of metric series and raises signals when they stop behaving as they have lately.
+	MetricML MetricML `yaml:"metricml"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -505,7 +507,8 @@ func Default() Config {
 			},
 			GrafanaAnnotations: NotifyAnnotations{Tags: []string{"detective"}},
 		},
-		Log: Log{Level: "info", Format: "json", SummaryEvery: model.Duration(time.Hour)},
+		Log:      Log{Level: "info", Format: "json", SummaryEvery: model.Duration(time.Hour)},
+		MetricML: DefaultMetricML(),
 	}
 }
 
@@ -621,6 +624,10 @@ func (c *Config) Validate() error {
 	add("log", c.Log.validate())
 	if c.Tracing != nil {
 		add("tracing", c.Tracing.validate())
+	}
+	add("metricml", c.MetricML.validate())
+	if c.MetricML.Enabled && c.Sources.Prometheus == nil {
+		add("metricml", errors.New("metricml needs sources.prometheus, which it reads"))
 	}
 	return errors.Join(errs...)
 }

@@ -1,0 +1,217 @@
+package runner
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/source/prom"
+	"github.com/Scrin/detective/internal/tracing"
+)
+
+// metricmlChunk is how much history one of the models' queries reads, at the warm start or after a pause.
+const metricmlChunk = 6 * time.Hour
+
+// mlState is the learned models in the live loop. The warm start runs in the background from the start, so the
+// other detectors don't wait for it; the loop takes the models over once it has finished, through ready.
+type mlState struct {
+	live  *metricml.Live
+	ready chan error
+	on    bool
+	m     *mlMetrics
+	log   *slog.Logger
+	// last and lastTiers are what the models had done at the last evaluation, for the counters' increments.
+	last      metricml.Totals
+	lastTiers metricml.TierStats
+}
+
+// startMetricML sets the models up and starts their warm start, when the configuration turns them on.
+func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe query.Observer, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
+	mc := r.cfg.MetricML
+	if !mc.Enabled {
+		return nil
+	}
+	log := r.logs.metricml
+	q := query.NewMetrics(pc, 2)
+	q.KeepName, q.Observe, q.Log = true, observe, r.logs.query
+	types := map[string]string{}
+	if md, err := pc.Metadata(ctx, "", ""); err != nil {
+		log.WarnContext(ctx, "no metric metadata: series are typed by their names alone", "err", err)
+	} else {
+		for name, ms := range md {
+			if len(ms) > 0 {
+				types[name] = string(ms[0].Type)
+			}
+		}
+	}
+	step := scrape
+	if step <= 0 {
+		step = time.Minute
+	}
+	cfg := metricml.DefaultConfig()
+	cfg.Workers = mc.Workers
+	closeAfter := time.Duration(mc.CloseAfter)
+	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
+	live, err := metricml.NewLive(q, metricml.LiveOptions{
+		Selectors: mc.Selectors, Step: step, Chunk: metricmlChunk, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers,
+	})
+	if err != nil {
+		return err
+	}
+	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(r.reg), log: log}
+	r.metricml = ml
+	to := now.Add(-time.Duration(r.cfg.Detect.Lag))
+	from := to.Add(-time.Duration(mc.WarmStart))
+	log.Log(ctx, logging.LevelNotice, "warm start", "hours", time.Duration(mc.WarmStart).Hours(), "selectors", len(mc.Selectors), "step", step)
+	go func() {
+		ctx, span := tracing.Start(ctx, "metricml warm start", trace.WithNewRoot(),
+			trace.WithAttributes(attribute.Float64("detective.hours", time.Duration(mc.WarmStart).Hours())))
+		started := time.Now()
+		err := live.Warm(ctx, from, to)
+		t := live.Totals()
+		span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.models", t.Models))
+		tracing.End(span, &err)
+		took := time.Since(started)
+		ml.m.warmSeconds.Set(took.Seconds())
+		if err != nil {
+			log.WarnContext(ctx, "warm start failed: the models learn as they go", "err", err, "duration", took.Round(time.Second))
+		} else {
+			log.Log(ctx, logging.LevelNotice, "warm start done", "series", t.Series, "models", t.Models, "duration", took.Round(time.Second))
+		}
+		ml.ready <- err
+	}()
+	return nil
+}
+
+func rollupOf(c config.MetricMLConditions, closeAfter time.Duration) metricml.RollupConfig {
+	return metricml.RollupConfig{
+		Share: c.Share, MinAnomalous: c.MinAnomalous, Hold: time.Duration(c.Hold), EscapeAfter: time.Duration(c.SustainedFor),
+		EscapeRatio: c.SustainedRatio, Established: time.Duration(c.Established), CloseAfter: closeAfter,
+	}
+}
+
+// evaluate runs the models up to to, once the warm start has finished, adding their signals and read errors to res.
+func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Result) {
+	if !ml.on {
+		select {
+		case err := <-ml.ready:
+			_ = err // the warm start logged a failure; either way the models evaluate, learning as they go
+			ml.on = true
+			ml.m.ready.Set(1)
+		default:
+			return
+		}
+	}
+	ctx, span := tracing.Start(ctx, "metricml evaluate")
+	defer span.End()
+	started := time.Now()
+	mr, err := ml.live.Evaluate(ctx, to)
+	if err != nil {
+		res.Errors = append(res.Errors, &detect.ReadError{Part: "metricml", Err: err})
+		tracing.Fail(span, err)
+	}
+	res.Opened = append(res.Opened, mr.Opened...)
+	res.Closed = append(res.Closed, mr.Closed...)
+	ml.m.evalSeconds.Set(time.Since(started).Seconds())
+	t, ts := ml.live.Totals(), ml.live.TierStats()
+	ml.m.observe(ml.last, t, ml.lastTiers, ts)
+	ml.last, ml.lastTiers = t, ts
+	span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.anomalous", t.Anomalous),
+		attribute.Int("detective.signals.opened", len(mr.Opened)), attribute.Int("detective.signals.closed", len(mr.Closed)))
+	if ml.log.Enabled(ctx, slog.LevelDebug) {
+		ml.log.DebugContext(ctx, "evaluated", "series", t.Series, "models", t.Models, "anomalous", t.Anomalous, "signals_open", ts.Open,
+			"signals_promoted", ts.OpenPromoted, "opened", len(mr.Opened), "closed", len(mr.Closed), "duration", time.Since(started))
+	}
+	for _, s := range mr.Opened {
+		tier := "join"
+		if !s.JoinOnly {
+			tier = "open"
+		}
+		ml.log.InfoContext(ctx, "signal", "tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary)
+	}
+}
+
+// active returns the models' open signals, once they evaluate.
+func (ml *mlState) active() []detect.Signal {
+	if ml == nil || !ml.on {
+		return nil
+	}
+	return ml.live.Active()
+}
+
+type mlMetrics struct {
+	ready, warmSeconds, evalSeconds, series, models, anomalous prometheus.Gauge
+	samples                                                    prometheus.Counter
+	bits, trainings, retyped, signals                          *prometheus.CounterVec
+	open                                                       *prometheus.GaugeVec
+}
+
+func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
+	g := func(name, help string) prometheus.Gauge {
+		return prometheus.NewGauge(prometheus.GaugeOpts{Name: name, Help: help})
+	}
+	m := &mlMetrics{
+		ready:       g("detective_metricml_ready", "1 once the models' warm start has finished and they evaluate."),
+		warmSeconds: g("detective_metricml_warm_start_seconds", "How long the models' warm start took."),
+		evalSeconds: g("detective_metricml_evaluation_seconds", "How long the models took at the last evaluation, reads included."),
+		series:      g("detective_metricml_series", "Series modelled."),
+		models:      g("detective_metricml_models", "Models in all the series' rings."),
+		anomalous:   g("detective_metricml_anomalous_series", "Series anomalous now."),
+		samples: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_metricml_samples_scored_total", Help: "Samples the models scored.",
+		}),
+		bits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_bits_total", Help: "Samples the models found unusual, by bit: kmeans (shape) or level.",
+		}, []string{"bit"}),
+		trainings: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_trainings_total", Help: "Trainings by outcome: trained, kept_old, too_few or absorbed.",
+		}, []string{"outcome"}),
+		retyped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_retyped_total", Help: "Series retyped by how they behaved: to rate (a counter typed as a gauge) or back to gauge.",
+		}, []string{"to"}),
+		signals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted) or capped (held back by the daily cap).",
+		}, []string{"tier"}),
+		open: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_metricml_open_signals", Help: "Signals open now, by tier: join or open.",
+		}, []string{"tier"}),
+	}
+	reg.MustRegister(m.ready, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.samples, m.bits, m.trainings, m.retyped, m.signals, m.open)
+	return m
+}
+
+// observe sets the gauges to t and ts, and adds what changed since was and wasTiers to the counters.
+func (m *mlMetrics) observe(was, t metricml.Totals, wasTiers, ts metricml.TierStats) {
+	m.series.Set(float64(t.Series))
+	m.models.Set(float64(t.Models))
+	m.anomalous.Set(float64(t.Anomalous))
+	add := func(c prometheus.Counter, now, before int) {
+		if now > before {
+			c.Add(float64(now - before))
+		}
+	}
+	add(m.samples, t.Scored, was.Scored)
+	add(m.bits.WithLabelValues("kmeans"), t.KMeans, was.KMeans)
+	add(m.bits.WithLabelValues("level"), t.Level, was.Level)
+	add(m.trainings.WithLabelValues("trained"), t.Trained-t.Absorbed, was.Trained-was.Absorbed)
+	add(m.trainings.WithLabelValues("absorbed"), t.Absorbed, was.Absorbed)
+	add(m.trainings.WithLabelValues("kept_old"), t.KeptOld, was.KeptOld)
+	add(m.trainings.WithLabelValues("too_few"), t.TooFew, was.TooFew)
+	add(m.retyped.WithLabelValues("rate"), t.Retyped, was.Retyped)
+	add(m.retyped.WithLabelValues("gauge"), t.Reverted, was.Reverted)
+	add(m.signals.WithLabelValues("join"), ts.Opened, wasTiers.Opened)
+	add(m.signals.WithLabelValues("open"), ts.Promoted, wasTiers.Promoted)
+	add(m.signals.WithLabelValues("capped"), ts.Capped, wasTiers.Capped)
+	m.open.WithLabelValues("join").Set(float64(ts.Open - ts.OpenPromoted))
+	m.open.WithLabelValues("open").Set(float64(ts.OpenPromoted))
+}

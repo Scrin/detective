@@ -77,6 +77,8 @@ type Runner struct {
 	notifier *finding.Notifier
 	sources  detect.Sources
 	logsQ    *query.Logs
+	// metricml is the learned models of metric series, when the configuration turns them on.
+	metricml *mlState
 	// load is Detective's record of its own requests, which triage gets as evidence.
 	load *query.Load
 
@@ -479,6 +481,9 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
+	if err := r.startMetricML(ctx, pc, observe, mapping, scrape, now); err != nil {
+		return fmt.Errorf("metricml: %w", err)
+	}
 	r.signalInfo = map[string]config.Signal{}
 	for _, s := range signals {
 		r.signalInfo[s.Name] = s
@@ -642,6 +647,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		res.Closed = append(res.Closed, lr.Closed...)
 		res.Errors = append(res.Errors, lr.Errors...)
 	}
+	if r.metricml != nil {
+		r.metricml.evaluate(ctx, to, &res)
+	}
 	if r.grafana != nil {
 		as, err := r.grafana.Annotations(ctx, from, to, 100)
 		if err != nil {
@@ -655,6 +663,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.intake != nil {
 		active = append(active, r.intake.Active()...)
 	}
+	active = append(active, r.metricml.active()...)
 	r.corr.Refresh(active)
 	cspan.SetAttributes(attribute.Int("detective.signals.opened", len(res.Opened)), attribute.Int("detective.signals.closed", len(res.Closed)),
 		attribute.Int("detective.changes", len(res.Changes)), attribute.Int("detective.candidates.opened", len(opened)),

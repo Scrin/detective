@@ -54,6 +54,8 @@ type Config struct {
 	// Workers is how many goroutines feed, score and train the series at once, each with its own share of them;
 	// 0 is one per CPU.
 	Workers int
+	// Trimmed scores the trimmed rule beside Netdata's, for replays that compare them; live, Netdata's rule alone.
+	Trimmed bool
 }
 
 // DefaultConfig returns Netdata's parameters, with the level check and hysteresis Vigil found it needs.
@@ -354,6 +356,12 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 type Totals struct {
 	Series  int `json:"series"`
 	Skipped int `json:"skipped"`
+	// Scored, KMeans and Level count the samples scored and their bits under Netdata's rule, from CountFrom on;
+	// Anomalous, the series anomalous now.
+	Scored    int `json:"scored"`
+	KMeans    int `json:"kmeans"`
+	Level     int `json:"level"`
+	Anomalous int `json:"anomalous"`
 	// Retyped counts the gauges modelled as counters' rates, since they only rose; Reverted, those of them that later
 	// fell as gauges do, and are gauges again.
 	Retyped  int `json:"retyped"`
@@ -374,6 +382,12 @@ func (d *Detector) Totals() Totals {
 		t.KeptOld += s.trainings.keptOld
 		t.TooFew += s.trainings.tooFew
 		t.Absorbed += s.absorbed
+		t.Scored += s.stats.Scored
+		t.KMeans += s.stats.KMeans
+		t.Level += s.stats.Level
+		if s.state.anomalous {
+			t.Anomalous++
+		}
 		if s.retyped {
 			t.Retyped++
 		}

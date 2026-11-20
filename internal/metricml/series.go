@@ -242,6 +242,9 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		return
 	}
 	nd, trim := s.judge(cfg, x, v)
+	if !cfg.Trimmed {
+		trim = ruling{}
+	}
 	s.last = verdict{t: t, x: x, scored: true, ruling: nd, trim: trim}
 	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) {
 		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
@@ -290,9 +293,13 @@ func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 			out[i].lvRatio = math.Inf(1)
 		}
 	}
+	rules := Rules
+	if !cfg.Trimmed {
+		rules = Rules[:1]
+	}
 	for _, m := range s.models {
 		d := m.nearest(v)
-		for i, rule := range Rules {
+		for i, rule := range rules {
 			if r, ok := m.shapeRatio(d, cfg.BitThreshold, rule); ok {
 				out[i].kmRatio = min(out[i].kmRatio, r)
 				if i == 0 {

@@ -326,3 +326,55 @@ func TestJoinReasons(t *testing.T) {
 		t.Errorf("reasons %q, want %q", reasons, want)
 	}
 }
+
+// TestJoinOnly: a signal that only joins opens no candidate on its own; it waits while it's live, and joins one that
+// opens on its workload, or one already open there; it doesn't keep a candidate open; and sent again without the
+// flag, it opens a candidate.
+func TestJoinOnly(t *testing.T) {
+	db := ent("h1", "app", "db")
+	ml := detect.Signal{ID: "metricml/x/db", Detector: "metricml", Name: "x", Entity: db, Start: t0, Summary: "x", JoinOnly: true}
+
+	c := correlate.New(time.UTC)
+	if opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{ml}}, t0); len(opened) != 0 {
+		t.Fatalf("a join-only signal opened %+v", opened)
+	}
+	dev, devEnd := sig("deviation/db", db, t0.Add(10*time.Minute), 5*time.Minute)
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{dev}}, dev.Start)
+	if len(opened) != 1 || len(opened[0].Signals) != 2 || opened[0].Primary().ID != dev.ID {
+		t.Fatalf("a candidate on its workload: %+v, want it with the waiting signal, not about it", opened)
+	}
+	// The deviation ends; the join-only signal goes on, but doesn't keep the candidate open past Linger.
+	var closed []correlate.Candidate
+	for at := devEnd.End; !at.After(devEnd.End.Add(correlate.Linger + time.Minute)); at = at.Add(time.Minute) {
+		res := detect.Result{}
+		if at.Equal(devEnd.End) {
+			res.Closed = []detect.Signal{devEnd}
+		}
+		_, done, _ := c.Update(res, at)
+		closed = append(closed, done...)
+	}
+	if len(closed) != 1 {
+		t.Fatalf("closed %d candidates, want the one, though its join-only signal is still active", len(closed))
+	}
+
+	// Sent again without the flag, it opens a candidate of its own.
+	promoted := ml
+	promoted.JoinOnly = false
+	if opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{promoted}}, t0.Add(time.Hour)); len(opened) != 1 || opened[0].Primary().ID != ml.ID {
+		t.Errorf("promoted: %+v, want a candidate of its own", opened)
+	}
+
+	// A join-only signal on a workload with an open candidate joins it; sent again, it replaces itself.
+	c = correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{dev}}, dev.Start)
+	later := ml
+	later.Start = dev.Start.Add(time.Minute)
+	c.Update(detect.Result{Opened: []detect.Signal{later}}, later.Start)
+	again := later
+	again.JoinOnly = false
+	opened, _, _ = c.Update(detect.Result{Opened: []detect.Signal{again}}, later.Start.Add(time.Minute))
+	open := c.Open()
+	if len(opened) != 0 || len(open) != 1 || len(open[0].Signals) != 2 || open[0].Signals[1].JoinOnly {
+		t.Errorf("joined, then sent again: opened %+v, open %+v; want one candidate holding it once, no longer join-only", opened, open)
+	}
+}

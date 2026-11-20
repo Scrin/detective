@@ -37,6 +37,9 @@ type Signal struct {
 	// HostWide marks a signal about the whole scope, such as the kernel's OOM killer or journald dropping
 	// messages, whatever entity's log reported it.
 	HostWide bool `json:"host_wide,omitempty"`
+	// JoinOnly marks a signal that may join other signals' candidates, as evidence, but never opens one or keeps one
+	// open, such as a learned model's that's too common to stand on its own. Sent again without it, it may.
+	JoinOnly bool `json:"join_only,omitempty"`
 }
 
 // Active reports whether the signal hasn't ended.

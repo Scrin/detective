@@ -16,7 +16,7 @@ import (
 
 // loggers are the components' loggers, each with its name in the component attribute, so each logs at its own level.
 type loggers struct {
-	runner, detect, intake, correlate, triage, classify, llm, query, notify, annotate, server, store, tracing *slog.Logger
+	runner, detect, intake, correlate, triage, classify, llm, query, notify, annotate, server, store, tracing, metricml *slog.Logger
 }
 
 func newLoggers(log *slog.Logger) loggers {
@@ -26,7 +26,7 @@ func newLoggers(log *slog.Logger) loggers {
 		runner: c(logging.Runner), detect: c(logging.Detect), intake: c(logging.Intake), correlate: c(logging.Correlate),
 		triage: c(logging.Triage), classify: c(logging.Classify), llm: c(logging.LLM), query: c(logging.Query),
 		notify: c(logging.Notify), annotate: c(logging.Annotate), server: c(logging.Server), store: c(logging.Store),
-		tracing: c(logging.Tracing),
+		tracing: c(logging.Tracing), metricml: c(logging.MetricML),
 	}
 }
 

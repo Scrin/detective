@@ -42,6 +42,14 @@ export function Signals({
               </span>
               <span className="font-mono text-zinc-400">{s.name}</span>
               {s.critical && <SeverityBadge severity="critical" />}
+              {s.join_only && (
+                <span
+                  className="text-zinc-500"
+                  title="It joins other signals' candidates and never opens one of its own"
+                >
+                  evidence only
+                </span>
+              )}
               {judgedNote(finding, s.id) && <span className="text-amber-300/90">{judgedNote(finding, s.id)}</span>}
               <span className="ml-auto text-zinc-500">{formatRange(s.start, s.end, tz)}</span>
             </div>

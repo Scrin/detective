@@ -67,7 +67,10 @@ func Replay(ctx context.Context, src Ranger, o ReplayOptions) (*ReplayReport, er
 		rollups []*Rollup
 		out     [][]detect.Signal
 	}
-	steppers := []stepper{{rule: RuleNetdata, out: rep.Signals}, {rule: RuleTrimmed, out: rep.TrimmedSignals}}
+	steppers := []stepper{{rule: RuleNetdata, out: rep.Signals}}
+	if o.Config.Trimmed {
+		steppers = append(steppers, stepper{rule: RuleTrimmed, out: rep.TrimmedSignals})
+	}
 	rules := make([]Rule, len(steppers))
 	for i := range steppers {
 		rules[i] = steppers[i].rule

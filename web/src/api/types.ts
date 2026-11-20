@@ -90,6 +90,8 @@ export interface Signal {
   source?: string
   examples?: string[]
   host_wide?: boolean
+  /** The signal only joins others' candidates, as evidence, and never opens or keeps one open. */
+  join_only?: boolean
 }
 
 export interface Change {

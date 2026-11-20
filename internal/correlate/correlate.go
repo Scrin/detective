@@ -66,10 +66,10 @@ func ShortID(id string) string {
 	return hex.EncodeToString(h[:4])
 }
 
-// Active reports whether a signal of the candidate is still active.
+// Active reports whether a signal of the candidate is still active; one that only joins doesn't count.
 func (c *Candidate) Active() bool {
 	for _, s := range c.Signals {
-		if s.Active() {
+		if s.Active() && !s.JoinOnly {
 			return true
 		}
 	}
@@ -100,6 +100,9 @@ var detectorRank = map[string]int{
 }
 
 func rank(s detect.Signal) float64 {
+	if s.JoinOnly {
+		return -1 // evidence, never what a candidate is about
+	}
 	r := float64(detectorRank[s.Detector]) * 1000
 	if s.Critical {
 		r += 10000
@@ -157,6 +160,8 @@ type Correlator struct {
 	seen map[string][]time.Time
 	// resumed holds the signals an earlier run left active, which Resume ended at its stop, by signalKey.
 	resumed map[string]bool
+	// waiting holds the signals that only join and found no candidate to, while they're live, for one that opens.
+	waiting []detect.Signal
 	seq     int
 }
 
@@ -284,6 +289,11 @@ func (c *Correlator) Refresh(active []detect.Signal) {
 			}
 		}
 	}
+	for i, w := range c.waiting {
+		if n, ok := now[signalKey(w)]; ok && w.Active() {
+			c.waiting[i] = n
+		}
+	}
 }
 
 // Open returns snapshots of the open candidates.
@@ -313,8 +323,19 @@ func (c *Correlator) snapshot(cand *Candidate) Candidate {
 	return s
 }
 
-// add places a newly opened signal. It returns the candidate when the signal started a new one.
+// add places a newly opened signal. It returns the candidate when the signal started a new one. A signal sent again,
+// such as one that only joined and may now open a candidate, takes the place of its earlier self.
 func (c *Correlator) add(s detect.Signal) *Candidate {
+	key := signalKey(s)
+	for _, cand := range c.open {
+		for i := range cand.Signals {
+			if signalKey(cand.Signals[i]) == key {
+				cand.Signals[i] = s
+				return nil
+			}
+		}
+	}
+	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool { return signalKey(w) == key })
 	var near []*Candidate
 	why, reasons := map[*Candidate]string{}, map[*Candidate]string{}
 	for _, cand := range c.open {
@@ -327,6 +348,10 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 		}
 	}
 	if len(near) == 0 {
+		if s.JoinOnly {
+			c.waiting = append(c.waiting, s)
+			return nil
+		}
 		c.seq++
 		cand := &Candidate{Start: s.Start, LastActive: s.Start, Signals: []detect.Signal{s}, Critical: s.Critical}
 		cand.Fingerprint = fingerprint(s)
@@ -334,6 +359,7 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 		cand.Recurrence = c.recurrence(cand.Fingerprint, s.Start)
 		c.attachChanges(cand, s.Entity, s.Start.Add(-ChangeWindow))
 		c.open = append(c.open, cand)
+		c.takeWaiting(cand, s)
 		return cand
 	}
 	// Merge every linked candidate into the oldest.
@@ -352,10 +378,28 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	}
 	into.Signals = append(into.Signals, s)
 	into.Critical = into.Critical || s.Critical
-	into.LastActive = laterOf(into.LastActive, s.Start)
+	if !s.JoinOnly {
+		into.LastActive = laterOf(into.LastActive, s.Start)
+	}
 	c.joins = append(c.joins, Join{Signal: s.ID, Candidate: into.ID, Why: why[into], Reason: reasons[into]})
 	c.attachChanges(into, s.Entity, into.Start.Add(-ChangeWindow))
+	if !s.JoinOnly {
+		c.takeWaiting(into, s)
+	}
 	return nil
+}
+
+// takeWaiting joins to cand the waiting signals that link to s, its newest member.
+func (c *Correlator) takeWaiting(cand *Candidate, s detect.Signal) {
+	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool {
+		r := c.link(w, s)
+		if r == "" || !live(w, s.Start) {
+			return false
+		}
+		cand.Signals = append(cand.Signals, w)
+		c.joins = append(c.joins, Join{Signal: w.ID, Candidate: cand.ID, Why: r + " as " + s.ID, Reason: linkReasons[r]})
+		return true
+	})
 }
 
 // end records that a signal ended.
@@ -365,9 +409,17 @@ func (c *Correlator) end(s detect.Signal) {
 			if cand.Signals[i].ID == s.ID && cand.Signals[i].Start.Equal(s.Start) {
 				cand.Signals[i] = s
 				cand.Critical = cand.Critical || s.Critical
-				cand.LastActive = laterOf(cand.LastActive, s.End)
+				if !s.JoinOnly {
+					cand.LastActive = laterOf(cand.LastActive, s.End)
+				}
 				return
 			}
+		}
+	}
+	for i := range c.waiting {
+		if signalKey(c.waiting[i]) == signalKey(s) {
+			c.waiting[i] = s
+			return
 		}
 	}
 }
@@ -389,6 +441,7 @@ func (c *Correlator) expire(now time.Time) []Candidate {
 		closed = append(closed, c.snapshot(cand))
 	}
 	c.open = kept
+	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool { return !live(w, now) })
 	// Changes older than any open candidate's window can't be attached any more.
 	cut := now.Add(-ChangeWindow)
 	c.changes = slices.DeleteFunc(c.changes, func(ch detect.Change) bool { return ch.At.Before(cut) })

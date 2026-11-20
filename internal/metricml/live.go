@@ -1,0 +1,108 @@
+package metricml
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
+)
+
+// Live runs the models over a metrics store as Detective's loop does: Warm reads history at a start, so the models
+// are ready in minutes, then each Evaluate reads the samples since the last and steps the tiers through them.
+type Live struct {
+	d         *Detector
+	src       Ranger
+	selectors []string
+	step      time.Duration
+	chunk     time.Duration
+	tiers     *Tiers
+	// read is the newest step read.
+	read time.Time
+}
+
+// LiveOptions are what a Live reads and how it raises signals.
+type LiveOptions struct {
+	Selectors []string
+	// Step is the scrape interval the series are read at; Chunk, how much history one query reads.
+	Step, Chunk time.Duration
+	Config      Config
+	Mapping     inventory.Mapping
+	Types       map[string]string
+	Tiers       *Tiers
+}
+
+// NewLive returns a Live reading src.
+func NewLive(src Ranger, o LiveOptions) (*Live, error) {
+	if o.Step <= 0 || o.Chunk < o.Step || len(o.Selectors) == 0 || o.Tiers == nil {
+		return nil, fmt.Errorf("metricml: live models need selectors, tiers, a step, and a chunk of at least a step")
+	}
+	return &Live{d: New(o.Config, o.Mapping, o.Types), src: src, selectors: o.Selectors, step: o.Step, chunk: o.Chunk, tiers: o.Tiers}, nil
+}
+
+// Warm reads from from to to and feeds it to the models, without signals: each series' samples in one go, since
+// nothing is grouped until the end. It's meant for a start, before the first Evaluate.
+func (l *Live) Warm(ctx context.Context, from, to time.Time) error {
+	from, to = from.Truncate(l.step), to.Truncate(l.step)
+	o := ReplayOptions{Selectors: l.selectors, From: from, To: to, Step: l.step, Chunk: l.chunk}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for c := range readAhead(ctx, l.src, o) {
+		if c.err != nil {
+			return c.err
+		}
+		l.d.feedUntil(l.d.prepare(c.series), forever)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.read = to
+	return nil
+}
+
+// Result is one evaluation's signals.
+type Result struct {
+	Opened, Closed []detect.Signal
+}
+
+// Evaluate reads the samples after the last read up to to, a step at a time as the replay does, and returns the
+// signals that opened and closed. After a long pause it reads at most a chunk, the newest.
+func (l *Live) Evaluate(ctx context.Context, to time.Time) (Result, error) {
+	var res Result
+	end := to.Truncate(l.step)
+	if !end.After(l.read) {
+		return res, nil
+	}
+	start := l.read.Add(l.step)
+	if l.read.IsZero() || end.Sub(start) > l.chunk {
+		start = end.Add(-l.chunk + l.step)
+	}
+	var all []query.Series
+	for _, sel := range l.selectors {
+		ss, err := l.src.Range(ctx, sel, start, end, l.step)
+		if err != nil {
+			return res, fmt.Errorf("metricml: reading %s: %w", sel, err)
+		}
+		all = append(all, ss...)
+	}
+	feeds := l.d.prepare(all)
+	for t := start; !t.After(end); t = t.Add(l.step) {
+		l.d.feedUntil(feeds, t)
+		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
+		res.Opened = append(res.Opened, opened...)
+		res.Closed = append(res.Closed, closed...)
+	}
+	l.read = end
+	return res, nil
+}
+
+// Active returns the signals open now.
+func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
+
+// Totals counts the series and models, and what they've done.
+func (l *Live) Totals() Totals { return l.d.Totals() }
+
+// TierStats counts the signals.
+func (l *Live) TierStats() TierStats { return l.tiers.Stats() }

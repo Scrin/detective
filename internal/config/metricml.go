@@ -1,0 +1,126 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/prometheus/common/model"
+)
+
+// MetricML is the learned models of metric series (internal/metricml): which series they learn, how much history a
+// start reads, and when their anomalous series make signals. Off by default.
+type MetricML struct {
+	Enabled bool `yaml:"enabled"`
+	// Selectors pick the series, read from the metrics store each evaluation, such as {job="docker-stats"}.
+	Selectors []string `yaml:"selectors"`
+	// WarmStart is how much history a start reads, so the models are ready in minutes, not days.
+	WarmStart model.Duration `yaml:"warm_start"`
+	// Join is when an entity's anomalous series of one family make a signal that joins other detectors' candidates,
+	// as evidence; Open, when that signal may open a candidate of its own.
+	Join MetricMLConditions `yaml:"join"`
+	Open MetricMLConditions `yaml:"open"`
+	// CloseAfter is how long a signal's family must not meet the join conditions before the signal ends.
+	CloseAfter model.Duration `yaml:"close_after"`
+	// MaxCandidatesPerDay caps the candidates metricml's signals open in 24 hours; over it, they only join. 0 means
+	// no cap.
+	MaxCandidatesPerDay int `yaml:"max_candidates_per_day"`
+	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
+	Workers int `yaml:"workers"`
+}
+
+// MetricMLConditions are when an entity's anomalous series of one family make a signal: Share of its scored series
+// anomalous at once, at least MinAnomalous of them; or one series anomalous for SustainedFor at SustainedRatio of
+// its models' tolerance or more, seen for Established; either kept for Hold.
+type MetricMLConditions struct {
+	Share          float64        `yaml:"share"`
+	MinAnomalous   int            `yaml:"min_anomalous"`
+	SustainedFor   model.Duration `yaml:"sustained_for"`
+	SustainedRatio float64        `yaml:"sustained_ratio"`
+	Established    model.Duration `yaml:"established"`
+	Hold           model.Duration `yaml:"hold"`
+}
+
+// DefaultMetricML returns the defaults: off; on, a warm start of the models' memory (18 models trained every 3 hours);
+// signals that join at L0's default rollup; signals that open their own candidate at its strict one, at most 10 a day.
+func DefaultMetricML() MetricML {
+	return MetricML{
+		WarmStart: model.Duration(54 * time.Hour),
+		Join: MetricMLConditions{
+			Share: 0.3, MinAnomalous: 2, SustainedFor: model.Duration(10 * time.Minute), SustainedRatio: 4,
+			Established: model.Duration(24 * time.Hour),
+		},
+		Open: MetricMLConditions{
+			Share: 0.5, MinAnomalous: 3, SustainedFor: model.Duration(time.Hour), SustainedRatio: 8,
+			Established: model.Duration(24 * time.Hour), Hold: model.Duration(15 * time.Minute),
+		},
+		CloseAfter:          model.Duration(30 * time.Minute),
+		MaxCandidatesPerDay: 10,
+	}
+}
+
+func (m *MetricML) validate() error {
+	if !m.Enabled {
+		return nil
+	}
+	var errs []error
+	if len(m.Selectors) == 0 {
+		errs = append(errs, errors.New("selectors: at least one is needed, such as '{job=\"node-exporter\"}'"))
+	}
+	for _, s := range m.Selectors {
+		if strings.TrimSpace(s) == "" || !PlainSelector(s) {
+			errs = append(errs, fmt.Errorf("selectors: %q isn't a series selector such as {job=\"node\"}: the models take raw samples, so no functions or ranges", s))
+		}
+	}
+	if m.WarmStart < 0 {
+		errs = append(errs, errors.New("warm_start must not be negative"))
+	}
+	errs = append(errs, m.Join.validate("join"), m.Open.validate("open"))
+	if m.CloseAfter <= 0 {
+		errs = append(errs, errors.New("close_after must be positive"))
+	}
+	if m.MaxCandidatesPerDay < 0 {
+		errs = append(errs, errors.New("max_candidates_per_day must not be negative (0 means no cap)"))
+	}
+	if m.Workers < 0 {
+		errs = append(errs, errors.New("workers must not be negative (0 means one per CPU)"))
+	}
+	return errors.Join(errs...)
+}
+
+func (c *MetricMLConditions) validate(field string) error {
+	switch {
+	case c.Share <= 0 || c.Share > 1:
+		return fmt.Errorf("%s.share must be above 0 and at most 1", field)
+	case c.MinAnomalous < 1:
+		return fmt.Errorf("%s.min_anomalous must be at least 1", field)
+	case c.SustainedFor < 0 || c.Established < 0 || c.Hold < 0:
+		return fmt.Errorf("%s: sustained_for, established and hold must not be negative", field)
+	case c.SustainedRatio <= 0:
+		return fmt.Errorf("%s.sustained_ratio must be positive", field)
+	}
+	return nil
+}
+
+// PlainSelector reports whether v has no brackets outside its quoted values, so no function calls or ranges; a
+// regular expression's brackets inside quotes are fine. An unterminated quote isn't.
+func PlainSelector(v string) bool {
+	var quote rune
+	escaped := false
+	for _, r := range v {
+		switch {
+		case quote == 0 && strings.ContainsRune(`"'`+"`", r):
+			quote = r
+		case quote == 0 && strings.ContainsRune("()[]", r):
+			return false
+		case quote != 0 && escaped:
+			escaped = false
+		case quote != 0 && quote != '`' && r == '\\':
+			escaped = true
+		case r == quote:
+			quote = 0
+		}
+	}
+	return quote == 0
+}

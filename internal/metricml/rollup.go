@@ -29,6 +29,8 @@ type RollupConfig struct {
 	Established time.Duration
 	// CloseAfter is how long the family must not meet those conditions before its signal ends.
 	CloseAfter time.Duration
+	// JoinOnly marks the signals as ones that only join other detectors' candidates (detect.Signal.JoinOnly).
+	JoinOnly bool
 }
 
 // DefaultRollup returns the starting values, to be tuned on real data.
@@ -94,6 +96,7 @@ func (r *Rollup) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 		}
 		delete(r.pending, id)
 		sig := newSignal(t, id, g, why)
+		sig.JoinOnly = r.cfg.JoinOnly
 		r.open[id] = &openSignal{sig: sig, lastActive: t}
 		opened = append(opened, sig)
 	}
@@ -119,20 +122,117 @@ func (r *Rollup) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 }
 
 // opens says why g opens a signal at t, or "" when it doesn't.
-func (r *Rollup) opens(t time.Time, g Group) string {
+func (r *Rollup) opens(t time.Time, g Group) string { return meets(r.cfg, t, g) }
+
+// meets says why g meets cfg's conditions at t, or "" when it doesn't.
+func meets(cfg RollupConfig, t time.Time, g Group) string {
 	n := len(g.Anomalous)
 	if n == 0 {
 		return ""
 	}
-	if n >= r.cfg.MinAnomalous && float64(n) >= r.cfg.Share*float64(g.Scored) {
+	if n >= cfg.MinAnomalous && float64(n) >= cfg.Share*float64(g.Scored) {
 		return WhyShare
 	}
 	for _, s := range g.Anomalous {
-		if t.Sub(s.Since) >= r.cfg.EscapeAfter && s.Ratio >= r.cfg.EscapeRatio && s.Established >= r.cfg.Established && !s.Constant {
+		if t.Sub(s.Since) >= cfg.EscapeAfter && s.Ratio >= cfg.EscapeRatio && s.Established >= cfg.Established && !s.Constant {
 			return WhySustained
 		}
 	}
 	return ""
+}
+
+// Tiers raises signals in two tiers. The join rollup's signals only join other detectors' candidates, as evidence;
+// one whose family also meets the open conditions for their hold is promoted: sent again without JoinOnly, so it may
+// open a candidate of its own. At most cap a day are promoted; the rest stay join-only.
+type Tiers struct {
+	join *Rollup
+	open RollupConfig
+	cap  int
+	// pending is since when each open signal's family has met the open conditions; promoted and capped, the
+	// signals promoted and those the cap held back, by ID; promotions, when each promotion of the last day was.
+	pending    map[string]time.Time
+	promoted   map[string]bool
+	capped     map[string]bool
+	promotions []time.Time
+	stats      TierStats
+}
+
+// TierStats count what the tiers did.
+type TierStats struct {
+	// Opened counts the join tier's signals, Promoted those promoted, and Capped those the cap held back.
+	Opened, Promoted, Capped int
+	// Open and OpenPromoted are the signals open now, and those of them promoted.
+	Open, OpenPromoted int
+}
+
+// NewTiers returns tiers with join's and open's conditions, promoting at most capPerDay a day (0: no cap). join's
+// CloseAfter ends the signals; open's isn't used.
+func NewTiers(join, open RollupConfig, capPerDay int) *Tiers {
+	join.JoinOnly = true
+	return &Tiers{
+		join: NewRollup(join), open: open, cap: capPerDay,
+		pending: map[string]time.Time{}, promoted: map[string]bool{}, capped: map[string]bool{},
+	}
+}
+
+// Step takes the groups at t and returns the signals that opened, including those promoted, sent again, and those
+// that closed.
+func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Signal) {
+	opened, closed = ts.join.Step(t, groups)
+	ts.stats.Opened += len(opened)
+	for _, c := range closed {
+		delete(ts.pending, c.ID)
+		delete(ts.promoted, c.ID)
+		delete(ts.capped, c.ID)
+	}
+	cut := t.Add(-24 * time.Hour)
+	ts.promotions = slices.DeleteFunc(ts.promotions, func(p time.Time) bool { return p.Before(cut) })
+	for _, g := range groups {
+		id := signalID(g)
+		o := ts.join.open[id]
+		if o == nil || ts.promoted[id] || ts.capped[id] {
+			continue
+		}
+		if meets(ts.open, t, g) == "" {
+			delete(ts.pending, id)
+			continue
+		}
+		since, ok := ts.pending[id]
+		if !ok {
+			since = t
+			ts.pending[id] = t
+		}
+		if t.Sub(since) < ts.open.Hold {
+			continue
+		}
+		delete(ts.pending, id)
+		if ts.cap > 0 && len(ts.promotions) >= ts.cap {
+			ts.capped[id] = true
+			ts.stats.Capped++
+			continue
+		}
+		ts.promoted[id] = true
+		ts.promotions = append(ts.promotions, t)
+		ts.stats.Promoted++
+		o.sig.JoinOnly = false
+		// A signal opened and promoted in one step is sent once, as promoted.
+		if i := slices.IndexFunc(opened, func(s detect.Signal) bool { return s.ID == id }); i >= 0 {
+			opened[i] = o.sig
+		} else {
+			opened = append(opened, o.sig)
+		}
+	}
+	return opened, closed
+}
+
+// Active returns the signals open now, as they stand.
+func (ts *Tiers) Active() []detect.Signal { return ts.join.Open() }
+
+// Stats returns what the tiers have done.
+func (ts *Tiers) Stats() TierStats {
+	s := ts.stats
+	s.Open, s.OpenPromoted = len(ts.join.open), len(ts.promoted)
+	return s
 }
 
 // Open returns the signals still open.

@@ -31,7 +31,7 @@ metrics.
 | `detective_last_evaluation_timestamp_seconds` | gauge | — | When the last evaluation finished. Set to the start's time until the first one, so a slow start doesn't look like a stall |
 | `detective_evaluated_up_to_timestamp_seconds` | gauge | — | The data time the last evaluation reached: about `detect.lag` behind now when keeping up |
 | `detective_last_evaluation_duration_seconds` | gauge | — | How long the last evaluation took |
-| `detective_signals_opened_total` | counter | `detector`: `deviation`, `shift`, `saturation`, `health`, `absence`, `restart`, `version`, `reload`, `template`, `signature` | Signals that started |
+| `detective_signals_opened_total` | counter | `detector`: `deviation`, `shift`, `saturation`, `health`, `absence`, `restart`, `version`, `reload`, `template`, `signature`, `metricml` | Signals that started. A `metricml` signal promoted to open a candidate of its own counts again |
 | `detective_signals_closed_total` | counter | `detector` | Signals that ended. Against `detective_signals_opened_total`: which detectors churn |
 | `detective_signals_active` | gauge | `detector` | Signals active now |
 | `detective_signals_held_back_total` | counter | `detector`: `deviation`, `shift`; `reason`: `settled` (deviation: the series settled at a new level), `too_small` (below `min_delta` or `min_relative`), `usual_pattern` (shift: within the usual daily pattern), `inconsistent` (shift: the last half hour wasn't consistently past the old level) | Near misses: series past a detector's threshold whose condition didn't hold, counted once as each begins. Many `too_small` on a signal you care about: its `min_delta` may be too high |
@@ -114,6 +114,25 @@ metrics.
 | `detective_annotation_errors_total` | counter | — | Annotation writes that failed |
 | `detective_annotations_unwritten` | gauge | — | Candidates whose annotation's last write failed. Detective writes each again at every evaluation, as the candidate is then, for up to an hour; a restart forgets them. Above 0 for more than a few minutes: Grafana is failing or refusing writes, and its annotations lag behind |
 | `detective_annotations_given_up_total` | counter | — | Annotation writes given up after an hour of failures; such an annotation stays as Grafana last took it, such as open-ended or without its verdict, while the web UI and alerts are right |
+
+## Metric ML
+
+With `metricml.enabled`. The models' reads to the metrics store count among the `prometheus` backend's queries.
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `detective_metricml_ready` | gauge | — | 1 once the warm start has finished and the models evaluate. 0 for long after a start: the warm start is slow or stuck; its span and logs say which |
+| `detective_metricml_warm_start_seconds` | gauge | — | How long the warm start took: reading `metricml.warm_start` of history and feeding it. Growing between starts: more series, or a slower metrics store |
+| `detective_metricml_evaluation_seconds` | gauge | — | How long the models took at the last evaluation, reads included. Near the evaluation interval: too many series for pull |
+| `detective_metricml_series` | gauge | — | Series modelled. A jump: the selectors match more, such as a new host or containers |
+| `detective_metricml_models` | gauge | — | Models in all the series' rings: up to 18 a series. Well under 18 a series for long: series too young, too gappy or too anomalous to train |
+| `detective_metricml_anomalous_series` | gauge | — | Series anomalous now. Against `detective_metricml_series`: the share of the stack that's unusual; a spike across many series is a stack-wide event, or a model problem after a change |
+| `detective_metricml_samples_scored_total` | counter | — | Samples the models scored |
+| `detective_metricml_bits_total` | counter | `bit`: `kmeans` (shape), `level` | Samples the models found unusual. Against `detective_metricml_samples_scored_total`: about 1% is normal; much more and the models are too sensitive for these series |
+| `detective_metricml_trainings_total` | counter | `outcome`: `trained`, `absorbed` (learned a new normal after a day anomalous), `kept_old` (the window was mostly anomalous), `too_few` (too few values) | Model trainings. Many `kept_old` or `absorbed`: series changing for good, such as after a deploy |
+| `detective_metricml_retyped_total` | counter | `to`: `rate` (a counter its exporter typed as a gauge), `gauge` (back, as it fell like a gauge) | Series whose behaviour changed how they're modelled. Steady `gauge`: gauges that only rose while first watched |
+| `detective_metricml_signals_total` | counter | `tier`: `join` (opened, joining others' candidates only), `open` (promoted to open candidates of their own), `capped` (held back by `metricml.max_candidates_per_day`) | Signals the models raised. `open` a day against the cap, and `capped` above 0: the open conditions are too loose for the cap |
+| `detective_metricml_open_signals` | gauge | `tier`: `join`, `open` | Signals open now |
 
 ## The store, the server and Detective's own telemetry
 

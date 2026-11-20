@@ -348,3 +348,32 @@ Alerts are named `DetectiveFinding`. Their labels are the severity, the entity's
 `extra_labels`; their annotations hold the title, a description, the triage's `trace_id`, an `explore_url` into
 Grafana and, with `server.external_url`, a `finding_url` to the finding's page, which is also the alert's
 `generatorURL`.
+
+## `metricml`
+
+Learned models of metric series: each selected series gets a ring of small models of how it has behaved lately, and
+a series that stops behaving as it has is anomalous. An entity's anomalous series of one metric family make a
+`metricml` signal. It starts as one that only joins other detectors' candidates, as evidence; it opens a candidate of
+its own when its family also meets the `open` conditions, at most `max_candidates_per_day` a day. Experimental, and
+off by default.
+
+| Key | Default | What it does |
+|---|---|---|
+| `metricml.enabled` | `false` | Learn models of the selected series and raise `metricml` signals. Needs `sources.prometheus`. |
+| `metricml.selectors` | none | The series to model, as selectors such as `{job="node-exporter", __name__=~"node_(cpu\|memory\|disk)_.+"}`: no functions or ranges. Histogram buckets are left out; a histogram's or summary's `_sum` and `_count` become their mean. Each is read every evaluation, so keep to a few thousand series a selector. |
+| `metricml.warm_start` | `54h` | How much history a start reads, so the models are ready in minutes, not days. The default is what the models remember: 18 models trained every 3 hours on 6 hours each. A start reads it all in one go, a burst of queries on the metrics store. |
+| `metricml.join.share` | `0.3` | The share of a family's scored series on one entity anomalous at once that makes a signal that joins candidates. |
+| `metricml.join.min_anomalous` | `2` | How many of them at least, so one series of a small family, which is a large share of it, must meet the sustained conditions instead. |
+| `metricml.join.sustained_for` | `10m` | How long one series must be anomalous to make a signal on its own. |
+| `metricml.join.sustained_ratio` | `4` | How far beyond its models' tolerance that series must be, in multiples of it. |
+| `metricml.join.established` | `24h` | How long that series must have been seen. Constant series never make a signal on their own. |
+| `metricml.join.hold` | `0s` | How long the family must keep meeting the conditions before its signal starts, so short flaps make none. |
+| `metricml.open.share` | `0.5` | The same as `join.share`, for a signal to open a candidate of its own. |
+| `metricml.open.min_anomalous` | `3` | As `join.min_anomalous`, to open a candidate. |
+| `metricml.open.sustained_for` | `1h` | As `join.sustained_for`, to open a candidate. |
+| `metricml.open.sustained_ratio` | `8` | As `join.sustained_ratio`, to open a candidate. |
+| `metricml.open.established` | `24h` | As `join.established`, to open a candidate. |
+| `metricml.open.hold` | `15m` | As `join.hold`, to open a candidate. |
+| `metricml.close_after` | `30m` | How long a signal's family must not meet the `join` conditions before the signal ends. |
+| `metricml.max_candidates_per_day` | `10` | The most candidates `metricml` signals open in 24 hours. Over it, they only join others (`detective_metricml_capped_total`). `0` means no cap. |
+| `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |

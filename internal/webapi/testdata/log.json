@@ -32,7 +32,8 @@
     "annotate",
     "server",
     "store",
-    "tracing"
+    "tracing",
+    "metricml"
   ],
   "max_for": "24h0m0s"
 }
