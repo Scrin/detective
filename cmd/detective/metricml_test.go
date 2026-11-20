@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,29 @@ func TestRollupFlags(t *testing.T) {
 		if err := r.Set(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// TestReadFindings reads findings as psql exports them from a store, one JSON a line, with their feedback.
+func TestReadFindings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "findings.jsonl")
+	lines := `{"id": "c1", "short": "abc123", "start": "2026-11-14T10:00:00Z", "entity": {"host": "h1"}, "feedback": "useful"}` + "\n\n" +
+		`{"id": "c2", "start": "2026-11-15T10:00:00Z", "entity": {"host": "h2"}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := readFindings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 2 || fs[0].Feedback != "useful" || fs[0].Entity["host"] != "h1" || fs[1].Feedback != "" {
+		t.Errorf("read %+v", fs)
+	}
+	if err := os.WriteFile(path, []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFindings(path); err == nil || !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("a bad line: %v, want its line number", err)
 	}
 }
 
@@ -106,7 +131,7 @@ func TestReplayText(t *testing.T) {
 	}
 	events := []metricml.Event{
 		{At: sig.Start.Add(5 * time.Minute), Scope: "h1", Kind: "alert", Name: "QueueHigh"},
-		{At: from.Add(80 * time.Hour), Scope: "h1", Kind: "finding", Name: "abc123", Detail: "useful: disk filling"},
+		{At: from.Add(80 * time.Hour), Scope: "h1", Kind: "finding", Name: "abc123", Label: "useful", Detail: "disk filling"},
 	}
 	out := replayOutput{
 		Report: rep, Rollups: []string{"default", "share=0.5"}, Window: 30 * time.Minute,
@@ -118,7 +143,7 @@ func TestReplayText(t *testing.T) {
 	}
 	for _, want := range []string{
 		"1 series modelled", "0.42% / 0.83%", "1.04% / 1.04%", "2.08% / 3.12%", "queue{host=\"h1\", job=\"app\"}",
-		"1 / 1 of 1 alert episodes", "0 / 1 of 1 labelled findings", "Families where the rules differ most",
+		"1 / 1 of 1 alert episodes", "0 / 1 of 1 findings", "Families where the rules differ most", "findings useful",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in\n%s", want, b.String())
@@ -134,7 +159,7 @@ func TestReplayText(t *testing.T) {
 		"default 0":        "default 1 / 2 0.5 / 1.0 60 / 60 1 / 1 0 / 0",
 		"share=0.5 0":      "share=0.5 0 / 1 0.0 / 0.5 0 / 60 0 / 1 0 / 0",
 		"2026-11-12 queue": "2026-11-12 12:05:00 alert h1 QueueHigh queue queue",
-		"2026-11-13 queue": "2026-11-13 08:00:00 finding h1 abc123 (useful: disk filling) - queue",
+		"2026-11-13 queue": "2026-11-13 08:00:00 finding h1 abc123 useful (disk filling) - queue",
 	} {
 		if lines[key] != want {
 			t.Errorf("line %q, want %q", lines[key], want)

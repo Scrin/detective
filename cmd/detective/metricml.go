@@ -23,6 +23,7 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
@@ -145,6 +146,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	events := fs.Bool("events", true, "match the signals against the store's labelled findings and the metrics store's alerts")
 	output := fs.String("output", "text", "text or json")
 	jsonPath := fs.String("json", "", "also write the report as JSON to this file, so one run gives both")
+	findingsPath := fs.String("findings", "", "read the labelled findings to match from this file, one finding's JSON a line as exported from a store, instead of from store.url")
 	cacheDir := fs.String("cache", "", "keep the series read in this directory, so a replay with the same -from, -to, -step and -chunk reads them from disk instead of the metrics store")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -239,7 +241,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	}
 	var matches, trimmedMatches []metricml.Match
 	if *events {
-		evs, err := replayEvents(ctx, cfg, ranger, mapping, rep.CountFrom, to)
+		evs, err := replayEvents(ctx, cfg, ranger, mapping, rep.CountFrom, to, *findingsPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "events left out: %v\n", err)
 		}
@@ -266,7 +268,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 
 // replayEvents are the known events of the period: the findings people labelled, and the alerts that fired, each
 // on its entity's scope, such as the host.
-func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, mapping inventory.Mapping, from, to time.Time) ([]metricml.Event, error) {
+func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, mapping inventory.Mapping, from, to time.Time, findingsPath string) ([]metricml.Event, error) {
 	scopes := mapping.Levels[inventory.SourceMetrics].Scope
 	scopeOf := func(labels map[string]string) string {
 		for _, l := range scopes {
@@ -278,19 +280,32 @@ func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, 
 	}
 	var evs []metricml.Event
 	var errs []error
-	if cfg.Store.URL != "" {
+	var found []finding.Finding
+	switch {
+	case findingsPath != "":
+		fs, err := readFindings(findingsPath)
+		errs = append(errs, err)
+		for _, f := range fs {
+			if !f.Start.Before(from) && f.Start.Before(to) {
+				found = append(found, f)
+			}
+		}
+	case cfg.Store.URL != "":
 		st, err := openStore(ctx, cfg, "metricml replay")
 		if err != nil {
 			errs = append(errs, err)
-		} else {
-			defer st.Close()
-			fs, err := st.Findings(ctx, from, to, 100000)
-			errs = append(errs, err)
-			for _, f := range fs {
-				if f.Feedback != "" && scopeOf(f.Entity) != "" {
-					evs = append(evs, metricml.Event{At: f.Start, Scope: scopeOf(f.Entity), Kind: "finding", Name: f.Short(), Detail: f.Feedback + ": " + f.Verdict.Title})
-				}
-			}
+			break
+		}
+		defer st.Close()
+		fs, err := st.Findings(ctx, from, to, 100000)
+		errs = append(errs, err)
+		found = fs
+	}
+	for _, f := range found {
+		if scopeOf(f.Entity) != "" {
+			evs = append(evs, metricml.Event{
+				At: f.Start, Scope: scopeOf(f.Entity), Kind: "finding", Name: f.Short(), Label: cmp.Or(f.Feedback, unlabelled), Detail: f.Verdict.Title,
+			})
 		}
 	}
 	if len(scopes) > 0 {
@@ -313,6 +328,31 @@ func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, 
 	return evs, errors.Join(errs...)
 }
 
+// unlabelled is the label of a finding nobody gave feedback on.
+const unlabelled = "unlabelled"
+
+// readFindings reads findings from a file with one finding's JSON a line, such as a store's findings table exported
+// with psql.
+func readFindings(path string) ([]finding.Finding, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // a file the person running the replay names
+	if err != nil {
+		return nil, fmt.Errorf("-findings: %w", err)
+	}
+	var out []finding.Finding
+	for i, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var f finding.Finding
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			return nil, fmt.Errorf("-findings: %s line %d isn't a finding's JSON: %w", path, i+1, err)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// replayOutput is a replay's report with what it was matched against, as text or JSON.
 type replayOutput struct {
 	Report *metricml.ReplayReport `json:"report"`
 	// Rollups are the -rollup settings, in the order of the report's signal lists.
@@ -475,11 +515,40 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 		an, aof := caught(o.Matches, "alert")
 		pfn, _ := caught(o.TrimmedMatches, "finding")
 		pan, _ := caught(o.TrimmedMatches, "alert")
-		fmt.Fprintf(tw, "Known events with a signal on their scope within %s (netdata / trimmed): %d / %d of %d labelled findings, %d / %d of %d alert episodes.\n",
-			o.Window, fn, pfn, fof, an, pan, aof)
+		fmt.Fprintf(tw, "Known events with a signal on their scope within %s (netdata / trimmed), for %s: %d / %d of %d findings, %d / %d of %d alert episodes.\n",
+			o.Window, o.Rollups[0], fn, pfn, fof, an, pan, aof)
+		labels := append(slices.Clone(finding.Feedbacks), unlabelled)
+		events := make([]metricml.Event, len(o.Matches))
+		for i, m := range o.Matches {
+			events[i] = m.Event
+		}
+		fmt.Fprint(tw, "  with a signal, by rollup")
+		for _, label := range labels {
+			fmt.Fprintf(tw, "\tfindings %s", label)
+		}
+		fmt.Fprintln(tw, "\talert episodes")
+		for i, label := range o.Rollups {
+			nd := metricml.MatchEvents(events, rep.Signals[i], o.Window)
+			tr := metricml.MatchEvents(events, rep.TrimmedSignals[i], o.Window)
+			fmt.Fprintf(tw, "  %s", label)
+			for _, l := range labels {
+				n, of := caught(byLabel(nd, l), "finding")
+				tn, _ := caught(byLabel(tr, l), "finding")
+				fmt.Fprintf(tw, "\t%d / %d of %d", n, tn, of)
+			}
+			n, of := caught(nd, "alert")
+			tn, _ := caught(tr, "alert")
+			fmt.Fprintf(tw, "\t%d / %d of %d\n", n, tn, of)
+		}
 		fmt.Fprintln(tw, "  when\tkind\tscope\twhat\tnetdata\ttrimmed")
 		for i, m := range o.Matches {
+			if m.Event.Label == unlabelled {
+				continue // counted above; listing them all would drown the labelled ones
+			}
 			what := m.Event.Name
+			if m.Event.Label != "" {
+				what += " " + m.Event.Label
+			}
 			if m.Event.Detail != "" {
 				what += " (" + truncate(m.Event.Detail, 60) + ")"
 			}
@@ -587,6 +656,17 @@ func writeCachedSeries(path string, ss []query.Series) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// byLabel keeps the matches of findings labelled label.
+func byLabel(ms []metricml.Match, label string) []metricml.Match {
+	var out []metricml.Match
+	for _, m := range ms {
+		if m.Event.Label == label {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // signalCounts are a rollup's signals: how many, their median minutes, how many lasted an hour or more, and how

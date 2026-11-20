@@ -161,9 +161,11 @@ type Event struct {
 	At time.Time `json:"at"`
 	// Scope is the entity scope's value, such as the host, that it happened on.
 	Scope string `json:"scope"`
-	// Kind is finding or alert; Name, the finding's short ID or the alert's name; Detail, a label or title.
+	// Kind is finding or alert; Name, the finding's short ID or the alert's name; Label, the feedback a finding got;
+	// Detail, its title.
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
+	Label  string `json:"label,omitempty"`
 	Detail string `json:"detail"`
 }
 
