@@ -149,7 +149,12 @@ func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
 func (l *Live) Checkpoint(all bool) ([]Saved, []Ended) { return l.d.Checkpoint(all) }
 
 // Restore puts back saved states before the warm start: see Detector.Restore.
-func (l *Live) Restore(saved []Saved, ended []Ended) int { return l.d.Restore(saved, ended) }
+func (l *Live) Restore(saved []Saved, ended []Ended, through time.Time) int {
+	return l.d.Restore(saved, ended, through)
+}
+
+// Through is how far the models have read: what a checkpoint taken now covers.
+func (l *Live) Through() time.Time { return l.read }
 
 // Totals counts the series and models, and what they've done.
 func (l *Live) Totals() Totals { return l.d.Totals() }

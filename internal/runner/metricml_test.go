@@ -119,8 +119,10 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	var calls [][2]int
 	fail := false
 	ml := &mlState{live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler), savedAt: start}
-	ml.save = func(_ context.Context, saved []metricml.Saved, ended []metricml.Ended) error {
+	var through time.Time
+	ml.save = func(_ context.Context, th time.Time, saved []metricml.Saved, ended []metricml.Ended) error {
 		calls = append(calls, [2]int{len(saved), len(ended)})
+		through = th
 		if fail {
 			return errors.New("the store is down")
 		}
@@ -136,6 +138,9 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	evaluate(10)
 	if len(calls) != 1 || calls[0][0] != 1 {
 		t.Fatalf("after 10 minutes: saves %v, want one, of the series the warm start trained", calls)
+	}
+	if !through.Equal(start.Add(10 * time.Minute)) {
+		t.Errorf("the checkpoint read through %v, want the last evaluation's %v", through, start.Add(10*time.Minute))
 	}
 	fail = true
 	start = start.Add(10 * time.Minute)

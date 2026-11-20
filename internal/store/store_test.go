@@ -538,19 +538,23 @@ func TestFindingsAfter(t *testing.T) {
 }
 
 // TestMetricML: series' states are upserted and returned; states saved before the cut-off are deleted when read;
-// intervals are kept, an interval saved again takes its new end, and only those that ended since come back.
+// intervals are kept, an interval saved again takes its new end, and only those that ended since come back; the
+// cursor holds how far the last save's models had read.
 func TestMetricML(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)
 	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	old := []store.MetricMLSeries{{Key: "a", Data: []byte{1}}, {Key: "b", Data: []byte{2}}}
 	ivs := []store.MetricMLInterval{{Key: "a", From: t0.Add(-5 * time.Hour), To: t0.Add(-4 * time.Hour)}, {Key: "a", From: t0.Add(-time.Hour), To: t0.Add(-50 * time.Minute)}}
-	if err := s.SaveMetricML(ctx, old, ivs, t0.Add(-60*time.Hour)); err != nil {
+	if err := s.SaveMetricML(ctx, old, ivs, t0.Add(-60*time.Hour), t0.Add(-62*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	ivs[1].To = t0.Add(-30 * time.Minute)
-	if err := s.SaveMetricML(ctx, []store.MetricMLSeries{{Key: "a", Data: []byte{3}}}, ivs[1:], t0); err != nil {
+	if err := s.SaveMetricML(ctx, []store.MetricMLSeries{{Key: "a", Data: []byte{3}}}, ivs[1:], t0, t0.Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
+	}
+	if through, ok, err := s.Cursor(ctx, store.CursorMetricML); err != nil || !ok || !through.Equal(t0.Add(-2*time.Minute)) {
+		t.Errorf("checkpoint read through %v (%v, %v), want the last save's", through, ok, err)
 	}
 	series, intervals, err := s.MetricML(ctx, t0.Add(-54*time.Hour), t0.Add(-2*time.Hour))
 	if err != nil {

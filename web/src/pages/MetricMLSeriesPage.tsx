@@ -6,6 +6,8 @@ import type { MetricMLSeries } from '../api/types'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatClock, formatNumber, formatShort } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
+import { coversDay, decided, levelCount, shapeCount } from '../lib/verdict'
+import HowModelsDecide from '../components/HowModelsDecide'
 
 // One modelled series: its values over its training window against its usual range, when it was anomalous, its ring
 // of models and its numbers. Its labels come from the metrics store: they're shown as text only.
@@ -229,14 +231,8 @@ export default function MetricMLSeriesPage() {
   }
   if (q.error) return <ErrorBox error={q.error} what="the series" />
   if (!s) return <Loading what="the series" />
-  const bits =
-    s.verdict.kmeans && s.verdict.level
-      ? 'shape and level'
-      : s.verdict.kmeans
-        ? 'shape'
-        : s.verdict.level
-          ? 'level'
-          : 'calm'
+  const bits = decided(s.verdict)
+  const levelOn = coversDay(s.models ?? [])
   const stats = s.stats
   return (
     <div className="space-y-4">
@@ -261,8 +257,8 @@ export default function MetricMLSeriesPage() {
             <span className="text-emerald-300/80">not anomalous</span>
           )}
           <span>
-            newest sample: <span className="text-zinc-200">{bits}</span>
-            {s.verdict.voters > 0 && `, ${s.verdict.agree} of ${s.verdict.voters} models past their bar`}
+            newest sample unusual by: <span className="text-zinc-200">{bits === 'calm' ? 'neither check' : bits}</span>;
+            shape {shapeCount(s.verdict)}; level {levelCount(s.verdict, s.models?.length ?? 0, levelOn)}
           </span>
         </div>
       </div>
@@ -271,6 +267,14 @@ export default function MetricMLSeriesPage() {
       </Panel>
       <Panel title="Its models">
         <Ring s={s} tz={tz} />
+        <details className="mt-3 border-t border-zinc-800 pt-2">
+          <summary className="cursor-pointer text-xs text-violet-300/90 hover:text-violet-200">
+            How the models decide
+          </summary>
+          <div className="mt-2">
+            <HowModelsDecide />
+          </div>
+        </details>
       </Panel>
       <div className="grid gap-4 md:grid-cols-2">
         <Panel title="Its numbers since the start">

@@ -15,9 +15,16 @@ describe('ShowcasePage', () => {
     expect(jury).toHaveTextContent(fixtures.jury.family)
     expect(jury).toHaveTextContent('autopilot, the hottest lit series')
     expect(jury).toHaveTextContent('shape and level')
-    expect(jury).toHaveTextContent(`${fixtures.jury.verdict.agree} of ${fixtures.jury.verdict.voters} agree on shape`)
+    expect(jury).toHaveTextContent(
+      `shape: ${fixtures.jury.verdict.agree} of ${fixtures.jury.verdict.voters} past their bar`,
+    )
     expect(jury).toHaveTextContent(/anomalous since/)
-    expect(screen.getByRole('img', { name: /models: anomaly, unanimous/ })).toBeInTheDocument()
+    const v = fixtures.jury.verdict
+    expect(
+      screen.getByRole('img', {
+        name: `${v.voters} of 18 models: anomaly, shape: ${v.agree}/${v.voters} past bar, level: ${v.level_agree}/${v.voters} out of range`,
+      }),
+    ).toBeInTheDocument()
     expect(screen.getByText('lit now').previousSibling).toHaveTextContent('1')
     expect(screen.getByRole('region', { name: 'Anomalies now' })).toHaveTextContent(
       /No findings with a metricml signal/,

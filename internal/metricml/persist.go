@@ -49,8 +49,10 @@ func (d *Detector) Checkpoint(all bool) ([]Saved, []Ended) {
 }
 
 // Restore puts back the series' saved states, with the intervals they were anomalous in, before anything is fed. It
-// returns how many it restored; a state it can't read is left out, and that series learns again.
-func (d *Detector) Restore(saved []Saved, ended []Ended) int {
+// returns how many it restored; a state it can't read is left out, and that series learns again. through is how far
+// the models had read at the checkpoint that saved them: the samples up to it, read again, rebuild where each series
+// stands without recording again the intervals that ended by then, which ended has.
+func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int {
 	n := 0
 	for _, sv := range saved {
 		s, err := decode(sv.Key, sv.Data)
@@ -65,6 +67,7 @@ func (d *Detector) Restore(saved []Saved, ended []Ended) int {
 		h.Reset()
 		_, _ = h.Write([]byte(s.group))
 		s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
+		s.recorded = through
 		d.series[s.key] = s
 		d.shards[s.shard] = append(d.shards[s.shard], s)
 		d.generation++

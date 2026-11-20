@@ -1,10 +1,14 @@
+import { useState } from 'react'
 import type { JuryModel, JuryView } from '../api/types'
 import { formatClock, formatNumber } from '../lib/format'
+import { decided, levelCount, shapeCount } from '../lib/verdict'
+import HowModelsDecide from './HowModelsDecide'
 
 // The jury: one series' models at work on its newest sample, as a fan of bars, oldest on the left. Each bar's
 // length is a model's distance against its bar, which the dashed ring marks; past it, the bar burns amber to red.
 // A lamp on the rim lights when the value is outside that model's range. The k-means bit sets when every model that
-// votes is past its bar, the level bit when the value is outside every range: the hub says which.
+// votes is past its bar, the level bit when the value is outside every range: the hub gives both checks' counts, the
+// one that decided first, so a level anomaly with no bar passed doesn't read as a contradiction.
 
 /** A bar's full length is this many times its bar. */
 const gaugeMax = 3
@@ -43,12 +47,17 @@ function Fan({ view }: { view: JuryView }) {
   const word =
     view.anomalous || (v.kmeans && v.level) ? 'anomaly' : v.kmeans ? 'unusual shape' : v.level ? 'out of range' : 'calm'
   const wordColour = word === 'calm' ? '#94a3b8' : word === 'out of range' ? '#e879f9' : '#fb7185'
-  const agreement =
-    v.voters === 0
-      ? 'no model votes yet'
-      : v.agree === v.voters
-        ? `unanimous, ${v.agree} of ${v.voters}`
-        : `${v.agree} of ${v.voters} past their bar`
+  // Both checks, the one that decided first; lit when it found the sample unusual.
+  const shapeLine = {
+    text: v.voters === 0 ? 'shape: no votes yet' : `shape: ${v.agree}/${v.voters} past bar`,
+    on: v.kmeans,
+  }
+  const levelLine = {
+    text: view.level_on ? `level: ${v.level_agree}/${view.models.length} out of range` : 'level: after a day',
+    on: v.level,
+  }
+  const lines = v.level && !v.kmeans ? [levelLine, shapeLine] : [shapeLine, levelLine]
+  const agreement = lines.map((l) => l.text).join(', ')
   const bar = (m: JuryModel | undefined, i: number) => {
     // Seat i of seats, oldest on the left: angles from 180° down to 0°.
     const a0 = 180 - i * step - 0.8
@@ -162,11 +171,19 @@ function Fan({ view }: { view: JuryView }) {
       >
         {word}
       </text>
-      <text x={cx} y={cy - 4} textAnchor="middle" className="fill-slate-300 text-[11px]">
-        {agreement}
-      </text>
+      {lines.map((l, i) => (
+        <text
+          key={l.text}
+          x={cx}
+          y={cy - 4 + i * 14}
+          textAnchor="middle"
+          className={`text-[10.5px] ${l.on ? (l === levelLine ? 'fill-fuchsia-300' : 'fill-amber-300') : 'fill-slate-400'}`}
+        >
+          {l.text}
+        </text>
+      ))}
       {abstains > 0 && (
-        <text x={cx} y={cy + 11} textAnchor="middle" className="fill-slate-500 text-[10px]">
+        <text x={cx} y={cy + 24} textAnchor="middle" className="fill-slate-500 text-[10px]">
           {abstains} abstain{abstains === 1 ? 's' : ''}
         </text>
       )}
@@ -228,16 +245,22 @@ const whyText: Record<JuryView['why'], string> = {
 
 export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string; onUnpin?: () => void }) {
   const v = view.verdict
-  const bits = v.kmeans && v.level ? 'shape and level' : v.kmeans ? 'shape' : v.level ? 'level' : 'calm'
+  const [how, setHow] = useState(false)
   const minutes = view.since ? Math.max(1, Math.round((Date.parse(view.at) - Date.parse(view.since)) / 60_000)) : 0
   return (
     <section aria-label="Jury" className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-baseline gap-2">
           <span className="text-base font-semibold tracking-tight text-slate-100">Jury</span>
-          <span className="text-xs text-slate-500">
-            {view.seats} models judge one series, and all of them must agree
-          </span>
+          <span className="text-xs text-slate-500">{view.models.length} models judge this series</span>
+          <button
+            type="button"
+            onClick={() => setHow(!how)}
+            aria-expanded={how}
+            className="text-xs text-violet-300/90 hover:text-violet-200"
+          >
+            {how ? 'Hide how it decides' : 'How it decides'}
+          </button>
         </h2>
         <span className="flex items-center gap-2 rounded-full bg-slate-900/80 px-2.5 py-0.5 text-xs text-slate-300 ring-1 ring-slate-700/60">
           <span
@@ -267,16 +290,17 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
         </div>
       </div>
       <Fan view={view} />
+      {how && (
+        <div className="rounded-md bg-slate-900/70 p-3 ring-1 ring-slate-800">
+          <HowModelsDecide jury />
+        </div>
+      )}
       <div className="flex flex-wrap gap-x-4 text-xs text-slate-400">
         <span>
-          bits: <span className="text-slate-200">{bits}</span>
+          unusual by: <span className="text-slate-200">{decided(v) === 'calm' ? 'neither check' : decided(v)}</span>
         </span>
-        <span>{v.voters > 0 ? `${v.agree} of ${v.voters} agree on shape` : 'no model votes on shape yet'}</span>
-        <span>
-          {view.level_on
-            ? `outside ${v.level_agree} of ${view.models.length} ranges`
-            : 'level check after a day of models'}
-        </span>
+        <span>shape: {shapeCount(v)}</span>
+        <span>level: {levelCount(v, view.models.length, view.level_on)}</span>
       </div>
       <div>
         <div className="mb-1 flex justify-between text-[11px] text-slate-500">

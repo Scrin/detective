@@ -20,8 +20,13 @@ type MetricMLInterval struct {
 	From, To time.Time
 }
 
-// SaveMetricML saves the series' states that changed, and the intervals that ended, in one transaction.
-func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, intervals []MetricMLInterval, now time.Time) (err error) {
+// CursorMetricML is the cursor holding how far the models had read at their last checkpoint: every interval that
+// ended by then is saved.
+const CursorMetricML = "metricml"
+
+// SaveMetricML saves the series' states that changed, the intervals that ended, and through, how far the models had
+// read, as CursorMetricML, in one transaction.
+func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, intervals []MetricMLInterval, now, through time.Time) (err error) {
 	ctx, end := s.call(ctx, OpMetricML, "metricml_series")
 	defer end(&err)
 	keys := make([]string, len(series))
@@ -52,7 +57,9 @@ func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, inter
 				return err
 			}
 		}
-		return nil
+		_, err := exec(ctx, tx, `INSERT INTO cursors (name, t) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET t = excluded.t`,
+			CursorMetricML, through)
+		return err
 	})
 }
 

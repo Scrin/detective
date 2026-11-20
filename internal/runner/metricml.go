@@ -56,7 +56,7 @@ type mlState struct {
 	lastTiers metricml.TierStats
 	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
 	// one failed; unsaved are the intervals a failed checkpoint didn't write.
-	save    func(ctx context.Context, saved []metricml.Saved, ended []metricml.Ended) error
+	save    func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error
 	savedAt time.Time
 	saveAll bool
 	unsaved []metricml.Ended
@@ -119,7 +119,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(r.reg), log: log, savedAt: now,
 		warmStarted: now, warmFor: time.Duration(mc.WarmStart), capPerDay: mc.MaxCandidatesPerDay,
 	}
-	ml.save = func(ctx context.Context, saved []metricml.Saved, ended []metricml.Ended) error {
+	ml.save = func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error {
 		ss := make([]store.MetricMLSeries, len(saved))
 		for i, s := range saved {
 			ss[i] = store.MetricMLSeries{Key: s.Key, Data: s.Data}
@@ -128,7 +128,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		for i, e := range ended {
 			ivs[i] = store.MetricMLInterval{Key: e.Key, From: e.From, To: e.To}
 		}
-		err := r.st.SaveMetricML(ctx, ss, ivs, r.clk.Now())
+		err := r.st.SaveMetricML(ctx, ss, ivs, r.clk.Now(), through)
 		if err != nil {
 			r.storeFailed(ctx, store.OpMetricML, err)
 		}
@@ -159,7 +159,15 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		for i, e := range ended {
 			es[i] = metricml.Ended{Key: e.Key, From: e.From, To: e.To}
 		}
-		restored = live.Restore(ss, es)
+		// How far the models had read at the checkpoint that saved them; a store from before the cursor gives the
+		// newest save, less the lag its data had.
+		through := newest.Add(-time.Duration(r.cfg.Detect.Lag))
+		if t, ok, err := r.st.Cursor(ctx, store.CursorMetricML); err != nil {
+			r.storeFailed(ctx, store.OpMetricML, err)
+		} else if ok {
+			through = t
+		}
+		restored = live.Restore(ss, es, through)
 		if restored > 0 {
 			from = later(from, newest)
 			if lastWindow := to.Add(-cfg.TrainWindow); lastWindow.Before(from) {
@@ -240,13 +248,14 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
+	through := ml.live.Through()
 	due := to.Sub(ml.savedAt) >= checkpointEvery
 	if due {
 		saved, ended = ml.live.Checkpoint(ml.saveAll)
 	}
 	ml.mu.Unlock()
 	if due {
-		ml.checkpoint(ctx, to, saved, ended)
+		ml.checkpoint(ctx, to, through, saved, ended)
 	}
 	res.Opened = append(res.Opened, mr.Opened...)
 	res.Closed = append(res.Closed, mr.Closed...)
@@ -291,14 +300,14 @@ func (ml *mlState) record(at time.Time, t metricml.Totals, ts metricml.TierStats
 	ml.history = append(ml.history[cut:], p)
 }
 
-// checkpoint writes what changed, outside the lock. After a failure the next checkpoint saves every series, and the
-// intervals this one didn't write go with it.
-func (ml *mlState) checkpoint(ctx context.Context, at time.Time, saved []metricml.Saved, ended []metricml.Ended) {
+// checkpoint writes what changed by through, how far the models have read, outside the lock. After a failure the
+// next checkpoint saves every series, and the intervals this one didn't write go with it.
+func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended) {
 	if ml.save == nil {
 		return // nowhere to save to
 	}
 	ended = append(ml.unsaved, ended...)
-	if err := ml.save(ctx, saved, ended); err != nil {
+	if err := ml.save(ctx, through, saved, ended); err != nil {
 		ml.saveAll, ml.unsaved = true, ended
 		return
 	}
@@ -333,8 +342,9 @@ func (ml *mlState) stop(ctx context.Context, at time.Time) {
 		return
 	}
 	saved, ended := ml.live.Checkpoint(ml.saveAll)
+	through := ml.live.Through()
 	ml.mu.Unlock()
-	ml.checkpoint(ctx, at, saved, ended)
+	ml.checkpoint(ctx, at, through, saved, ended)
 }
 
 // active returns the models' open signals, once they evaluate.

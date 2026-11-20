@@ -128,9 +128,43 @@ const blockGap = 6
 const labelHeight = 18
 
 /**
+ * Shelves packs families of the given sizes on rows of cols: largest first; a family of a row or more starts a row
+ * of its own, and one smaller than a row goes on the current row, a cell after the family before, or on the next
+ * row when it doesn't fit, so it's never split. It returns how many rows that takes, and with at, each family's
+ * cells by their row and column, in the order of sizes.
+ */
+export function shelves(
+  sizes: number[],
+  cols: number,
+  at?: (family: number, k: number, row: number, col: number) => void,
+): number {
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[b]! - sizes[a]! || a - b)
+  let row = 0
+  let col = 0
+  for (const f of order) {
+    const n = sizes[f]!
+    if (n >= cols) {
+      if (col > 0) row++
+      for (let k = 0; k < n; k++) at?.(f, k, row + Math.floor(k / cols), k % cols)
+      row += Math.floor(n / cols)
+      col = n % cols
+      continue
+    }
+    let start = col > 0 ? col + 1 : 0
+    if (start + n > cols) {
+      row++
+      start = 0
+    }
+    for (let k = 0; k < n; k++) at?.(f, k, row, start + k)
+    col = start + n
+  }
+  return row + (col > 0 ? 1 : 0)
+}
+
+/**
  * Places the layout's series on a wall of width × height: jobs as a squarified treemap by series count, and in each
- * job's block its families' series in rows, each family starting a row of its own, at the largest pixel size that
- * fits the block.
+ * job's block its families on shelves (see shelves), at the largest pixel size that fits the block. A family never
+ * shares a row with another only when it fills a row or more, so a job of many small families still fills its block.
  */
 export function placeWall(layout: WallLayout, width: number, height: number): Placement {
   const counts = layout.jobs.map((j) => j.families.reduce((n, f) => n + f.entities.length, 0))
@@ -154,25 +188,22 @@ export function placeWall(layout: WallLayout, width: number, height: number): Pl
     const y = Math.ceil(r.y + blockGap / 2)
     const inner = { x, y, w: Math.floor(r.x + r.w - blockGap / 2) - x, h: Math.floor(r.y + r.h - blockGap / 2) - y }
     const label = inner.h >= 44 && inner.w >= 60 ? labelHeight : 0
-    const rowsAt = (size: number) => {
-      const cols = Math.max(1, Math.floor(inner.w / size))
-      return { cols, rows: job.families.reduce((n, f) => n + Math.ceil(f.entities.length / cols), 0) }
-    }
+    const sizes = job.families.map((f) => f.entities.length)
+    const colsAt = (size: number) => Math.max(1, Math.floor(inner.w / size))
     // Each block fills its panel at the largest size that fits, up to half again the wall's size, so a small job
     // doesn't get giant lights.
     let size = Math.min(Math.ceil(ideal * 1.5), 40)
-    while (size > 1 && (size > inner.w || rowsAt(size).rows * size > inner.h - label)) size--
-    const { cols } = rowsAt(size)
-    let row = 0
-    let i = first
-    for (const f of job.families) {
-      for (let k = 0; k < f.entities.length; k++, i++) {
-        p.x[i] = inner.x + (k % cols) * size
-        p.y[i] = inner.y + label + (row + Math.floor(k / cols)) * size
-        p.size[i] = size
-      }
-      row += Math.ceil(f.entities.length / cols)
-    }
+    while (size > 1 && (size > inner.w || shelves(sizes, colsAt(size)) * size > inner.h - label)) size--
+    const cols = colsAt(size)
+    // Each family's first pixel: the layout keeps a job's series in its families' order.
+    const starts: number[] = []
+    sizes.reduce((n, k, i) => ((starts[i] = n), n + k), first)
+    shelves(sizes, cols, (f, k, row, col) => {
+      const i = starts[f]! + k
+      p.x[i] = inner.x + col * size
+      p.y[i] = inner.y + label + row * size
+      p.size[i] = size
+    })
     p.blocks.push({ job: job.name, rect: inner, label, size, cols, first, count: counts[j]! })
     first += counts[j]!
   })

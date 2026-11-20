@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WallLayout } from '../api/types'
-import { decodePixels, describePixel, heat, lit, pixelAt, placeWall, squarify, wallStates } from './wall'
+import { decodePixels, describePixel, heat, lit, pixelAt, placeWall, shelves, squarify, wallStates } from './wall'
 
 describe('squarify', () => {
   it('gives each value an area in proportion, inside the rectangle, without overlaps', () => {
@@ -42,24 +42,62 @@ const layout: WallLayout = {
   ],
 }
 
+describe('shelves', () => {
+  it('packs families largest first, a big one on rows of its own, small ones side by side a cell apart, none split', () => {
+    const cells: Record<number, [number, number][]> = {}
+    const rows = shelves([2, 12, 3, 4, 1], 10, (f, _k, row, col) => (cells[f] ??= []).push([row, col]))
+    // 12 fills row 0 and two cells of row 1; then 4 (from col 3), 3 (from col 8: 8+3 > 10, so the next row), 2, 1.
+    expect(cells[1]![0]).toEqual([0, 0])
+    expect(cells[1]![11]).toEqual([1, 1])
+    expect(cells[3]!.map(([r, c]) => `${r}:${c}`)).toEqual(['1:3', '1:4', '1:5', '1:6'])
+    expect(cells[2]!.map(([r, c]) => `${r}:${c}`)).toEqual(['2:0', '2:1', '2:2'])
+    expect(cells[0]!.map(([r, c]) => `${r}:${c}`)).toEqual(['2:4', '2:5'])
+    expect(cells[4]).toEqual([[2, 7]])
+    expect(rows).toBe(3)
+  })
+
+  it('needs far fewer rows than a row a family when most families are small', () => {
+    const sizes = [588, 407, 196, 145, ...Array<number>(80).fill(2), ...Array<number>(20).fill(1)]
+    const cols = 120
+    expect(shelves(sizes, cols)).toBeLessThan(20)
+    expect(sizes.reduce((n, k) => n + Math.ceil(k / cols), 0)).toBeGreaterThan(100)
+  })
+})
+
 describe('placeWall', () => {
-  it('puts every pixel in its job block, each family on rows of its own, and finds it again', () => {
+  it('puts every pixel in its job block, without overlaps, and finds it again', () => {
     const p = placeWall(layout, 200, 120)
     expect(p.blocks.map((b) => [b.job, b.first, b.count])).toEqual([
       ['node', 0, 8],
       ['app', 8, 1],
     ])
     const node = p.blocks[0]!
-    // The second family starts a row below the first's last.
-    expect(p.y[6]).toBeGreaterThan(p.y[5]!)
-    expect(p.x[6]).toBe(node.rect.x)
+    const seen = new Set<string>()
     for (let i = 0; i < 9; i++) {
       const b = i < 8 ? node : p.blocks[1]!
       expect(p.x[i]).toBeGreaterThanOrEqual(b.rect.x)
+      expect(p.x[i]! + p.size[i]!).toBeLessThanOrEqual(b.rect.x + b.rect.w + 1e-6)
       expect(p.y[i]! + p.size[i]!).toBeLessThanOrEqual(b.rect.y + b.rect.h + 1e-6)
       expect(pixelAt(p, p.x[i]! + p.size[i]! / 2, p.y[i]! + p.size[i]! / 2)).toBe(i)
+      seen.add(`${p.x[i]},${p.y[i]}`)
     }
+    expect(seen.size).toBe(9)
     expect(pixelAt(p, -5, -5)).toBe(-1)
+  })
+
+  it('gives a job of many small families pixels as big as its area allows', () => {
+    const many: WallLayout = {
+      version: 1,
+      entities: ['host=a'],
+      jobs: [
+        {
+          name: 'synapse',
+          families: Array.from({ length: 150 }, (_, i) => ({ name: `f${i}`, kind: 'gauge', entities: [0, 0, 0] })),
+        },
+      ],
+    }
+    // 450 pixels in 600 × 400: a row a family would allow 2 px; on shelves they're over 10.
+    expect(placeWall(many, 600, 400).blocks[0]!.size).toBeGreaterThan(10)
   })
 
   it('describes a pixel by its job, family and entity', () => {

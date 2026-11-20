@@ -344,14 +344,17 @@ function Anomalous({ rows, more, tz }: { rows: AnomalousRow[]; more: number; tz:
             <div className="w-40 text-right text-xs text-zinc-400">
               <span className="font-mono text-zinc-200">{formatNumber(r.value)}</span>, usually {formatNumber(r.lo)}–
               {formatNumber(r.hi)}
-              <div className="text-amber-300/90">
-                {r.ratio >= 1000 ? 'far' : `${r.ratio.toFixed(1)}×`} beyond its bar
+              <div className={r.level && !r.shape ? 'text-fuchsia-300/90' : 'text-amber-300/90'}>
+                {r.ratio >= 1000 ? 'far' : `${r.ratio.toFixed(1)}×`}{' '}
+                {r.shape && r.level ? 'beyond its bar and range' : r.level ? 'outside its range' : 'beyond its bar'}
               </div>
             </div>
           </li>
         ))}
       </ul>
-      {more > 0 && <p className="text-xs text-zinc-500">and {formatNumber(more)} more, less far beyond their bar</p>}
+      {more > 0 && (
+        <p className="text-xs text-zinc-500">and {formatNumber(more)} more, less far beyond their bar or range</p>
+      )}
     </div>
   )
 }

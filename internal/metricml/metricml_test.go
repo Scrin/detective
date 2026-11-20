@@ -746,7 +746,7 @@ func TestRestore(t *testing.T) {
 	}
 
 	b := New(cfg, compose(), nil)
-	if n := b.Restore(append(saved, Saved{Key: "broken", Data: []byte{9, 9}}), ended); n != 1 {
+	if n := b.Restore(append(saved, Saved{Key: "broken", Data: []byte{9, 9}}), ended, stop); n != 1 {
 		t.Fatalf("restored %d, want 1: the broken state left out", n)
 	}
 	sa, sb := a.series[labelKey(labels, "queue_depth")], b.series[labelKey(labels, "queue_depth")]
@@ -772,5 +772,54 @@ func TestRestore(t *testing.T) {
 	}
 	if !hitA || !hitB || b.Totals().Models != a.Totals().Models {
 		t.Errorf("after the restart: the first found the shift %v, the restored %v; models %d and %d", hitA, hitB, a.Totals().Models, b.Totals().Models)
+	}
+}
+
+// TestRestoreRecordsOnce: the hours a restart reads again score the samples again, which rebuilds where each series
+// stands, but an interval that ended by the last checkpoint is in the store already and isn't recorded twice; one that
+// ends after it is.
+func TestRestoreRecordsOnce(t *testing.T) {
+	cfg := DefaultConfig()
+	labels := gauge("h1")
+	stop := t0.Add(60 * time.Hour)
+	fault := func(from time.Time) func(time.Time) float64 {
+		return func(at time.Time) float64 {
+			if !at.Before(from) && at.Before(from.Add(30*time.Minute)) {
+				return daily("h1", at) + 100
+			}
+			return daily("h1", at)
+		}
+	}
+	a := New(cfg, compose(), nil)
+	run(a, labels, t0, stop, fault(t0.Add(57*time.Hour)), nil)
+	saved, ended := a.Checkpoint(false)
+	if last := ended[len(ended)-1]; last.From.Before(t0.Add(57 * time.Hour)) {
+		t.Fatalf("intervals %+v: want the fault's last", ended)
+	}
+
+	b := New(cfg, compose(), nil)
+	b.Restore(saved, ended, stop)
+	run(b, labels, stop.Add(-cfg.TrainWindow), stop, fault(t0.Add(57*time.Hour)), nil)
+	// h2 wasn't restored: it learns from the whole warm start, and records its intervals, which nothing saved.
+	h2 := gauge("h2")
+	run(b, h2, t0, stop, func(at time.Time) float64 {
+		if !at.Before(t0.Add(57*time.Hour)) && at.Before(t0.Add(57*time.Hour+30*time.Minute)) {
+			return daily("h2", at) + 100
+		}
+		return daily("h2", at)
+	}, nil)
+	key := labelKey(labels, "queue_depth")
+	_, again := b.Checkpoint(false)
+	for _, iv := range again {
+		if iv.Key == key {
+			t.Errorf("h1's fault, read again, recorded twice: %+v", iv)
+		}
+	}
+	if len(again) == 0 || again[len(again)-1].Key != labelKey(h2, "queue_depth") || len(b.series[key].intervals) != 1 {
+		t.Errorf("after the warm start: %+v to save, h1 with %d in memory; want h2's fault, and h1's one restored", again, len(b.series[key].intervals))
+	}
+	run(b, labels, stop, stop.Add(time.Hour), fault(stop.Add(10*time.Minute)), nil)
+	if _, ivs := b.Checkpoint(false); len(ivs) != 1 || !ivs[0].From.After(stop) {
+		t.Errorf("a fault after the restart: %+v, want it recorded", ivs)
 	}
 }

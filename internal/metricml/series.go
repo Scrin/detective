@@ -79,7 +79,11 @@ type series struct {
 
 	models    []*Model
 	lastTrain time.Time
-	nextTry   time.Time
+	// recorded is how far the checkpoint a restart restored this series from had read: the intervals that ended by
+	// then are saved and restored, so the samples it reads again don't record them twice. Zero for a series that
+	// wasn't restored, which records all of its own.
+	recorded time.Time
+	nextTry  time.Time
 	// keptOld counts the trainings in a row that kept the old models because most of the window was anomalous;
 	// trainings, every training's outcome, for the detector's totals.
 	keptOld   int
@@ -290,7 +294,7 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		s.tapeLV |= 1
 	}
 	s.taped = min(s.taped+1, 64)
-	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) {
+	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) && t.After(s.recorded) {
 		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
 		s.ended = append(s.ended, interval{from: s.state.since, to: t})
 	}
