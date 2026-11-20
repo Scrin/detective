@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/query"
 )
 
 func TestSelectorFlags(t *testing.T) {
@@ -28,6 +31,60 @@ func TestSelectorFlags(t *testing.T) {
 	}
 }
 
+func TestRollupFlags(t *testing.T) {
+	var r rollupFlags
+	if err := r.Set("share=0.5 min=3, hold=10m after=30m ratio=8"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Set(""); err != nil {
+		t.Fatal(err)
+	}
+	want := metricml.DefaultRollup()
+	want.Share, want.MinAnomalous, want.Hold, want.EscapeAfter, want.EscapeRatio = 0.5, 3, 10*time.Minute, 30*time.Minute, 8
+	if len(r.cfgs) != 2 || r.cfgs[0] != want || r.cfgs[1] != metricml.DefaultRollup() || r.labels[1] != "default" {
+		t.Errorf("parsed %+v as %v", r.cfgs, r.labels)
+	}
+	for _, bad := range []string{"share=2", "min=x", "hold", "speed=3"} {
+		if err := r.Set(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// counted answers every range query with one series of two points, and counts the queries.
+type counted struct{ calls int }
+
+func (c *counted) Range(_ context.Context, q string, start, _ time.Time, step time.Duration) ([]query.Series, error) {
+	c.calls++
+	return []query.Series{{Labels: map[string]string{"__name__": q}, Points: []query.Point{{T: start, V: 1.5}, {T: start.Add(step), V: math.NaN()}}}}, nil
+}
+
+// TestReplayCache: the second read of the same query, range and step comes from disk, the same as the first; any
+// other reads the source.
+func TestReplayCache(t *testing.T) {
+	src := &counted{}
+	c := &replayCache{src: src, dir: t.TempDir()}
+	start := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	first, err := c.Range(t.Context(), "up", start, start.Add(time.Hour), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.Range(t.Context(), "up", start, start.Add(time.Hour), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.calls != 1 || c.hits != 1 || c.misses != 1 {
+		t.Errorf("%d reads of the source, %d hits, %d misses; want 1, 1, 1", src.calls, c.hits, c.misses)
+	}
+	if len(again) != 1 || again[0].Labels["__name__"] != "up" || len(again[0].Points) != 2 || !again[0].Points[1].T.Equal(first[0].Points[1].T) ||
+		again[0].Points[0].V != 1.5 || !math.IsNaN(again[0].Points[1].V) {
+		t.Errorf("from the cache %+v, want %+v", again, first)
+	}
+	if _, err := c.Range(t.Context(), "up", start, start.Add(time.Hour), 30*time.Second); err != nil || src.calls != 2 {
+		t.Errorf("another step: %v, %d reads of the source, want 2", err, src.calls)
+	}
+}
+
 // TestReplayText renders a replay's report: the totals, a job, a family, the signals at each share under both
 // rules, and the events with and without a signal under each.
 func TestReplayText(t *testing.T) {
@@ -41,19 +98,19 @@ func TestReplayText(t *testing.T) {
 		Series: []metricml.SeriesReport{{
 			Labels: map[string]string{"__name__": "queue", "job": "app", "host": "h1"}, Family: "queue", Kind: "gauge",
 			Models: 18, SeriesStats: metricml.SeriesStats{
-				Scored: 2880, KMeans: 12, Level: 30, Anomalous: 60, P99KMeans: 24, P99Level: 30, P99Anomalous: 90,
+				Scored: 2880, KMeans: 12, Level: 30, Anomalous: 60, TrimmedKMeans: 24, TrimmedLevel: 30, TrimmedAnomalous: 90,
 			},
 		}},
-		Signals:    [][]detect.Signal{{sig}, nil},
-		P99Signals: [][]detect.Signal{{sig, sig2}, {sig}},
+		Signals:        [][]detect.Signal{{sig}, nil},
+		TrimmedSignals: [][]detect.Signal{{sig, sig2}, {sig}},
 	}
 	events := []metricml.Event{
 		{At: sig.Start.Add(5 * time.Minute), Scope: "h1", Kind: "alert", Name: "QueueHigh"},
 		{At: from.Add(80 * time.Hour), Scope: "h1", Kind: "finding", Name: "abc123", Detail: "useful: disk filling"},
 	}
 	out := replayOutput{
-		Report: rep, Shares: []float64{0.3, 0.5}, Window: 30 * time.Minute,
-		Matches: metricml.MatchEvents(events, rep.Signals[0], 30*time.Minute), P99Matches: metricml.MatchEvents(events, rep.P99Signals[0], 30*time.Minute),
+		Report: rep, Rollups: []string{"default", "share=0.5"}, Window: 30 * time.Minute,
+		Matches: metricml.MatchEvents(events, rep.Signals[0], 30*time.Minute), TrimmedMatches: metricml.MatchEvents(events, rep.TrimmedSignals[0], 30*time.Minute),
 	}
 	var b bytes.Buffer
 	if err := out.writeText(&b, time.UTC); err != nil {
@@ -74,8 +131,8 @@ func TestReplayText(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{
-		"0.30 60":          "0.30 1 / 2 0.5 / 1.0 60 / 60",
-		"0.50 60":          "0.50 0 / 1 0.0 / 0.5 0 / 60",
+		"default 0":        "default 1 / 2 0.5 / 1.0 60 / 60 1 / 1 0 / 0",
+		"share=0.5 0":      "share=0.5 0 / 1 0.0 / 0.5 0 / 60 0 / 1 0 / 0",
 		"2026-11-12 queue": "2026-11-12 12:05:00 alert h1 QueueHigh queue queue",
 		"2026-11-13 queue": "2026-11-13 08:00:00 finding h1 abc123 (useful: disk filling) - queue",
 	} {

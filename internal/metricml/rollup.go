@@ -15,27 +15,33 @@ const DetectorName = "metricml"
 
 // RollupConfig is when an entity's anomalous series of one family make a signal.
 type RollupConfig struct {
-	// Share of the family's scored series anomalous at once opens a signal, with at least MinAnomalous of them.
+	// Share of the family's scored series anomalous at once opens a signal, with at least MinAnomalous of them: at
+	// least 2, so one series of a small family, which is a large share of it, must meet the conditions below.
 	Share        float64
 	MinAnomalous int
+	// Hold is how long the family must keep meeting the share's or a lone series' conditions before its signal
+	// opens, so short flaps don't open signals; the signal starts when its series became anomalous all the same.
+	Hold time.Duration
 	// One series anomalous for EscapeAfter at EscapeRatio or more opens a signal on its own, so a lone series in a
 	// big family isn't drowned, when it's been seen for Established and isn't constant.
 	EscapeAfter time.Duration
 	EscapeRatio float64
 	Established time.Duration
-	// CloseAfter is how long the family must have no anomalous series before its signal ends.
+	// CloseAfter is how long the family must not meet those conditions before its signal ends.
 	CloseAfter time.Duration
 }
 
 // DefaultRollup returns the starting values, to be tuned on real data.
 func DefaultRollup() RollupConfig {
-	return RollupConfig{Share: 0.3, MinAnomalous: 1, EscapeAfter: 10 * time.Minute, EscapeRatio: 4, Established: 24 * time.Hour, CloseAfter: 10 * time.Minute}
+	return RollupConfig{Share: 0.3, MinAnomalous: 2, EscapeAfter: 10 * time.Minute, EscapeRatio: 4, Established: 24 * time.Hour, CloseAfter: 10 * time.Minute}
 }
 
 // Rollup turns groups into signals, one per entity and family while it's anomalous.
 type Rollup struct {
 	cfg  RollupConfig
 	open map[string]*openSignal
+	// pending is since when each group not yet open has met its conditions, for Hold.
+	pending map[string]time.Time
 }
 
 type openSignal struct {
@@ -45,7 +51,7 @@ type openSignal struct {
 
 // NewRollup returns a rollup with cfg.
 func NewRollup(cfg RollupConfig) *Rollup {
-	return &Rollup{cfg: cfg, open: map[string]*openSignal{}}
+	return &Rollup{cfg: cfg, open: map[string]*openSignal{}, pending: map[string]time.Time{}}
 }
 
 // Why says what opened a signal: enough of the family's series at once, or one series long and far enough.
@@ -56,22 +62,44 @@ const (
 
 // Step takes the groups at t and returns the signals that opened and closed.
 func (r *Rollup) Step(t time.Time, groups []Group) (opened, closed []detect.Signal) {
+	meeting := map[string]bool{}
 	for _, g := range groups {
+		if len(g.Anomalous) == 0 {
+			continue // nothing to open or keep open; an open signal closes by its last active time below
+		}
 		id := signalID(g)
-		o := r.open[id]
-		if len(g.Anomalous) > 0 && o != nil {
-			o.lastActive = t
-			if w := g.Anomalous[0]; w.Ratio > o.sig.Score {
-				o.sig.Score, o.sig.Value = w.Ratio, w.X
+		why := r.opens(t, g)
+		if o := r.open[id]; o != nil {
+			// A signal stays open while its family still meets the conditions that opened one, not while any of its
+			// series is anomalous, which in a big family is nearly always.
+			if why != "" {
+				o.lastActive = t
+				if w := g.Anomalous[0]; w.Ratio > o.sig.Score {
+					o.sig.Score, o.sig.Value = w.Ratio, w.X
+				}
 			}
 			continue
 		}
-		if o == nil {
-			if why := r.opens(t, g); why != "" {
-				sig := newSignal(t, id, g, why)
-				r.open[id] = &openSignal{sig: sig, lastActive: t}
-				opened = append(opened, sig)
-			}
+		if why == "" {
+			continue
+		}
+		meeting[id] = true
+		since, ok := r.pending[id]
+		if !ok {
+			since = t
+			r.pending[id] = t
+		}
+		if t.Sub(since) < r.cfg.Hold {
+			continue
+		}
+		delete(r.pending, id)
+		sig := newSignal(t, id, g, why)
+		r.open[id] = &openSignal{sig: sig, lastActive: t}
+		opened = append(opened, sig)
+	}
+	for id := range r.pending {
+		if !meeting[id] {
+			delete(r.pending, id)
 		}
 	}
 	ids := make([]string, 0, len(r.open))

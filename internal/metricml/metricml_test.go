@@ -4,6 +4,7 @@ import (
 	"context"
 	"hash/fnv"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,13 +76,13 @@ func TestTrainSeparates(t *testing.T) {
 		}
 		vs = append(vs, a, b)
 	}
-	c, minDist, maxDist, p99Dist := train(vs, 100, 1)
+	c, minDist, maxDist, trimDist := train(vs, 100, 1)
 	lo, hi := c[0][0], c[1][0]
 	if lo > hi {
 		lo, hi = hi, lo
 	}
-	if math.Abs(lo-0.01) > 0.01 || math.Abs(hi-10.02) > 0.02 || maxDist > 0.1 || minDist > p99Dist || p99Dist > maxDist {
-		t.Errorf("centres %v, distances %v to %v (99th percentile %v): want one near 0 and one near 10, all close", c, minDist, maxDist, p99Dist)
+	if math.Abs(lo-0.01) > 0.01 || math.Abs(hi-10.02) > 0.02 || maxDist > 0.1 || minDist > trimDist || trimDist > maxDist {
+		t.Errorf("centres %v, distances %v to %v (trimmed %v): want one near 0 and one near 10, all close", c, minDist, maxDist, trimDist)
 	}
 	if c2, _, _, _ := train(vs, 100, 1); c2 != c {
 		t.Error("the same data and seed trained another model")
@@ -89,13 +90,16 @@ func TestTrainSeparates(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
-	types := map[string]string{"http_duration_seconds": "histogram", "pg_stat_activity_count": "gauge", "requests": "counter"}
+	types := map[string]string{
+		"http_duration_seconds": "histogram", "pg_stat_activity_count": "gauge", "requests": "counter", "container_network_receive_bytes_total": "gauge",
+	}
 	for _, tc := range []struct {
 		name string
 		want typing
 	}{
 		{"node_cpu_seconds_total", typing{kind: KindRate, family: "node_cpu_seconds_total"}},
 		{"requests_total", typing{kind: KindRate, family: "requests_total"}},
+		{"container_network_receive_bytes_total", typing{kind: KindRate, family: "container_network_receive_bytes_total"}},
 		{"http_duration_seconds_sum", typing{kind: KindMean, family: "http_duration_seconds", part: partSum}},
 		{"http_duration_seconds_count", typing{kind: KindMean, family: "http_duration_seconds", part: partCount}},
 		{"http_duration_seconds_bucket", typing{skip: true}},
@@ -231,19 +235,153 @@ func TestLevelShift(t *testing.T) {
 	}
 }
 
-// TestPercentileRule: a spike before the first model is learned by it, so for as long as that model is in the ring
-// Netdata's rule can't call a later, smaller fault unusual: the model's bar is the spike. The percentile rule trims
-// the spike and sees the fault. Without the spike both see it. The step is 15 s, so a window's 1,000-odd vectors put
-// the spike's 9 above the 99th percentile.
-func TestPercentileRule(t *testing.T) {
+// TestFlatModelVotes: a series whose older model learned growth and whose newer ones learned a constant isn't called
+// unusual for staying constant: the flat models vote normal for it, though they abstain for anything else.
+func TestFlatModelVotes(t *testing.T) {
+	cfg := DefaultConfig()
+	growth := &Model{Centres: [2]vec{{5, 5, 5, 5, 5, 5}, {6, 6, 6, 6, 6, 6}}, MinDist: 0, MaxDist: 1, TrimDist: 0.8, Lo: 0, Hi: 1e6}
+	flat := &Model{Lo: 0, Hi: 0}
+	s := &series{models: []*Model{growth, flat}}
+	var zero vec
+	if nd, trim := s.judge(&cfg, 0, zero); nd.kmeans || trim.kmeans {
+		t.Errorf("constant after growth: k-means bits %v / %v, want none: the flat model votes normal", nd.kmeans, trim.kmeans)
+	}
+	jump := vec{9, 9, 9, 9, 9, 9}
+	if nd, _ := s.judge(&cfg, 0, jump); !nd.kmeans {
+		t.Error("a jump the growth model finds unusual: no k-means bit, want one: the flat model abstains")
+	}
+}
+
+// TestCounterAsGauge: a counter its exporter types as a gauge rises out of every range it's trained on; once its
+// first window shows it only rises, apart from a reset, its rate is modelled, which is calm.
+func TestCounterAsGauge(t *testing.T) {
+	d := New(DefaultConfig(), compose(), map[string]string{"cache_hits": "gauge"})
+	labels := map[string]string{"__name__": "cache_hits", "host": "h1", "job": "app"}
+	d.CountFrom(t0.Add(48 * time.Hour))
+	var total float64
+	run(d, labels, t0, t0.Add(72*time.Hour), func(at time.Time) float64 {
+		if at.Equal(t0.Add(20 * time.Minute)) {
+			total = 0 // a restart
+		}
+		total += 100 + 20*noise("hits", at)
+		return total
+	}, nil)
+	s := d.Series()[0]
+	if s.Kind != "rate" || !s.Retyped || d.Totals().Retyped != 1 {
+		t.Fatalf("kind %s, retyped %v; want a rate", s.Kind, s.Retyped)
+	}
+	if s.Anomalous > 10 || s.Level > 10 {
+		t.Errorf("a calm counter's rate: %d level bits and %d anomalous samples on its third day, want almost none", s.Level, s.Anomalous)
+	}
+}
+
+// TestRetyping: a counter typed as a gauge that's idle when first watched is retyped once it counts, at a later
+// training; a gauge that only rose while first watched, such as a cache filling, is retyped, then reverted for good
+// when it falls as gauges do; a negative gauge that only rises isn't retyped.
+func TestRetyping(t *testing.T) {
+	cases := []struct {
+		name              string
+		f                 func(at time.Time) float64
+		kind              string
+		retyped, reverted bool
+	}{
+		{"idle counter", func(at time.Time) float64 {
+			if m := at.Sub(t0).Minutes(); m >= 120 {
+				return 50 * (m - 120)
+			}
+			return 0
+		}, "rate", true, false},
+		{"cache filling, then evicting", func(at time.Time) float64 {
+			m := at.Sub(t0).Minutes()
+			switch {
+			case m < 90:
+				return 10 * m
+			case m < 300:
+				return 900 - 0.5*(m-90) // evictions: falls of a few percent
+			}
+			return 795 + 20*noise("cache", at)
+		}, "gauge", true, true},
+		{"rising below zero", func(at time.Time) float64 { return -1000 + at.Sub(t0).Minutes() }, "gauge", false, false},
+		{"counter restarting with a burst", func(at time.Time) float64 {
+			if m := at.Sub(t0).Minutes(); m >= 300 {
+				return 5000 + 100*(m-300) // its first value after the restart counts the burst since: 15% of before
+			}
+			return 100 * at.Sub(t0).Minutes()
+		}, "rate", true, false},
+	}
+	for _, tc := range cases {
+		d := New(DefaultConfig(), compose(), map[string]string{"x": "gauge"})
+		run(d, map[string]string{"__name__": "x", "host": "h1", "job": "app"}, t0, t0.Add(12*time.Hour), tc.f, nil)
+		s := d.Series()[0]
+		if s.Kind != tc.kind || s.Retyped != tc.retyped || s.Reverted != tc.reverted {
+			t.Errorf("%s: kind %s, retyped %v, reverted %v; want %s, %v, %v", tc.name, s.Kind, s.Retyped, s.Reverted, tc.kind, tc.retyped, tc.reverted)
+		}
+	}
+}
+
+// TestShardsAgree: a replay gives the same report with one worker as with several, so sharding the series changes
+// how fast it is and nothing else.
+func TestShardsAgree(t *testing.T) {
+	fault := t0.Add(60 * time.Hour)
+	reports := make([]*ReplayReport, 0, 2)
+	for _, workers := range []int{1, 5} {
+		cfg := DefaultConfig()
+		cfg.Workers = workers
+		rep, err := Replay(t.Context(), manyHosts{fault: fault}, ReplayOptions{
+			Selectors: []string{`{job="app"}`}, From: t0, To: t0.Add(66 * time.Hour), Step: time.Minute, Chunk: 3 * time.Hour,
+			Warmup: 48 * time.Hour, Config: cfg, Rollups: []RollupConfig{DefaultRollup()}, Mapping: compose(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports = append(reports, rep)
+	}
+	one, many := reports[0], reports[1]
+	if len(one.Signals[0]) == 0 || one.Totals.Series != 12 {
+		t.Fatalf("one worker: %d series, signals %+v; want 12 series and the fault's signal", one.Totals.Series, one.Signals[0])
+	}
+	if !reflect.DeepEqual(one.Totals, many.Totals) || !reflect.DeepEqual(one.Series, many.Series) ||
+		!reflect.DeepEqual(one.Signals, many.Signals) || !reflect.DeepEqual(one.TrimmedSignals, many.TrimmedSignals) {
+		t.Errorf("one worker and five disagree:\n%+v\n%+v\n%+v\n%+v", one.Totals, many.Totals, one.Signals, many.Signals)
+	}
+}
+
+// manyHosts serves six hosts' queue depths and request counters, the first host's queue with a fault from fault for
+// an hour.
+type manyHosts struct{ fault time.Time }
+
+func (w manyHosts) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	var out []query.Series
+	for h := range 6 {
+		host := "h" + strconv.Itoa(h)
+		for _, name := range []string{"queue_depth", "requests_total"} {
+			s := query.Series{Labels: map[string]string{"__name__": name, "host": host, "job": "app"}}
+			for t := start; !t.After(end); t = t.Add(step) {
+				v := daily(host+name, t)
+				if name == "requests_total" {
+					v = 10 * float64(t.Sub(t0)/time.Minute)
+				}
+				if h == 0 && name == "queue_depth" && !t.Before(w.fault) && t.Before(w.fault.Add(time.Hour)) {
+					v += 150
+				}
+				s.Points = append(s.Points, query.Point{T: t, V: v})
+			}
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// TestTrimmedRule: a spike in a new series' first hour is learned by its first two models, so for as long as they're
+// in the ring Netdata's rule can't call a later, smaller fault unusual: their bar is the spike. The trimmed rule
+// leaves the spike out, at a minute's step too, and sees the fault. Without the spike both see it.
+func TestTrimmedRule(t *testing.T) {
 	spike, fault := t0.Add(10*time.Minute), t0.Add(30*time.Hour)
 	// seen reports whether each rule found the series anomalous within 5 minutes of the fault, and the first model.
-	seen := func(withSpike bool) (nd, p99 bool, first *Model) {
-		cfg := DefaultConfig()
-		cfg.MinTrainVectors = 1000 // the first model on about 4 hours, as later ones, not on the first 15 minutes
-		d := New(cfg, compose(), nil)
+	seen := func(withSpike bool) (nd, trim bool, first *Model) {
+		d := New(DefaultConfig(), compose(), nil)
 		labels := gauge("h1")
-		for at := t0; !at.After(fault.Add(5 * time.Minute)); at = at.Add(15 * time.Second) {
+		run(d, labels, t0, fault.Add(5*time.Minute), func(at time.Time) float64 {
 			v := daily("h1", at)
 			switch {
 			case withSpike && at.Equal(spike):
@@ -251,27 +389,33 @@ func TestPercentileRule(t *testing.T) {
 			case !at.Before(fault) && at.Before(fault.Add(2*time.Minute)):
 				v += 40
 			}
-			d.Ingest([]query.Series{{Labels: labels, Points: []query.Point{{T: at, V: v}}}})
-			if at.Before(fault) {
-				continue
+			return v
+		}, func(at time.Time) {
+			if !at.Before(fault) {
+				nd = nd || len(d.Groups(at, RuleNetdata)[0].Anomalous) > 0
+				trim = trim || len(d.Groups(at, RuleTrimmed)[0].Anomalous) > 0
 			}
-			nd = nd || len(d.Groups(at, RuleNetdata)[0].Anomalous) > 0
-			p99 = p99 || len(d.Groups(at, RuleP99)[0].Anomalous) > 0
-		}
-		return nd, p99, d.series[labelKey(labels, "queue_depth")].models[0]
+		})
+		return nd, trim, d.series[labelKey(labels, "queue_depth")].models[0]
 	}
-	if nd, p99, _ := seen(false); !nd || !p99 {
-		t.Fatalf("without the spike: anomalous under Netdata's rule %v, the percentile rule %v; want both", nd, p99)
+	if nd, trim, _ := seen(false); !nd || !trim {
+		t.Fatalf("without the spike: anomalous under Netdata's rule %v, the trimmed rule %v; want both", nd, trim)
 	}
-	nd, p99, first := seen(true)
-	if !first.From.Equal(t0) || first.MaxDist < 10*first.P99Dist || first.PHi > 200 || first.Hi < 500 {
-		t.Fatalf("the first model %+v: want the spike in its window, setting its farthest distance and highest value but not its percentiles", first)
+	nd, trim, first := seen(true)
+	if !first.From.Equal(t0) || first.MaxDist < 10*first.TrimDist || first.TrimHi > 200 || first.Hi < 500 {
+		t.Fatalf("the first model %+v: want the spike in its window, setting its farthest distance and highest value but not its trimmed ones", first)
 	}
 	if nd {
-		t.Error("anomalous under Netdata's rule: want the fault hidden by the model that learned the spike")
+		t.Error("anomalous under Netdata's rule: want the fault hidden by the models that learned the spike")
 	}
-	if !p99 {
-		t.Error("not anomalous under the percentile rule within 5 minutes of the fault")
+	if !trim {
+		t.Error("not anomalous under the trimmed rule within 5 minutes of the fault")
+	}
+	if trimDistance([]float64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) != 2 {
+		t.Error("trimDistance: want the farthest left after leaving out 9")
+	}
+	if lo, hi := trimRange([]float64{-50, 1, 2, 3, 500}); lo != 1 || hi != 3 {
+		t.Errorf("trimRange: %v to %v, want 1 to 3", lo, hi)
 	}
 }
 
@@ -317,6 +461,52 @@ func TestRollup(t *testing.T) {
 	if len(opened) != 1 || !strings.Contains(opened[0].Summary, "one series of big") {
 		t.Errorf("a lone sustained series: %+v", opened)
 	}
+
+	// A signal closes once its family stops meeting the conditions, though one series stays anomalous: 1 of 10, just
+	// anomalous, is neither a share nor a lone series long and far enough.
+	r = NewRollup(DefaultRollup())
+	r.Step(t0, []Group{{Entity: ent, Family: "queue_depth", Scored: 10, Anomalous: bad(4, t0, 2)}})
+	closedAt := -1
+	for m := 1; m <= 15; m++ {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		if _, c := r.Step(at, []Group{{Entity: ent, Family: "queue_depth", Scored: 10, Anomalous: bad(1, at, 2)}}); len(c) == 1 {
+			closedAt = m
+		}
+	}
+	if closedAt != 10 {
+		t.Errorf("closed at minute %d, want 10: 10 minutes after the family last met its conditions", closedAt)
+	}
+
+	// The only series of a family, just anomalous, is all of it, but one series must meet a lone series' conditions.
+	opened, _ = r.Step(t0, []Group{{Entity: ent, Family: "single", Scored: 1, Anomalous: bad(1, t0, 5)}})
+	if len(opened) != 0 {
+		t.Errorf("1 of 1, anomalous for a minute, opened %+v", opened)
+	}
+
+	// With Hold, a family must keep meeting its conditions that long; a flap starts the wait again.
+	held := DefaultRollup()
+	held.Hold = 5 * time.Minute
+	r = NewRollup(held)
+	at := func(m int, n int) []detect.Signal {
+		var g []Group
+		if n > 0 {
+			g = []Group{{Entity: ent, Family: "queue_depth", Scored: 4, Anomalous: bad(n, t0, 2)}}
+		}
+		o, _ := r.Step(t0.Add(time.Duration(m)*time.Minute), g)
+		return o
+	}
+	opens := -1
+	for m, n := range []int{2, 2, 2, 0, 2, 2, 2, 2, 2, 2, 2} {
+		if o := at(m, n); len(o) > 0 {
+			opens = m
+			if !o[0].Start.Equal(t0) {
+				t.Errorf("held: starts %v, want when its series became anomalous", o[0].Start)
+			}
+		}
+	}
+	if opens != 9 {
+		t.Errorf("held: opened at minute %d, want 9: 5 minutes after it met its conditions again at 4", opens)
+	}
 }
 
 // world serves two hosts' queue depths, the first with a fault from fault for two hours.
@@ -354,10 +544,10 @@ func TestReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Totals.Series != 2 || len(rep.Signals) != 2 || len(rep.P99Signals) != 2 {
-		t.Fatalf("totals %+v, %d and %d signal lists", rep.Totals, len(rep.Signals), len(rep.P99Signals))
+	if rep.Totals.Series != 2 || len(rep.Signals) != 2 || len(rep.TrimmedSignals) != 2 {
+		t.Fatalf("totals %+v, %d and %d signal lists", rep.Totals, len(rep.Signals), len(rep.TrimmedSignals))
 	}
-	for rule, sigs := range map[string][]detect.Signal{"netdata": rep.Signals[0], "p99": rep.P99Signals[0]} {
+	for rule, sigs := range map[string][]detect.Signal{"netdata": rep.Signals[0], "trimmed": rep.TrimmedSignals[0]} {
 		if len(sigs) == 0 || sigs[0].Entity.Scope.Value != "h1" || sigs[0].Start.Before(fault) || sigs[0].Start.After(fault.Add(5*time.Minute)) {
 			t.Fatalf("%s: signals %+v: want the first on h1 from the fault", rule, sigs)
 		}
@@ -366,13 +556,13 @@ func TestReplay(t *testing.T) {
 	if len(sigs) != 1 || sigs[0].End.Before(fault.Add(2*time.Hour)) {
 		t.Fatalf("signals %+v: want one on h1 from the fault to after its end", sigs)
 	}
-	var p99 SeriesStats
+	var trim SeriesStats
 	for _, s := range rep.Series {
-		p99.P99KMeans += s.P99KMeans
-		p99.P99Anomalous += s.P99Anomalous
+		trim.TrimmedKMeans += s.TrimmedKMeans
+		trim.TrimmedAnomalous += s.TrimmedAnomalous
 	}
-	if p99.P99KMeans == 0 || p99.P99Anomalous == 0 {
-		t.Errorf("percentile rule stats %+v: want bits and anomalous samples counted", p99)
+	if trim.TrimmedKMeans == 0 || trim.TrimmedAnomalous == 0 {
+		t.Errorf("trimmed rule stats %+v: want bits and anomalous samples counted", trim)
 	}
 	ms := MatchEvents([]Event{{At: fault.Add(time.Minute), Scope: "h1", Kind: "alert", Name: "QueueHigh"}, {At: fault, Scope: "h2"}}, sigs, 30*time.Minute)
 	if len(ms) != 2 || len(ms[0].Signals)+len(ms[1].Signals) != 1 {

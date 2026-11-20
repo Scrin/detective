@@ -12,8 +12,10 @@ import (
 	"cmp"
 	"hash/fnv"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Scrin/detective/internal/inventory"
@@ -49,6 +51,9 @@ type Config struct {
 	Of   int
 	// RebaselineAfter is how long a series may be too anomalous to train before its new normal is learned.
 	RebaselineAfter time.Duration
+	// Workers is how many goroutines feed, score and train the series at once, each with its own share of them;
+	// 0 is one per CPU.
+	Workers int
 }
 
 // DefaultConfig returns Netdata's parameters, with the level check and hysteresis Vigil found it needs.
@@ -63,31 +68,100 @@ func DefaultConfig() Config {
 	}
 }
 
-// Detector holds the models of every series it was given.
+// Detector holds the models of every series it was given. The series are split into shards, one per worker, by
+// entity and family, so the series of one group are in one shard: the shards feed, score, train and group their
+// series at once, and their groups need no merging.
 type Detector struct {
 	cfg     Config
 	mapping inventory.Mapping
 	types   map[string]string
 	series  map[string]*series
+	shards  [][]*series
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time
-	trainings struct{ trained, keptOld, tooFew, absorbed int }
 	skipped   int
 }
 
 // New returns a detector. types are the metric families' types from the metrics store's metadata (counter, gauge,
 // histogram, summary), by family name; nil types the series by their names alone.
 func New(cfg Config, mapping inventory.Mapping, types map[string]string) *Detector {
-	return &Detector{cfg: cfg, mapping: mapping, types: types, series: map[string]*series{}}
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	return &Detector{cfg: cfg, mapping: mapping, types: types, series: map[string]*series{}, shards: make([][]*series, workers)}
 }
 
 // CountFrom makes the series' stats count only samples from t on.
 func (d *Detector) CountFrom(t time.Time) { d.countFrom = t }
 
+// each runs f for every shard, at once when there are several.
+func (d *Detector) each(f func(shard int)) {
+	if len(d.shards) == 1 {
+		f(0)
+		return
+	}
+	var wg sync.WaitGroup
+	for i := range d.shards {
+		wg.Go(func() { f(i) })
+	}
+	wg.Wait()
+}
+
 // Ingest takes a batch of raw series, each with its points in time order and later than any the detector was given
 // before for it. A histogram's or summary's _sum and _count become one mean series when both are in the batch; one
 // without its other half is taken as a counter.
 func (d *Detector) Ingest(batch []query.Series) {
+	d.feedUntil(d.prepare(batch), forever)
+}
+
+// forever is later than any sample.
+var forever = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// feed is one modelled series' points from a batch, and how far it's been fed.
+type feed struct {
+	s      *series
+	points []query.Point
+	// counts are a mean's counts, at the same times as its sums; nil for any other kind.
+	counts   []query.Point
+	next, nc int
+}
+
+// until feeds the points up to and including t.
+func (f *feed) until(d *Detector, t time.Time) {
+	for f.next < len(f.points) && !f.points[f.next].T.After(t) {
+		p := f.points[f.next]
+		f.next++
+		if f.counts == nil {
+			f.s.observe(d, p.T, p.V, 0)
+			continue
+		}
+		for f.nc < len(f.counts) && f.counts[f.nc].T.Before(p.T) {
+			f.nc++
+		}
+		if f.nc < len(f.counts) && f.counts[f.nc].T.Equal(p.T) {
+			f.s.observe(d, p.T, p.V, f.counts[f.nc].V)
+		}
+	}
+}
+
+// feedUntil feeds a prepared batch's points up to and including t, each shard at once.
+func (d *Detector) feedUntil(feeds [][]*feed, t time.Time) {
+	d.each(func(i int) {
+		for _, f := range feeds[i] {
+			f.until(d, t)
+		}
+	})
+}
+
+// prepare types a batch's series, pairs means' halves, and finds or makes the modelled series each feeds, by shard.
+// It's the serial part of ingesting; a replay prepares each chunk once and feeds it a step at a time.
+func (d *Detector) prepare(batch []query.Series) [][]*feed {
+	feeds := make([][]*feed, len(d.shards))
+	add := func(raw map[string]string, family string, kind Kind, points, counts []query.Point) {
+		s := d.lookup(raw, family, kind, points)
+		feeds[s.shard] = append(feeds[s.shard], &feed{s: s, points: points, counts: counts})
+	}
 	type halves struct{ sum, count *query.Series }
 	pairs := map[string]*halves{}
 	var pairOrder []string
@@ -100,7 +174,7 @@ func (d *Detector) Ingest(batch []query.Series) {
 			continue
 		}
 		if ty.part == whole {
-			d.feed(raw.Labels, ty.family, ty.kind, raw.Points, nil)
+			add(raw.Labels, ty.family, ty.kind, raw.Points, nil)
 			continue
 		}
 		key := ty.family + "{" + labelKey(raw.Labels, "") + "}"
@@ -121,49 +195,40 @@ func (d *Detector) Ingest(batch []query.Series) {
 		switch {
 		case h.sum != nil && h.count != nil:
 			family := strings.TrimSuffix(h.sum.Labels["__name__"], "_sum")
-			d.feed(h.sum.Labels, family, KindMean, h.sum.Points, h.count.Points)
+			add(h.sum.Labels, family, KindMean, h.sum.Points, h.count.Points)
 		case h.sum != nil:
-			d.feed(h.sum.Labels, h.sum.Labels["__name__"], KindRate, h.sum.Points, nil)
+			add(h.sum.Labels, h.sum.Labels["__name__"], KindRate, h.sum.Points, nil)
 		default:
-			d.feed(h.count.Labels, h.count.Labels["__name__"], KindRate, h.count.Points, nil)
+			add(h.count.Labels, h.count.Labels["__name__"], KindRate, h.count.Points, nil)
 		}
 	}
+	return feeds
 }
 
-// feed gives one series its points; counts, when set, are a mean's counts at the same times as the sums.
-func (d *Detector) feed(raw map[string]string, family string, kind Kind, points, counts []query.Point) {
+// lookup finds the modelled series of family with raw's labels, or makes it, in the shard of its entity and family.
+func (d *Detector) lookup(raw map[string]string, family string, kind Kind, points []query.Point) *series {
 	key := labelKey(raw, family)
-	s := d.series[key]
-	if s == nil {
-		labels := maps.Clone(raw)
-		labels["__name__"] = family
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(key))
-		s = &series{
-			key: key, family: family, labels: labels, kind: kind, seed: h.Sum64(),
-			entity: d.mapping.Resolve(inventory.SourceMetrics, labels),
-		}
-		s.group = s.entity.String() + "\x00" + family
-		if len(points) > 0 {
-			s.first = points[0].T
-		}
-		d.series[key] = s
+	if s := d.series[key]; s != nil {
+		return s
 	}
-	if counts == nil {
-		for _, p := range points {
-			s.observe(d, p.T, p.V, 0)
-		}
-		return
+	labels := maps.Clone(raw)
+	labels["__name__"] = family
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	s := &series{
+		key: key, family: family, labels: labels, kind: kind, seed: h.Sum64(),
+		entity: d.mapping.Resolve(inventory.SourceMetrics, labels),
 	}
-	j := 0
-	for _, p := range points {
-		for j < len(counts) && counts[j].T.Before(p.T) {
-			j++
-		}
-		if j < len(counts) && counts[j].T.Equal(p.T) {
-			s.observe(d, p.T, p.V, counts[j].V)
-		}
+	s.group = s.entity.String() + "\x00" + family
+	h.Reset()
+	_, _ = h.Write([]byte(s.group))
+	s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
+	if len(points) > 0 {
+		s.first = points[0].T
 	}
+	d.series[key] = s
+	d.shards[s.shard] = append(d.shards[s.shard], s)
+	return s
 }
 
 // labelKey renders labels in a stable order, with name as the metric's name in place of their own.
@@ -214,18 +279,42 @@ type Group struct {
 	Series    int
 	Scored    int
 	Anomalous []SeriesView
+	// key orders groups by entity, then family.
+	key string
 }
 
 // Groups returns each entity's metric families as they stand at t under rule, by entity and family.
-func (d *Detector) Groups(t time.Time, rule Rule) []Group {
+func (d *Detector) Groups(t time.Time, rule Rule) []Group { return d.groupsUnder(t, rule)[0] }
+
+// groupsUnder returns the groups under each of rules, in one pass over the shards at once.
+func (d *Detector) groupsUnder(t time.Time, rules ...Rule) [][]Group {
+	parts := make([][][]Group, len(d.shards))
+	d.each(func(i int) {
+		parts[i] = make([][]Group, len(rules))
+		for r, rule := range rules {
+			parts[i][r] = groupsOf(d.shards[i], t, rule)
+		}
+	})
+	out := make([][]Group, len(rules))
+	for r := range rules {
+		for _, p := range parts {
+			out[r] = append(out[r], p[r]...)
+		}
+		slices.SortFunc(out[r], func(a, b Group) int { return strings.Compare(a.key, b.key) })
+	}
+	return out
+}
+
+// groupsOf groups one shard's series, all of whose groups are in it.
+func groupsOf(series []*series, t time.Time, rule Rule) []Group {
 	byKey := map[string]*Group{}
-	for _, s := range d.series {
+	for _, s := range series {
 		if !s.fresh(t) {
 			continue
 		}
 		g := byKey[s.group]
 		if g == nil {
-			g = &Group{Entity: s.entity, Family: s.family, Kind: s.kind}
+			g = &Group{Entity: s.entity, Family: s.family, Kind: s.kind, key: s.group}
 			byKey[s.group] = g
 		}
 		g.Series++
@@ -242,9 +331,6 @@ func (d *Detector) Groups(t time.Time, rule Rule) []Group {
 		slices.SortFunc(g.Anomalous, func(a, b SeriesView) int { return cmp.Or(cmp.Compare(b.Ratio, a.Ratio), cmp.Compare(a.Key, b.Key)) })
 		out = append(out, *g)
 	}
-	slices.SortFunc(out, func(a, b Group) int {
-		return cmp.Or(cmp.Compare(a.Entity.String(), b.Entity.String()), cmp.Compare(a.Family, b.Family))
-	})
 	return out
 }
 
@@ -257,8 +343,8 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 	if n := len(s.models); n > 0 {
 		m := s.models[n-1]
 		v.Lo, v.Hi = m.Lo, m.Hi
-		if rule == RuleP99 {
-			v.Lo, v.Hi = m.PLo, m.PHi
+		if rule == RuleTrimmed {
+			v.Lo, v.Hi = m.TrimLo, m.TrimHi
 		}
 	}
 	return v
@@ -266,8 +352,12 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 
 // Totals are what the detector has done.
 type Totals struct {
-	Series   int `json:"series"`
-	Skipped  int `json:"skipped"`
+	Series  int `json:"series"`
+	Skipped int `json:"skipped"`
+	// Retyped counts the gauges modelled as counters' rates, since they only rose; Reverted, those of them that later
+	// fell as gauges do, and are gauges again.
+	Retyped  int `json:"retyped"`
+	Reverted int `json:"reverted"`
 	Trained  int `json:"trained"`
 	KeptOld  int `json:"kept_old"`
 	TooFew   int `json:"too_few"`
@@ -277,12 +367,19 @@ type Totals struct {
 
 // Totals counts the series and models, and the trainings so far.
 func (d *Detector) Totals() Totals {
-	t := Totals{
-		Series: len(d.series), Skipped: d.skipped, Trained: d.trainings.trained, KeptOld: d.trainings.keptOld,
-		TooFew: d.trainings.tooFew, Absorbed: d.trainings.absorbed,
-	}
+	t := Totals{Series: len(d.series), Skipped: d.skipped}
 	for _, s := range d.series {
 		t.Models += len(s.models)
+		t.Trained += s.trainings.trained
+		t.KeptOld += s.trainings.keptOld
+		t.TooFew += s.trainings.tooFew
+		t.Absorbed += s.absorbed
+		if s.retyped {
+			t.Retyped++
+		}
+		if s.reverted {
+			t.Reverted++
+		}
 	}
 	return t
 }
@@ -295,6 +392,8 @@ type SeriesReport struct {
 	Models   int               `json:"models"`
 	Constant bool              `json:"constant"`
 	Absorbed int               `json:"absorbed"`
+	Retyped  bool              `json:"retyped"`
+	Reverted bool              `json:"reverted"`
 	SeriesStats
 }
 
@@ -304,7 +403,7 @@ func (d *Detector) Series() []SeriesReport {
 	for _, s := range d.series {
 		out = append(out, SeriesReport{
 			Labels: s.labels, Family: s.family, Kind: s.kind.String(), Models: len(s.models), Constant: s.constant,
-			Absorbed: s.absorbed, SeriesStats: s.stats,
+			Absorbed: s.absorbed, Retyped: s.retyped, Reverted: s.reverted, SeriesStats: s.stats,
 		})
 	}
 	slices.SortFunc(out, func(a, b SeriesReport) int {

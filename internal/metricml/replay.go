@@ -11,7 +11,8 @@ import (
 	"github.com/Scrin/detective/internal/query"
 )
 
-// Ranger reads range queries: the query layer over a metrics store, or a synthetic stack in tests.
+// Ranger reads range queries: the query layer over a metrics store, or a synthetic stack in tests. Its series must
+// carry their metric names as __name__ (the query layer's KeepName): a series without one isn't modelled.
 type Ranger interface {
 	Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error)
 }
@@ -42,10 +43,10 @@ type ReplayReport struct {
 	Selectors []string       `json:"selectors"`
 	Totals    Totals         `json:"totals"`
 	Series    []SeriesReport `json:"series"`
-	// Signals are those each rollup opened from CountFrom on, in the order of the options' Rollups; P99Signals, the
-	// same rollups' over the percentile rule's states.
-	Signals    [][]detect.Signal `json:"signals"`
-	P99Signals [][]detect.Signal `json:"p99_signals"`
+	// Signals are those each rollup opened from CountFrom on, in the order of the options' Rollups; TrimmedSignals, the
+	// same rollups' over the trimmed rule's states.
+	Signals        [][]detect.Signal `json:"signals"`
+	TrimmedSignals [][]detect.Signal `json:"trimmed_signals"`
 }
 
 // Replay feeds history through a detector, a step at a time, as the live loop would, and steps each rollup on the
@@ -59,56 +60,41 @@ func Replay(ctx context.Context, src Ranger, o ReplayOptions) (*ReplayReport, er
 	d.CountFrom(countFrom)
 	rep := &ReplayReport{
 		From: o.From, To: o.To, CountFrom: countFrom, Step: o.Step, Selectors: o.Selectors,
-		Signals: make([][]detect.Signal, len(o.Rollups)), P99Signals: make([][]detect.Signal, len(o.Rollups)),
+		Signals: make([][]detect.Signal, len(o.Rollups)), TrimmedSignals: make([][]detect.Signal, len(o.Rollups)),
 	}
 	type stepper struct {
 		rule    Rule
 		rollups []*Rollup
 		out     [][]detect.Signal
 	}
-	steppers := []stepper{{rule: RuleNetdata, out: rep.Signals}, {rule: RuleP99, out: rep.P99Signals}}
+	steppers := []stepper{{rule: RuleNetdata, out: rep.Signals}, {rule: RuleTrimmed, out: rep.TrimmedSignals}}
+	rules := make([]Rule, len(steppers))
 	for i := range steppers {
+		rules[i] = steppers[i].rule
 		for _, rc := range o.Rollups {
 			steppers[i].rollups = append(steppers[i].rollups, NewRollup(rc))
 		}
 	}
-	for start := o.From; !start.After(o.To); {
-		end := start.Add(o.Chunk - o.Step)
-		if end.After(o.To) {
-			end = o.To
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for c := range readAhead(ctx, src, o) {
+		if c.err != nil {
+			return nil, c.err
 		}
-		var all []query.Series
-		for _, sel := range o.Selectors {
-			ss, err := src.Range(ctx, sel, start, end, o.Step)
-			if err != nil {
-				return nil, fmt.Errorf("metricml: reading %s from %s: %w", sel, start.UTC().Format(time.RFC3339), err)
-			}
-			all = append(all, ss...)
-		}
-		next := make([]int, len(all))
-		for t := start; !t.After(end); t = t.Add(o.Step) {
-			var batch []query.Series
-			for i, s := range all {
-				j := next[i]
-				for next[i] < len(s.Points) && !s.Points[next[i]].T.After(t) {
-					next[i]++
-				}
-				if next[i] > j {
-					batch = append(batch, query.Series{Labels: s.Labels, Points: s.Points[j:next[i]]})
-				}
-			}
-			d.Ingest(batch)
-			for _, st := range steppers {
-				groups := d.Groups(t, st.rule)
+		feeds := d.prepare(c.series)
+		for t := c.start; !t.After(c.end); t = t.Add(o.Step) {
+			d.feedUntil(feeds, t)
+			byRule := d.groupsUnder(t, rules...)
+			for k, st := range steppers {
 				for i, r := range st.rollups {
-					opened, closed := r.Step(t, groups)
+					opened, closed := r.Step(t, byRule[k])
 					if !t.Before(countFrom) {
 						st.out[i] = append(st.out[i], opened...)
 					}
-					for _, c := range closed {
-						for k := range st.out[i] {
-							if s := &st.out[i][k]; s.ID == c.ID && s.Start.Equal(c.Start) && s.End.IsZero() {
-								s.End, s.Score, s.Value = c.End, c.Score, c.Value
+					for _, cl := range closed {
+						for j := range st.out[i] {
+							if s := &st.out[i][j]; s.ID == cl.ID && s.Start.Equal(cl.Start) && s.End.IsZero() {
+								s.End, s.Score, s.Value = cl.End, cl.Score, cl.Value
 							}
 						}
 					}
@@ -119,12 +105,54 @@ func Replay(ctx context.Context, src Ranger, o ReplayOptions) (*ReplayReport, er
 			}
 		}
 		if o.Progress != nil {
-			o.Progress(end, d.Totals())
+			o.Progress(c.end, d.Totals())
 		}
-		start = end.Add(o.Step)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	rep.Totals, rep.Series = d.Totals(), d.Series()
 	return rep, nil
+}
+
+// chunk is one chunk of history: every selector's series from start to end, or why they couldn't be read.
+type chunk struct {
+	start, end time.Time
+	series     []query.Series
+	err        error
+}
+
+// readAhead reads the chunks in order, one ahead of the one being replayed, so reading overlaps the models' work.
+// It stops after an error, or when ctx is done.
+func readAhead(ctx context.Context, src Ranger, o ReplayOptions) <-chan chunk {
+	out := make(chan chunk, 1)
+	go func() {
+		defer close(out)
+		for start := o.From; !start.After(o.To); {
+			c := chunk{start: start, end: start.Add(o.Chunk - o.Step)}
+			if c.end.After(o.To) {
+				c.end = o.To
+			}
+			for _, sel := range o.Selectors {
+				ss, err := src.Range(ctx, sel, c.start, c.end, o.Step)
+				if err != nil {
+					c.err = fmt.Errorf("metricml: reading %s from %s: %w", sel, start.UTC().Format(time.RFC3339), err)
+					break
+				}
+				c.series = append(c.series, ss...)
+			}
+			select {
+			case out <- c:
+			case <-ctx.Done():
+				return
+			}
+			if c.err != nil {
+				return
+			}
+			start = c.end.Add(o.Step)
+		}
+	}()
+	return out
 }
 
 // Event is something known to have happened, such as a finding people labelled or an alert, to see whether the

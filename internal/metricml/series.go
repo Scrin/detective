@@ -26,8 +26,9 @@ type series struct {
 	labels map[string]string
 	kind   Kind
 	entity inventory.Entity
-	// group is its entity and family, the key Groups gathers series by.
+	// group is its entity and family, the key Groups gathers series by; shard, the detector's shard it's in.
 	group string
+	shard int
 	seed  uint64
 	first time.Time
 
@@ -46,14 +47,22 @@ type series struct {
 	models    []*Model
 	lastTrain time.Time
 	nextTry   time.Time
-	// keptOld counts the trainings in a row that kept the old models because most of the window was anomalous.
-	keptOld  int
-	absorbed int
+	// keptOld counts the trainings in a row that kept the old models because most of the window was anomalous;
+	// trainings, every training's outcome, for the detector's totals.
+	keptOld   int
+	absorbed  int
+	trainings struct{ trained, keptOld, tooFew int }
+	// rises and falls count a gauge's or retyped series' changes since the last training, which retypes a gauge that
+	// rose and hardly fell as a counter, and reverts one that falls often (retypeCheck); negative rules a series out
+	// as a counter for good.
+	rises, falls      int
+	negative          bool
+	retyped, reverted bool
 
-	// state is the series' state under Netdata's rule, which training follows; p99, under the percentile rule,
-	// counted beside it.
+	// state is the series' state under Netdata's rule, which training follows; trim, under the trimmed rule, counted
+	// beside it.
 	state     hysteresis
-	p99       hysteresis
+	trim      hysteresis
 	intervals []interval
 	constant  bool
 
@@ -61,13 +70,13 @@ type series struct {
 	stats SeriesStats
 }
 
-// verdict is what the newest sample scored, under Netdata's rule (embedded) and the percentile rule.
+// verdict is what the newest sample scored, under Netdata's rule (embedded) and the trimmed rule.
 type verdict struct {
 	t      time.Time
 	x      float64
 	scored bool
 	ruling
-	p99 ruling
+	trim ruling
 }
 
 // ruling is a sample's bits and ratios under one rule.
@@ -117,21 +126,21 @@ func (h *hysteresis) push(t time.Time, bit bool, hits, of int) (ended bool) {
 }
 
 // SeriesStats counts a series' samples from the detector's CountFrom on: bits and anomalous samples under
-// Netdata's rule, and the same under the percentile rule (P99).
+// Netdata's rule, and the same under the trimmed rule.
 type SeriesStats struct {
-	Scored       int `json:"scored"`
-	KMeans       int `json:"kmeans"`
-	Level        int `json:"level"`
-	Anomalous    int `json:"anomalous"`
-	P99KMeans    int `json:"p99_kmeans"`
-	P99Level     int `json:"p99_level"`
-	P99Anomalous int `json:"p99_anomalous"`
+	Scored           int `json:"scored"`
+	KMeans           int `json:"kmeans"`
+	Level            int `json:"level"`
+	Anomalous        int `json:"anomalous"`
+	TrimmedKMeans    int `json:"trimmed_kmeans"`
+	TrimmedLevel     int `json:"trimmed_level"`
+	TrimmedAnomalous int `json:"trimmed_anomalous"`
 }
 
 // under returns the newest sample's ruling and the state under rule.
 func (s *series) under(rule Rule) (ruling, *hysteresis) {
-	if rule == RuleP99 {
-		return s.last.p99, &s.p99
+	if rule == RuleTrimmed {
+		return s.last.trim, &s.trim
 	}
 	return s.last.ruling, &s.state
 }
@@ -183,6 +192,15 @@ func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 	s.prevT, s.prevV, s.prevC, s.havePrev = t, v, c, true
 	switch s.kind {
 	case KindGauge:
+		switch {
+		case v < 0:
+			s.negative = true // counters never are
+		case !had:
+		case v > prevV:
+			s.rises++
+		case v < prevV:
+			s.falls++
+		}
 		return v, true
 	case KindAge:
 		now := float64(t.UnixMilli()) / 1000
@@ -199,6 +217,7 @@ func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 		}
 		dt := t.Sub(prevT).Seconds()
 		if v < prevV {
+			s.falls++
 			return v / dt, true // a reset: counting started again from 0
 		}
 		return (v - prevV) / dt, true
@@ -222,12 +241,12 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		s.last = verdict{t: t, x: x}
 		return
 	}
-	nd, p99 := s.judge(cfg, x, v)
-	s.last = verdict{t: t, x: x, scored: true, ruling: nd, p99: p99}
+	nd, trim := s.judge(cfg, x, v)
+	s.last = verdict{t: t, x: x, scored: true, ruling: nd, trim: trim}
 	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) {
 		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
 	}
-	s.p99.push(t, p99.kmeans || p99.level, cfg.Hits, cfg.Of)
+	s.trim.push(t, trim.kmeans || trim.level, cfg.Hits, cfg.Of)
 	// Only intervals that can still overlap a training window are kept in memory.
 	keep := 0
 	for keep < len(s.intervals) && s.intervals[keep].to.Before(t.Add(-cfg.TrainWindow)) {
@@ -246,22 +265,22 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		if s.state.anomalous {
 			s.stats.Anomalous++
 		}
-		if p99.kmeans {
-			s.stats.P99KMeans++
+		if trim.kmeans {
+			s.stats.TrimmedKMeans++
 		}
-		if p99.level {
-			s.stats.P99Level++
+		if trim.level {
+			s.stats.TrimmedLevel++
 		}
-		if s.p99.anomalous {
-			s.stats.P99Anomalous++
+		if s.trim.anomalous {
+			s.stats.TrimmedAnomalous++
 		}
 	}
 }
 
-// judge rules on x and its vector v under Netdata's rule and the percentile rule: the k-means bit when every model
+// judge rules on x and its vector v under Netdata's rule and the trimmed rule: the k-means bit when every model
 // that doesn't abstain finds v unusual, and the level bit when x is outside every model's range, once the ring covers
 // LevelMinSpan. Each model's distance to v is measured once, for both.
-func (s *series) judge(cfg *Config, x float64, v vec) (nd, p99 ruling) {
+func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 	levels := s.models[len(s.models)-1].To.Sub(s.models[0].From) >= cfg.LevelMinSpan
 	var out [2]ruling
 	voters := 0
@@ -313,6 +332,9 @@ func (s *series) due(d *Detector, t time.Time) bool {
 // is learned (absorbed), and the series stops being anomalous for it.
 func (s *series) train(d *Detector, t time.Time) {
 	cfg := &d.cfg
+	if s.retypeCheck() {
+		return
+	}
 	rebaseline := s.keptOld > 0 && time.Duration(s.keptOld)*cfg.TrainEvery >= cfg.RebaselineAfter
 	masked := func(at time.Time) bool {
 		if rebaseline {
@@ -356,13 +378,13 @@ func (s *series) train(d *Detector, t time.Time) {
 	if 2*nMasked > len(s.buf) {
 		s.keptOld++
 		s.lastTrain = t
-		d.trainings.keptOld++
+		s.trainings.keptOld++
 		return
 	}
 	if len(vs) < cfg.MinTrainVectors {
 		// Too few values in unbroken runs, after gaps or masking: try again a while later.
 		s.nextTry = t.Add(cfg.TrainEvery / 6)
-		d.trainings.tooFew++
+		s.trainings.tooFew++
 		return
 	}
 	if len(vs) > cfg.MaxTrainVectors {
@@ -372,22 +394,54 @@ func (s *series) train(d *Detector, t time.Time) {
 		}
 		vs = picked
 	}
-	centres, minDist, maxDist, p99Dist := train(vs, cfg.MaxIterations, s.seed^uint64(t.Unix())) //nolint:gosec // a seed: wrapping doesn't matter
+	centres, minDist, maxDist, trimDist := train(vs, cfg.MaxIterations, s.seed^uint64(t.Unix())) //nolint:gosec // a seed: wrapping doesn't matter
 	slices.Sort(values)
+	trimLo, trimHi := trimRange(values)
 	m := &Model{
-		From: s.buf[0].t, To: t, Trained: t, Centres: centres, MinDist: minDist, MaxDist: maxDist, P99Dist: p99Dist,
-		Lo: lo, Hi: hi, PLo: percentile(values, 0.005), PHi: percentile(values, 0.995), Integer: integer,
+		From: s.buf[0].t, To: t, Trained: t, Centres: centres, MinDist: minDist, MaxDist: maxDist, TrimDist: trimDist,
+		Lo: lo, Hi: hi, TrimLo: trimLo, TrimHi: trimHi, Integer: integer,
 	}
 	s.models = append(s.models, m)
 	if len(s.models) > cfg.Models {
 		s.models = s.models[len(s.models)-cfg.Models:]
 	}
 	s.lastTrain, s.keptOld, s.constant = t, 0, lo == hi
-	d.trainings.trained++
+	s.trainings.trained++
 	if rebaseline {
 		s.absorbed++
-		d.trainings.absorbed++
 	}
+}
+
+// retypeCheck retypes a gauge that rose at least 3 times and fell at most once since the last training as a
+// counter its exporter typed as a gauge: its value would leave every range it was trained on, so its rate is
+// modelled instead, from the next sample on; a counter idle when first watched is caught at a later training. A
+// retyped series that fell 3 times or more is a gauge after all, such as a cache that only filled while it was first
+// watched: it's reverted, for good. How often a series falls tells them apart, not how far: a counter falls only
+// when its process restarts, and not always to near 0, since its first value after the restart counts from then.
+// It reports whether it retyped the series, which then starts learning again.
+func (s *series) retypeCheck() bool {
+	rises, falls := s.rises, s.falls
+	s.rises, s.falls = 0, 0
+	switch {
+	case s.kind == KindGauge && !s.negative && !s.reverted && rises >= 3 && falls <= 1:
+		s.retype(KindRate)
+		s.retyped = true
+		return true
+	case s.kind == KindRate && s.retyped && falls >= 3:
+		s.retype(KindGauge)
+		s.reverted = true
+		return true
+	}
+	return false
+}
+
+// retype models the series as kind from now on: what it learned as the other kind is dropped, and it starts again.
+func (s *series) retype(kind Kind) {
+	s.kind = kind
+	s.buf, s.recent, s.models, s.intervals = s.buf[:0], s.recent[:0], nil, nil
+	s.state, s.trim = hysteresis{}, hysteresis{}
+	s.keptOld, s.nextTry = 0, time.Time{}
+	s.last = verdict{t: s.last.t, x: s.last.x}
 }
 
 // fresh reports whether the series had a sample recently enough at t to count.

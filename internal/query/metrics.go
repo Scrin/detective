@@ -135,6 +135,9 @@ type Metrics struct {
 	Observe Observer
 	// Log, when set, gets each request at TRACE, and slow or failed ones at DEBUG.
 	Log *slog.Logger
+	// KeepName keeps each series' metric name in its labels as __name__, which the learned models need to tell series
+	// apart and type them. The detectors' queries name their series by the signal instead, so by default it's dropped.
+	KeepName bool
 }
 
 // NewMetrics returns a query layer over api that runs at most concurrency queries at once.
@@ -167,7 +170,7 @@ func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, ste
 			key := ss.Metric.String()
 			s := merged[key]
 			if s == nil {
-				s = &Series{Labels: labelMap(ss.Metric)}
+				s = &Series{Labels: labelMap(ss.Metric, m.KeepName)}
 				merged[key] = s
 			}
 			for _, p := range ss.Values {
@@ -210,10 +213,10 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 	return v, err
 }
 
-func labelMap(m model.Metric) map[string]string {
+func labelMap(m model.Metric, keepName bool) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
-		if k == model.MetricNameLabel {
+		if k == model.MetricNameLabel && !keepName {
 			continue
 		}
 		out[string(k)] = string(v)

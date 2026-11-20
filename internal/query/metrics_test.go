@@ -47,6 +47,10 @@ func TestRangeChunks(t *testing.T) {
 	if len(got) != 1 || got[0].Labels["host"] != "a" || got[0].Labels["__name__"] != "" {
 		t.Fatalf("series = %+v", got)
 	}
+	m.KeepName = true
+	if named, err := m.Range(context.Background(), "x", start, start, time.Minute); err != nil || len(named) != 1 || named[0].Labels["__name__"] != "x" {
+		t.Errorf("with KeepName: %+v, %v; want the series named x", named, err)
+	}
 	pts := got[0].Points
 	if len(pts) != 251 {
 		t.Fatalf("got %d points, want 251", len(pts))

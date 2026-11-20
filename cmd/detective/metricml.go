@@ -2,12 +2,17 @@ package main
 
 import (
 	"cmp"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/gob"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +55,55 @@ func (s *selectorFlags) Set(v string) error {
 	return nil
 }
 
+// rollupFlags collects repeated -rollup flags: each a rollup's settings that differ from the defaults.
+type rollupFlags struct {
+	labels []string
+	cfgs   []metricml.RollupConfig
+}
+
+func (r *rollupFlags) String() string { return strings.Join(r.labels, "; ") }
+
+func (r *rollupFlags) Set(v string) error {
+	c := metricml.DefaultRollup()
+	bad := func(kv string) error {
+		return fmt.Errorf("%q in %q: want settings such as share=0.3 min=2 hold=5m after=10m ratio=4; the keys are share, min, hold, after, ratio, established and close", kv, v)
+	}
+	for _, kv := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' }) {
+		k, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			return bad(kv)
+		}
+		var err error
+		switch k {
+		case "share":
+			c.Share, err = strconv.ParseFloat(val, 64)
+			if err == nil && (c.Share <= 0 || c.Share > 1) {
+				err = errors.New("a share is between 0 and 1")
+			}
+		case "min":
+			c.MinAnomalous, err = strconv.Atoi(val)
+		case "ratio":
+			c.EscapeRatio, err = strconv.ParseFloat(val, 64)
+		case "hold":
+			c.Hold, err = time.ParseDuration(val)
+		case "after":
+			c.EscapeAfter, err = time.ParseDuration(val)
+		case "established":
+			c.Established, err = time.ParseDuration(val)
+		case "close":
+			c.CloseAfter, err = time.ParseDuration(val)
+		default:
+			return bad(kv)
+		}
+		if err != nil {
+			return fmt.Errorf("%w (%w)", bad(kv), err)
+		}
+	}
+	r.labels = append(r.labels, cmp.Or(strings.TrimSpace(v), "default"))
+	r.cfgs = append(r.cfgs, c)
+	return nil
+}
+
 // plainSelector reports whether v has no brackets outside its quoted values, so no function calls or ranges; a
 // regular expression's brackets inside quotes are fine. An unterminated quote isn't.
 func plainSelector(v string) bool {
@@ -82,23 +136,24 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	step := fs.Duration("step", 0, "the step history is read at (default: the detected scrape interval)")
 	chunk := fs.Duration("chunk", 2*time.Hour, "how much history one query reads")
 	warmup := fs.Duration("warmup", 48*time.Hour, "the start left out of the counts and signals, while the models fill their rings")
-	sharesFlag := fs.String("shares", "0.3,0.1,0.2,0.5", "shares of a family's series anomalous at once that open a signal, to compare; the first one's signals are listed and matched")
+	var rollups rollupFlags
+	fs.Var(&rollups, "rollup", "when anomalous series open a signal, as settings that differ from the defaults, such as 'share=0.5 min=3 hold=10m after=30m ratio=8'; "+
+		"repeat it to compare several in one run, the first listed and matched against the events. The keys: share and min, the share and least number of a family's "+
+		"series anomalous at once; after, ratio and established, how long, how far and since how long one series must be; hold, how long the family must meet "+
+		"either before its signal opens; close, how long it must be calm before its signal ends")
 	window := fs.Duration("window", 30*time.Minute, "how near a signal must be to a labelled finding or an alert on its scope to count as catching it")
 	events := fs.Bool("events", true, "match the signals against the store's labelled findings and the metrics store's alerts")
 	output := fs.String("output", "text", "text or json")
+	jsonPath := fs.String("json", "", "also write the report as JSON to this file, so one run gives both")
+	cacheDir := fs.String("cache", "", "keep the series read in this directory, so a replay with the same -from, -to, -step and -chunk reads them from disk instead of the metrics store")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if len(selectors) == 0 {
 		return errors.New(metricmlUsage)
 	}
-	var shares []float64
-	for _, f := range strings.Split(*sharesFlag, ",") {
-		v, err := strconv.ParseFloat(strings.TrimSpace(f), 64)
-		if err != nil || v <= 0 || v > 1 {
-			return fmt.Errorf("-shares: %q isn't a share between 0 and 1", f)
-		}
-		shares = append(shares, v)
+	if len(rollups.cfgs) == 0 {
+		_ = rollups.Set("")
 	}
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
@@ -138,6 +193,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	src := query.NewMetrics(pc, 4)
 	src.Log = component(logging.Query)
 	src.Observe = load.observe
+	src.KeepName = true
 	if *step == 0 {
 		if *step = detect.ScrapeInterval(ctx, src, to); *step == 0 {
 			*step = time.Minute
@@ -154,33 +210,52 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 		}
 	}
 	mapping := inventory.NewMapping(cfg.Entities)
-	rollups := make([]metricml.RollupConfig, len(shares))
-	for i, s := range shares {
-		rollups[i] = metricml.DefaultRollup()
-		rollups[i].Share = s
-	}
 	fmt.Fprintf(os.Stderr, "replaying %s → %s at %s for %s, counting from %s\n", from.In(cfg.Location).Format(time.DateTime),
 		to.In(cfg.Location).Format(time.DateTime), *step, selectors.String(), from.Add(*warmup).In(cfg.Location).Format(time.DateTime))
-	rep, err := metricml.Replay(ctx, src, metricml.ReplayOptions{
+	var ranger metricml.Ranger = src
+	var cache *replayCache
+	if *cacheDir != "" {
+		if err := os.MkdirAll(*cacheDir, 0o700); err != nil {
+			return fmt.Errorf("-cache: %w", err)
+		}
+		cache = &replayCache{src: src, dir: *cacheDir}
+		ranger = cache
+	}
+	rep, err := metricml.Replay(ctx, ranger, metricml.ReplayOptions{
 		Selectors: selectors, From: from, To: to, Step: *step, Chunk: *chunk, Warmup: *warmup,
-		Config: metricml.DefaultConfig(), Rollups: rollups, Mapping: mapping, Types: types,
+		Config: metricml.DefaultConfig(), Rollups: rollups.cfgs, Mapping: mapping, Types: types,
 		Progress: func(done time.Time, t metricml.Totals) {
-			fmt.Fprintf(os.Stderr, "  %s: %d series, %d models\n", done.In(cfg.Location).Format(time.DateTime), t.Series, t.Models)
+			fmt.Fprintf(os.Stderr, "  %s: %d series, %d models, %d raw series skipped\n", done.In(cfg.Location).Format(time.DateTime), t.Series, t.Models, t.Skipped)
 		},
 	})
 	if err != nil {
 		return err
 	}
-	var matches, p99Matches []metricml.Match
+	if cache != nil {
+		fmt.Fprintf(os.Stderr, "cache: %d queries read from %s, %d from the metrics store\n", cache.hits, cache.dir, cache.misses)
+	}
+	if rep.Totals.Series == 0 {
+		return fmt.Errorf("no series modelled (%d raw series skipped): check that the selectors match series in the metrics store over the period", rep.Totals.Skipped)
+	}
+	var matches, trimmedMatches []metricml.Match
 	if *events {
-		evs, err := replayEvents(ctx, cfg, src, mapping, rep.CountFrom, to)
+		evs, err := replayEvents(ctx, cfg, ranger, mapping, rep.CountFrom, to)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "events left out: %v\n", err)
 		}
 		matches = metricml.MatchEvents(evs, rep.Signals[0], *window)
-		p99Matches = metricml.MatchEvents(evs, rep.P99Signals[0], *window)
+		trimmedMatches = metricml.MatchEvents(evs, rep.TrimmedSignals[0], *window)
 	}
-	out := replayOutput{Report: rep, Shares: shares, Window: *window, Matches: matches, P99Matches: p99Matches, Queries: load}
+	out := replayOutput{Report: rep, Rollups: rollups.labels, Window: *window, Matches: matches, TrimmedMatches: trimmedMatches, Queries: load}
+	if *jsonPath != "" {
+		b, err := json.MarshalIndent(out, "", "  ")
+		if err == nil {
+			err = os.WriteFile(*jsonPath, append(b, '\n'), 0o600)
+		}
+		if err != nil {
+			return fmt.Errorf("-json: %w", err)
+		}
+	}
 	if *output == "json" {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -191,7 +266,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 
 // replayEvents are the known events of the period: the findings people labelled, and the alerts that fired, each
 // on its entity's scope, such as the host.
-func replayEvents(ctx context.Context, cfg *config.Config, src *query.Metrics, mapping inventory.Mapping, from, to time.Time) ([]metricml.Event, error) {
+func replayEvents(ctx context.Context, cfg *config.Config, src metricml.Ranger, mapping inventory.Mapping, from, to time.Time) ([]metricml.Event, error) {
 	scopes := mapping.Levels[inventory.SourceMetrics].Scope
 	scopeOf := func(labels map[string]string) string {
 		for _, l := range scopes {
@@ -239,20 +314,21 @@ func replayEvents(ctx context.Context, cfg *config.Config, src *query.Metrics, m
 }
 
 type replayOutput struct {
-	Report  *metricml.ReplayReport `json:"report"`
-	Shares  []float64              `json:"shares"`
-	Window  time.Duration          `json:"match_window"`
-	Matches []metricml.Match       `json:"matches"`
-	// P99Matches are the same events against the percentile rule's signals at the first share.
-	P99Matches []metricml.Match `json:"p99_matches"`
-	Queries    *queryLoad       `json:"queries"`
+	Report *metricml.ReplayReport `json:"report"`
+	// Rollups are the -rollup settings, in the order of the report's signal lists.
+	Rollups []string         `json:"rollups"`
+	Window  time.Duration    `json:"match_window"`
+	Matches []metricml.Match `json:"matches"`
+	// TrimmedMatches are the same events against the trimmed rule's signals at the first share.
+	TrimmedMatches []metricml.Match `json:"trimmed_matches"`
+	Queries        *queryLoad       `json:"queries"`
 }
 
-// bitCounts sums series' samples by what they scored, under Netdata's rule and the percentile rule.
+// bitCounts sums series' samples by what they scored, under Netdata's rule and the trimmed rule.
 type bitCounts struct {
 	series, constant            int
 	scored, kmeans, level, anom int
-	p99KMeans, p99Level, p99    int
+	trimKMeans, trimLevel, trim int
 }
 
 func (b *bitCounts) add(s metricml.SeriesReport) {
@@ -264,14 +340,14 @@ func (b *bitCounts) add(s metricml.SeriesReport) {
 	b.kmeans += s.KMeans
 	b.level += s.Level
 	b.anom += s.Anomalous
-	b.p99KMeans += s.P99KMeans
-	b.p99Level += s.P99Level
-	b.p99 += s.P99Anomalous
+	b.trimKMeans += s.TrimmedKMeans
+	b.trimLevel += s.TrimmedLevel
+	b.trim += s.TrimmedAnomalous
 }
 
-// rules writes the k-means bits, level bits and anomalous samples as Netdata's rule / the percentile rule.
+// rules writes the k-means bits, level bits and anomalous samples as Netdata's rule / the trimmed rule.
 func (b bitCounts) rules() string {
-	return b.pct(b.kmeans) + " / " + b.pct(b.p99KMeans) + "\t" + b.pct(b.level) + " / " + b.pct(b.p99Level) + "\t" + b.pct(b.anom) + " / " + b.pct(b.p99)
+	return b.pct(b.kmeans) + " / " + b.pct(b.trimKMeans) + "\t" + b.pct(b.level) + " / " + b.pct(b.trimLevel) + "\t" + b.pct(b.anom) + " / " + b.pct(b.trim)
 }
 
 func (b bitCounts) pct(n int) string {
@@ -288,14 +364,13 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 	t := rep.Totals
 	fmt.Fprintf(tw, "Replayed %s → %s at %s; counted from %s (%.1f days).\n", rep.From.In(loc).Format(time.DateTime),
 		rep.To.In(loc).Format(time.DateTime), rep.Step, rep.CountFrom.In(loc).Format(time.DateTime), days)
-	fmt.Fprintf(tw, "%d series modelled (%d raw series skipped: buckets and the like), %d models; %d trainings, %d kept the old models "+
-		"(the window was mostly anomalous), %d had too few values, %d learned a new normal.\n",
-		t.Series, t.Skipped, t.Models, t.Trained, t.KeptOld, t.TooFew, t.Absorbed)
-	fmt.Fprintln(tw, "Each sample is scored under two rules, shown as netdata / p99. Netdata's rule sets a model's bar at nearly the "+
-		"farthest vector and the widest values it was trained on, so one extreme left in training mutes the model; the "+
-		"percentile rule sets it at the 99th percentile of the distances and the 0.5th to 99.5th of the values. Training "+
-		"follows Netdata's rule only. The percentiles need a fine step to trim a spike: one sample's spike touches about 9 "+
-		"vectors, under 1% of a 6-hour window at 15 s (1,440 vectors) but not at 1 m (360).")
+	fmt.Fprintf(tw, "%d series modelled (%d raw series skipped: buckets and the like; %d gauges modelled as counters' rates, since they only rose), "+
+		"%d models; %d trainings, %d kept the old models (the window was mostly anomalous), %d had too few values, %d learned a new normal.\n",
+		t.Series, t.Skipped, t.Retyped, t.Models, t.Trained, t.KeptOld, t.TooFew, t.Absorbed)
+	fmt.Fprintln(tw, "Each sample is scored under two rules, shown as netdata / trimmed. Netdata's rule sets a model's bar at nearly "+
+		"the farthest vector and the widest values it was trained on, so one spike left in training mutes the model; the "+
+		"trimmed rule leaves out the farthest 1% of the vectors, and at least the 9 one sample's spike shows in, and the "+
+		"lowest and highest 0.5% of the values, and at least one at each end. Training follows Netdata's rule only.")
 	fmt.Fprintln(tw)
 
 	byJob := map[string]*bitCounts{}
@@ -343,11 +418,11 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 	// The families where the rules differ most: anomalous samples under one and not the other.
 	slices.SortFunc(fams, func(a, b famKey) int {
 		x, y := byFamily[a], byFamily[b]
-		return cmp.Or(cmp.Compare(absInt(y.p99-y.anom), absInt(x.p99-x.anom)), cmp.Compare(a.family, b.family))
+		return cmp.Or(cmp.Compare(absInt(y.trim-y.anom), absInt(x.trim-x.anom)), cmp.Compare(a.family, b.family))
 	})
 	fmt.Fprintln(tw, "Families where the rules differ most:\tjob\tkind\tseries\tk-means bits\tlevel bits\tanomalous")
 	for _, k := range fams[:min(len(fams), 20)] {
-		if b := byFamily[k]; b.p99 != b.anom {
+		if b := byFamily[k]; b.trim != b.anom {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\t%s\n", k.family, k.job, k.kind, b.series, b.rules())
 		}
 	}
@@ -357,23 +432,23 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 	slices.SortFunc(series, func(a, b metricml.SeriesReport) int { return cmp.Compare(b.KMeans+b.Level, a.KMeans+a.Level) })
 	fmt.Fprintln(tw, "Series with the most bits:\tkind\tk-means\tlevel\tanomalous samples")
 	for _, s := range series[:min(len(series), 10)] {
-		fmt.Fprintf(tw, "  %s\t%s\t%d / %d\t%d / %d\t%d / %d\n", seriesName(s.Labels), s.Kind, s.KMeans, s.P99KMeans, s.Level, s.P99Level, s.Anomalous, s.P99Anomalous)
+		fmt.Fprintf(tw, "  %s\t%s\t%d / %d\t%d / %d\t%d / %d\n", seriesName(s.Labels), s.Kind, s.KMeans, s.TrimmedKMeans, s.Level, s.TrimmedLevel, s.Anomalous, s.TrimmedAnomalous)
 	}
 	fmt.Fprintln(tw)
 
-	fmt.Fprintln(tw, "Signals at each share:\tsignals\ta day\tmedian minutes")
-	for i, share := range o.Shares {
-		n, median := signalStats(rep.Signals[i], rep.To)
-		pn, pmedian := signalStats(rep.P99Signals[i], rep.To)
-		fmt.Fprintf(tw, "  %.2f\t%d / %d\t%.1f / %.1f\t%.0f / %.0f\n", share, n, pn, float64(n)/days, float64(pn)/days, median, pmedian)
+	fmt.Fprintln(tw, "Signals for each rollup:\tsignals\ta day\tmedian minutes\tan hour or longer\tby one series")
+	for i, label := range o.Rollups {
+		a, b := signalStats(rep.Signals[i], rep.To), signalStats(rep.TrimmedSignals[i], rep.To)
+		fmt.Fprintf(tw, "  %s\t%d / %d\t%.1f / %.1f\t%.0f / %.0f\t%d / %d\t%d / %d\n", label, a.n, b.n, float64(a.n)/days, float64(b.n)/days,
+			a.median, b.median, a.hourLong, b.hourLong, a.lone, b.lone)
 	}
 	fmt.Fprintln(tw)
 
 	for _, r := range []struct {
 		name string
 		sigs []detect.Signal
-	}{{"Netdata's rule", rep.Signals[0]}, {"the percentile rule", rep.P99Signals[0]}} {
-		fmt.Fprintf(tw, "Signals under %s at a share of %.2f (%d; the first 50):\tminutes\tentity\tfamily\tpeak ratio\n", r.name, o.Shares[0], len(r.sigs))
+	}{{"Netdata's rule", rep.Signals[0]}, {"the trimmed rule", rep.TrimmedSignals[0]}} {
+		fmt.Fprintf(tw, "Signals under %s for %s (%d; the first 50):\tminutes\tentity\tfamily\tpeak ratio\n", r.name, o.Rollups[0], len(r.sigs))
 		for _, s := range r.sigs[:min(len(r.sigs), 50)] {
 			end := s.End
 			if end.IsZero() {
@@ -398,22 +473,22 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 		}
 		fn, fof := caught(o.Matches, "finding")
 		an, aof := caught(o.Matches, "alert")
-		pfn, _ := caught(o.P99Matches, "finding")
-		pan, _ := caught(o.P99Matches, "alert")
-		fmt.Fprintf(tw, "Known events with a signal on their scope within %s (netdata / p99): %d / %d of %d labelled findings, %d / %d of %d alert episodes.\n",
+		pfn, _ := caught(o.TrimmedMatches, "finding")
+		pan, _ := caught(o.TrimmedMatches, "alert")
+		fmt.Fprintf(tw, "Known events with a signal on their scope within %s (netdata / trimmed): %d / %d of %d labelled findings, %d / %d of %d alert episodes.\n",
 			o.Window, fn, pfn, fof, an, pan, aof)
-		fmt.Fprintln(tw, "  when\tkind\tscope\twhat\tnetdata\tp99")
+		fmt.Fprintln(tw, "  when\tkind\tscope\twhat\tnetdata\ttrimmed")
 		for i, m := range o.Matches {
 			what := m.Event.Name
 			if m.Event.Detail != "" {
 				what += " (" + truncate(m.Event.Detail, 60) + ")"
 			}
-			var p99 []detect.Signal
-			if i < len(o.P99Matches) {
-				p99 = o.P99Matches[i].Signals
+			var trim []detect.Signal
+			if i < len(o.TrimmedMatches) {
+				trim = o.TrimmedMatches[i].Signals
 			}
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", m.Event.At.In(loc).Format(time.DateTime), m.Event.Kind, m.Event.Scope, what,
-				families(m.Signals), families(p99))
+				families(m.Signals), families(trim))
 		}
 		fmt.Fprintln(tw)
 	}
@@ -425,21 +500,125 @@ func (o replayOutput) writeText(w io.Writer, loc *time.Location) error {
 	return tw.Flush()
 }
 
-// signalStats counts signals and their median minutes, an open one's up to end.
-func signalStats(sigs []detect.Signal, end time.Time) (n int, median float64) {
+// replayCache reads range queries through src and keeps each answer in dir, by its query, range and step, so a
+// replay of the same period reads them from disk instead of the metrics store.
+type replayCache struct {
+	src          metricml.Ranger
+	dir          string
+	hits, misses int
+}
+
+// cachedSeries is a series as the cache keeps it: times in Unix milliseconds, each but the first as the difference
+// from the one before, which compresses well.
+type cachedSeries struct {
+	Labels map[string]string
+	Times  []int64
+	Values []float64
+}
+
+func (c *replayCache) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%d\x00%d", q, start.UnixMilli(), end.UnixMilli(), step.Milliseconds()))
+	path := filepath.Join(c.dir, hex.EncodeToString(sum[:16])+".gob.gz")
+	if ss, err := readCachedSeries(path); err == nil {
+		c.hits++
+		return ss, nil
+	}
+	ss, err := c.src.Range(ctx, q, start, end, step)
+	if err != nil {
+		return nil, err
+	}
+	c.misses++
+	if err := writeCachedSeries(path, ss); err != nil {
+		return nil, fmt.Errorf("-cache: %w", err)
+	}
+	return ss, nil
+}
+
+func readCachedSeries(path string) ([]query.Series, error) {
+	f, err := os.Open(path) //nolint:gosec // the cache's own file, named by a hash
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	var cs []cachedSeries
+	if err := gob.NewDecoder(zr).Decode(&cs); err != nil {
+		return nil, err
+	}
+	out := make([]query.Series, len(cs))
+	for i, c := range cs {
+		if len(c.Times) != len(c.Values) {
+			return nil, fmt.Errorf("%s: a series with %d times and %d values", path, len(c.Times), len(c.Values))
+		}
+		s := query.Series{Labels: c.Labels, Points: make([]query.Point, len(c.Times))}
+		var ms int64
+		for j, d := range c.Times {
+			ms += d
+			s.Points[j] = query.Point{T: time.UnixMilli(ms), V: c.Values[j]}
+		}
+		out[i] = s
+	}
+	return out, nil
+}
+
+func writeCachedSeries(path string, ss []query.Series) error {
+	cs := make([]cachedSeries, len(ss))
+	for i, s := range ss {
+		c := cachedSeries{Labels: s.Labels, Times: make([]int64, len(s.Points)), Values: make([]float64, len(s.Points))}
+		var prev int64
+		for j, p := range s.Points {
+			ms := p.T.UnixMilli()
+			c.Times[j], c.Values[j], prev = ms-prev, p.V, ms
+		}
+		cs[i] = c
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	zw, _ := gzip.NewWriterLevel(tmp, gzip.BestSpeed)
+	err = gob.NewEncoder(zw).Encode(cs)
+	err = errors.Join(err, zw.Close(), tmp.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// signalCounts are a rollup's signals: how many, their median minutes, how many lasted an hour or more, and how
+// many one series opened on its own.
+type signalCounts struct {
+	n, hourLong, lone int
+	median            float64
+}
+
+// signalStats counts signals, an open one's minutes up to end.
+func signalStats(sigs []detect.Signal, end time.Time) signalCounts {
+	c := signalCounts{n: len(sigs)}
 	mins := make([]float64, 0, len(sigs))
 	for _, s := range sigs {
 		e := s.End
 		if e.IsZero() {
 			e = end
 		}
-		mins = append(mins, e.Sub(s.Start).Minutes())
+		m := e.Sub(s.Start).Minutes()
+		mins = append(mins, m)
+		if m >= 60 {
+			c.hourLong++
+		}
+		if strings.HasPrefix(s.Summary, "one series") {
+			c.lone++
+		}
 	}
 	slices.Sort(mins)
 	if len(mins) > 0 {
-		median = mins[len(mins)/2]
+		c.median = mins[len(mins)/2]
 	}
-	return len(sigs), median
+	return c
 }
 
 // families lists signals' families once each, or - for none.

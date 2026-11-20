@@ -70,7 +70,11 @@ func classify(name string, types map[string]string) typing {
 	case "counter":
 		return typing{kind: KindRate, family: name}
 	case "gauge":
-		if timestampName(name) {
+		switch {
+		case strings.HasSuffix(name, "_total"):
+			// OpenMetrics keeps _total for counters: a gauge named so is a counter its exporter mistyped.
+			return typing{kind: KindRate, family: name}
+		case timestampName(name):
 			return typing{kind: KindAge, family: name}
 		}
 		return typing{kind: KindGauge, family: name}

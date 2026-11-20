@@ -71,16 +71,16 @@ type Model struct {
 	From, To, Trained time.Time
 	Centres           [2]vec
 	// MinDist and MaxDist are the nearest-centre distances of its training vectors, which a score is normalised by;
-	// P99Dist is their 99th percentile, for the percentile rule.
-	MinDist, MaxDist, P99Dist float64
-	// Lo and Hi are the window's values, for the level check; PLo and PHi, their 0.5th and 99.5th percentiles, the
-	// percentile rule's range; Integer, whether they all were whole numbers.
-	Lo, Hi, PLo, PHi float64
-	Integer          bool
+	// TrimDist leaves out the farthest of them, for the trimmed rule (trimDistance).
+	MinDist, MaxDist, TrimDist float64
+	// Lo and Hi are the window's values, for the level check; TrimLo and TrimHi, the trimmed rule's range, which
+	// leaves out the extremes (trimRange); Integer, whether they all were whole numbers.
+	Lo, Hi, TrimLo, TrimHi float64
+	Integer                bool
 }
 
-// Rule is how a model's bar is set. Netdata's rule is the one a series' state and training follow; the percentile
-// rule is scored beside it, so replays can compare the two on real data.
+// Rule is how a model's bar is set. Netdata's rule is the one a series' state and training follow; the trimmed rule
+// is scored beside it, so replays can compare the two on real data.
 type Rule int
 
 const (
@@ -88,19 +88,20 @@ const (
 	// nearly that; the level check's range is the window's lowest to highest value. One extreme left in training
 	// raises the bar for as long as its model is in the ring.
 	RuleNetdata Rule = iota
-	// RuleP99: the bit's bar is the 99th percentile of the training vectors' distances, and the level check's range
-	// the 0.5th to 99.5th percentile of the window's values. One extreme doesn't move it. Where at least 99% of the
-	// training vectors sat at the closest distance, as with a mostly idle rate, the percentile says nothing and the
-	// model falls back to Netdata's bar.
-	RuleP99
+	// RuleTrimmed: the bit's bar leaves out the training vectors' farthest distances, and the level check's range the
+	// window's extreme values, so one spike learned in training doesn't raise the bar: a one-sample spike shows in
+	// spikeVectors vectors, more than 1% of a 6-hour window at a minute's step. Where most of the training vectors sat
+	// at the closest distance, as with a mostly idle rate, the trimmed bar says nothing and the model falls back to
+	// Netdata's.
+	RuleTrimmed
 )
 
 // Rules are both rules, in order.
-var Rules = []Rule{RuleNetdata, RuleP99}
+var Rules = []Rule{RuleNetdata, RuleTrimmed}
 
 func (r Rule) String() string {
-	if r == RuleP99 {
-		return "p99"
+	if r == RuleTrimmed {
+		return "trimmed"
 	}
 	return "netdata"
 }
@@ -116,13 +117,15 @@ func (m *Model) nearest(v vec) float64 { return min(dist(v, m.Centres[0]), dist(
 
 // shapeRatio is a vector's k-means score against the rule's bar, from its distance d to the nearer centre: 1 or more
 // sets the bit. Netdata's score is 0 at the closest any training vector was and 1 at the farthest, and its bar the
-// threshold. A flat model abstains (ok false).
+// threshold. A flat model, as of a constant window, has no scale to score by: it votes normal for a vector like its
+// training's and abstains (ok false) for any other, leaving changes of a constant series to the level check. So an
+// older model of a series that has since gone constant can't call the constant values unusual on its own.
 func (m *Model) shapeRatio(d, threshold float64, rule Rule) (ratio float64, ok bool) {
 	if m.flat() {
-		return 0, false
+		return 0, d <= m.MaxDist+1e-12*max(1, m.MaxDist)
 	}
-	if rule == RuleP99 && m.P99Dist-m.MinDist > 1e-12*max(1, math.Abs(m.P99Dist)) {
-		return (d - m.MinDist) / (m.P99Dist - m.MinDist), true
+	if rule == RuleTrimmed && m.TrimDist-m.MinDist > 1e-12*max(1, math.Abs(m.TrimDist)) {
+		return (d - m.MinDist) / (m.TrimDist - m.MinDist), true
 	}
 	return (d - m.MinDist) / (m.MaxDist - m.MinDist) / threshold, true
 }
@@ -133,8 +136,8 @@ func (m *Model) shapeRatio(d, threshold float64, rule Rule) (ratio float64, ok b
 // has no tolerance.
 func (m *Model) levelRatio(x, margin, relFloor, countK float64, rule Rule) float64 {
 	lo, hi := m.Lo, m.Hi
-	if rule == RuleP99 {
-		lo, hi = m.PLo, m.PHi
+	if rule == RuleTrimmed {
+		lo, hi = m.TrimLo, m.TrimHi
 	}
 	var beyond float64
 	switch {
@@ -161,8 +164,8 @@ const ratioCap = 1e6
 
 // train fits a model with k = 2 on vs, at most maxIter rounds of Lloyd's algorithm from a k-means++ start seeded by
 // seed, so the same data trains the same model. It returns the centres and the training vectors' nearest-centre
-// distances, smallest, largest and 99th percentile.
-func train(vs []vec, maxIter int, seed uint64) (centres [2]vec, minDist, maxDist, p99Dist float64) {
+// distances, smallest, largest and trimmed (trimDistance).
+func train(vs []vec, maxIter int, seed uint64) (centres [2]vec, minDist, maxDist, trimDist float64) {
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)) //nolint:gosec // seeded on purpose: the same data trains the same model; nothing secret
 	centres[0] = vs[rng.IntN(len(vs))]
 	// The second centre is drawn with probability by squared distance from the first.
@@ -221,13 +224,26 @@ func train(vs []vec, maxIter int, seed uint64) (centres [2]vec, minDist, maxDist
 		ds[i] = min(dist(v, centres[0]), dist(v, centres[1]))
 	}
 	slices.Sort(ds)
-	return centres, ds[0], ds[len(ds)-1], percentile(ds, 0.99)
+	return centres, ds[0], ds[len(ds)-1], trimDistance(ds)
 }
 
-// percentile is the p-th quantile of sorted xs, the nearest rank's.
-func percentile(sorted []float64, p float64) float64 {
-	i := int(math.Ceil(p*float64(len(sorted)))) - 1
-	return sorted[max(0, min(i, len(sorted)-1))]
+// spikeVectors is how many feature vectors one sample's spike shows in: its rise and fall are each smoothed over
+// smoothN differences, and the lags carry them lagN vectors further.
+const spikeVectors = smoothN + lagN + 1
+
+// trimDistance is the trimmed rule's bar among sorted distances: the farthest left after leaving out the farthest 1%,
+// and at least spikeVectors of them, so one spike can't set it.
+func trimDistance(sorted []float64) float64 {
+	k := max(len(sorted)/100, spikeVectors)
+	return sorted[max(len(sorted)-1-k, 0)]
+}
+
+// trimRange is the trimmed rule's range of sorted values: it leaves out the lowest and highest 0.5%, and at least one
+// value at each end.
+func trimRange(sorted []float64) (lo, hi float64) {
+	n := len(sorted)
+	k := min(max(n/200, 1), (n-1)/2)
+	return sorted[k], sorted[n-1-k]
 }
 
 func dist(a, b vec) float64 {
