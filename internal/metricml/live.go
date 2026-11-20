@@ -138,6 +138,13 @@ func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.rea
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
 
+// Checkpoint returns what changed since the last checkpoint, or everything when all is set: see
+// Detector.Checkpoint.
+func (l *Live) Checkpoint(all bool) ([]Saved, []Ended) { return l.d.Checkpoint(all) }
+
+// Restore puts back saved states before the warm start: see Detector.Restore.
+func (l *Live) Restore(saved []Saved, ended []Ended) int { return l.d.Restore(saved, ended) }
+
 // Totals counts the series and models, and what they've done.
 func (l *Live) Totals() Totals { return l.d.Totals() }
 

@@ -719,3 +719,58 @@ func TestWallAndJury(t *testing.T) {
 		t.Errorf("autopilot: %+v, want the hottest, h1, its tape ending lit", j)
 	}
 }
+
+// TestRestore: a checkpoint saves the series that changed and the intervals that ended; a detector restored from it
+// has the same models, a few bits of rounding aside, and goes on as the first would: it finds the same fault, with no
+// learning again.
+func TestRestore(t *testing.T) {
+	cfg := DefaultConfig()
+	a := New(cfg, compose(), nil)
+	labels := gauge("h1")
+	stop := t0.Add(60 * time.Hour)
+	run(a, labels, t0, stop, func(at time.Time) float64 {
+		if at.After(t0.Add(50*time.Hour)) && at.Before(t0.Add(50*time.Hour+30*time.Minute)) {
+			return daily("h1", at) + 100 // a fault that ends: an interval
+		}
+		return daily("h1", at)
+	}, nil)
+	saved, ended := a.Checkpoint(false)
+	if len(saved) != 1 || len(ended) == 0 || ended[0].Key != labelKey(labels, "queue_depth") {
+		t.Fatalf("checkpoint: %d saved, intervals %+v; want the series and its fault", len(saved), ended)
+	}
+	if again, ivs := a.Checkpoint(false); len(again) != 0 || len(ivs) != 0 {
+		t.Errorf("a second checkpoint with nothing new: %d saved, %d intervals", len(again), len(ivs))
+	}
+	if all, _ := a.Checkpoint(true); len(all) != 1 {
+		t.Errorf("a full checkpoint: %d saved, want 1", len(all))
+	}
+
+	b := New(cfg, compose(), nil)
+	if n := b.Restore(append(saved, Saved{Key: "broken", Data: []byte{9, 9}}), ended); n != 1 {
+		t.Fatalf("restored %d, want 1: the broken state left out", n)
+	}
+	sa, sb := a.series[labelKey(labels, "queue_depth")], b.series[labelKey(labels, "queue_depth")]
+	if sb == nil || len(sb.models) != len(sa.models) || sb.kind != sa.kind || sb.labels["host"] != "h1" || sb.entity != sa.entity || len(sb.intervals) == 0 {
+		t.Fatalf("restored %+v", sb)
+	}
+	for i, m := range sb.models {
+		o := sa.models[i]
+		if !m.From.Equal(o.From) || !m.To.Equal(o.To) || m.Lo != o.Lo || m.Hi != o.Hi || math.Abs(m.MaxDist-o.MaxDist) > 1e-6*o.MaxDist || math.Abs(m.Centres[0][0]-o.Centres[0][0]) > 1e-5 {
+			t.Fatalf("model %d: %+v, want %+v", i, m, o)
+		}
+	}
+	// Both go on through the same hour, the restored one after reading the hours a restart reads: a level shift on h1.
+	refill := stop.Add(-cfg.TrainWindow)
+	run(b, labels, refill, stop, func(at time.Time) float64 { return daily("h1", at) }, nil)
+	shifted := func(at time.Time) float64 { return daily("h1", at) + 200 }
+	var hitA, hitB bool
+	for at := stop; at.Before(stop.Add(30 * time.Minute)); at = at.Add(time.Minute) {
+		run(a, labels, at, at.Add(time.Minute), shifted, nil)
+		run(b, labels, at, at.Add(time.Minute), shifted, nil)
+		hitA = hitA || len(a.Groups(at, RuleNetdata)[0].Anomalous) > 0
+		hitB = hitB || len(b.Groups(at, RuleNetdata)[0].Anomalous) > 0
+	}
+	if !hitA || !hitB || b.Totals().Models != a.Totals().Models {
+		t.Errorf("after the restart: the first found the shift %v, the restored %v; models %d and %d", hitA, hitB, a.Totals().Models, b.Totals().Models)
+	}
+}

@@ -105,6 +105,10 @@ type series struct {
 	// taped, how many of them there are, up to 64.
 	tapeKM, tapeLV uint64
 	taped          int
+	// dirty is set when what's saved of the series changed since the last checkpoint; ended holds the anomaly
+	// intervals that ended since it.
+	dirty bool
+	ended []interval
 }
 
 // verdict is what the newest sample scored, under Netdata's rule (embedded) and the trimmed rule.
@@ -288,6 +292,7 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 	s.taped = min(s.taped+1, 64)
 	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) {
 		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
+		s.ended = append(s.ended, interval{from: s.state.since, to: t})
 	}
 	s.trim.push(t, trim.kmeans || trim.level, cfg.Hits, cfg.Of)
 	// Only intervals that can still overlap a training window are kept in memory.
@@ -379,6 +384,7 @@ func (s *series) due(d *Detector, t time.Time) bool {
 // is learned (absorbed), and the series stops being anomalous for it.
 func (s *series) train(d *Detector, t time.Time) {
 	cfg := &d.cfg
+	s.dirty = true
 	if s.retypeCheck() {
 		return
 	}

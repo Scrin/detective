@@ -20,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/prom"
+	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
 )
 
@@ -40,7 +41,16 @@ type mlState struct {
 	// last and lastTiers are what the models had done at the last evaluation, for the counters' increments.
 	last      metricml.Totals
 	lastTiers metricml.TierStats
+	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
+	// one failed; unsaved are the intervals a failed checkpoint didn't write.
+	save    func(ctx context.Context, saved []metricml.Saved, ended []metricml.Ended) error
+	savedAt time.Time
+	saveAll bool
+	unsaved []metricml.Ended
 }
+
+// checkpointEvery is how often the models' changed states are saved, besides at a stop.
+const checkpointEvery = 10 * time.Minute
 
 // startMetricML sets the models up and starts their warm start, when the configuration turns them on.
 func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe query.Observer, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
@@ -75,17 +85,61 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	if err != nil {
 		return err
 	}
-	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(r.reg), log: log}
+	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(r.reg), log: log, savedAt: now}
+	ml.save = func(ctx context.Context, saved []metricml.Saved, ended []metricml.Ended) error {
+		ss := make([]store.MetricMLSeries, len(saved))
+		for i, s := range saved {
+			ss[i] = store.MetricMLSeries{Key: s.Key, Data: s.Data}
+		}
+		ivs := make([]store.MetricMLInterval, len(ended))
+		for i, e := range ended {
+			ivs[i] = store.MetricMLInterval{Key: e.Key, From: e.From, To: e.To}
+		}
+		err := r.st.SaveMetricML(ctx, ss, ivs, r.clk.Now())
+		if err != nil {
+			r.storeFailed(ctx, store.OpMetricML, err)
+		}
+		return err
+	}
 	r.metricml = ml
 	if r.api != nil {
 		r.api.SetMetricML(ml)
 	}
 	to := now.Add(-time.Duration(r.cfg.Detect.Lag))
-	from := to.Add(-time.Duration(mc.WarmStart))
-	log.Log(ctx, logging.LevelNotice, "warm start", "hours", time.Duration(mc.WarmStart).Hours(), "selectors", len(mc.Selectors), "step", step)
+	warm := time.Duration(mc.WarmStart)
+	from := to.Add(-warm)
+	// The models an earlier run saved spare learning again: the start reads only from its last checkpoint, and at
+	// least a training window, which the next trainings learn from.
+	saved, ended, err := r.st.MetricML(ctx, to.Add(-warm), to.Add(-cfg.TrainWindow))
+	restored := 0
+	switch {
+	case err != nil:
+		r.storeFailed(ctx, store.OpMetricML, err)
+	case len(saved) > 0:
+		ss := make([]metricml.Saved, len(saved))
+		newest := time.Time{}
+		for i, s := range saved {
+			ss[i] = metricml.Saved{Key: s.Key, Data: s.Data}
+			newest = later(newest, s.SavedAt)
+		}
+		es := make([]metricml.Ended, len(ended))
+		for i, e := range ended {
+			es[i] = metricml.Ended{Key: e.Key, From: e.From, To: e.To}
+		}
+		restored = live.Restore(ss, es)
+		if restored > 0 {
+			from = later(from, newest)
+			if lastWindow := to.Add(-cfg.TrainWindow); lastWindow.Before(from) {
+				from = lastWindow
+			}
+		}
+	}
+	ml.m.restored.Set(float64(restored))
+	hours := to.Sub(from).Hours()
+	log.Log(ctx, logging.LevelNotice, "warm start", "hours", hours, "restored", restored, "selectors", len(mc.Selectors), "step", step)
 	go func() {
 		ctx, span := tracing.Start(ctx, "metricml warm start", trace.WithNewRoot(),
-			trace.WithAttributes(attribute.Float64("detective.hours", time.Duration(mc.WarmStart).Hours())))
+			trace.WithAttributes(attribute.Float64("detective.hours", hours), attribute.Int("detective.metricml.restored", restored)))
 		started := time.Now()
 		err := live.Warm(ctx, from, to)
 		// What the warm start read is garbage now, several times the models' size: give it back at once rather than
@@ -142,7 +196,16 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ml.mu.Lock()
 	mr := ml.live.Apply(b)
 	t, ts := ml.live.Totals(), ml.live.TierStats()
+	var saved []metricml.Saved
+	var ended []metricml.Ended
+	due := to.Sub(ml.savedAt) >= checkpointEvery
+	if due {
+		saved, ended = ml.live.Checkpoint(ml.saveAll)
+	}
 	ml.mu.Unlock()
+	if due {
+		ml.checkpoint(ctx, to, saved, ended)
+	}
 	res.Opened = append(res.Opened, mr.Opened...)
 	res.Closed = append(res.Closed, mr.Closed...)
 	ml.m.evalSeconds.Set(time.Since(started).Seconds())
@@ -161,6 +224,37 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		}
 		ml.log.InfoContext(ctx, "signal", "tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary)
 	}
+}
+
+// checkpoint writes what changed, outside the lock. After a failure the next checkpoint saves every series, and the
+// intervals this one didn't write go with it.
+func (ml *mlState) checkpoint(ctx context.Context, at time.Time, saved []metricml.Saved, ended []metricml.Ended) {
+	if ml.save == nil {
+		return // nowhere to save to
+	}
+	ended = append(ml.unsaved, ended...)
+	if err := ml.save(ctx, saved, ended); err != nil {
+		ml.saveAll, ml.unsaved = true, ended
+		return
+	}
+	ml.savedAt, ml.saveAll, ml.unsaved = at, false, nil
+	ml.m.saved.Add(float64(len(saved)))
+	ml.log.DebugContext(ctx, "checkpoint", "series", len(saved), "intervals", len(ended))
+}
+
+// stop saves what changed since the last checkpoint, once the models evaluate.
+func (ml *mlState) stop(ctx context.Context, at time.Time) {
+	if ml == nil {
+		return
+	}
+	ml.mu.Lock()
+	if !ml.on {
+		ml.mu.Unlock()
+		return
+	}
+	saved, ended := ml.live.Checkpoint(ml.saveAll)
+	ml.mu.Unlock()
+	ml.checkpoint(ctx, at, saved, ended)
 }
 
 // active returns the models' open signals, once they evaluate.
@@ -204,10 +298,10 @@ func (ml *mlState) Jury(version, pixel int) (metricml.JuryView, error) {
 }
 
 type mlMetrics struct {
-	ready, warmSeconds, evalSeconds, series, models, anomalous prometheus.Gauge
-	samples                                                    prometheus.Counter
-	bits, trainings, retyped, signals                          *prometheus.CounterVec
-	open                                                       *prometheus.GaugeVec
+	ready, warmSeconds, evalSeconds, series, models, anomalous, restored prometheus.Gauge
+	samples, saved                                                       prometheus.Counter
+	bits, trainings, retyped, signals                                    *prometheus.CounterVec
+	open                                                                 *prometheus.GaugeVec
 }
 
 func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
@@ -221,6 +315,10 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		series:      g("detective_metricml_series", "Series modelled."),
 		models:      g("detective_metricml_models", "Models in all the series' rings."),
 		anomalous:   g("detective_metricml_anomalous_series", "Series anomalous now."),
+		restored:    g("detective_metricml_restored_series", "Series the start restored from the store, their models saved by an earlier run."),
+		saved: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_metricml_saved_series_total", Help: "Series' states saved to the store, at the checkpoints and at a stop.",
+		}),
 		samples: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_samples_scored_total", Help: "Samples the models scored.",
 		}),
@@ -240,7 +338,8 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_open_signals", Help: "Signals open now, by tier: join or open.",
 		}, []string{"tier"}),
 	}
-	reg.MustRegister(m.ready, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.samples, m.bits, m.trainings, m.retyped, m.signals, m.open)
+	reg.MustRegister(m.ready, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.samples, m.saved, m.bits,
+		m.trainings, m.retyped, m.signals, m.open)
 	return m
 }
 

@@ -484,7 +484,7 @@ func TestStore(t *testing.T) {
 		t.Fatalf("lock: %q, %v", holder, err)
 	}
 	rep = e.run(cfg)
-	want(t, find(t, rep, "store", "tables"), report.OK, "schema 1 in public, current")
+	want(t, find(t, rep, "store", "tables"), report.OK, " in public, current")
 	want(t, find(t, rep, "store", "runner"), report.Info, " run runs on it")
 
 	rep = e.run(fmt.Sprintf("store: { url: %q }\n", pgtest.WithDatabase(sc.URL, "no_such_database")))

@@ -66,6 +66,7 @@ const (
 	OpBaselines       = "baselines"
 	OpClassifications = "classifications"
 	OpRead            = "read"
+	OpMetricML        = "metricml"
 	OpLock            = "lock"
 )
 

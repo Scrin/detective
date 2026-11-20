@@ -105,16 +105,17 @@ func TestReopenKeepsData(t *testing.T) {
 	ctx := context.Background()
 	url := pgtest.URL(t)
 	s := openAt(t, url)
-	if v, applied := s.Schema(); v != 1 || len(applied) != 1 {
-		t.Errorf("schema %d, applied %v: want the first migration applied", v, applied)
+	version, applied := s.Schema()
+	if version < 1 || len(applied) != version {
+		t.Errorf("schema %d, applied %v: want every migration applied to a new database", version, applied)
 	}
 	if err := s.SetCursor(ctx, "x", time.UnixMilli(5)); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
 	s = openAt(t, url)
-	if v, applied := s.Schema(); v != 1 || len(applied) != 0 {
-		t.Errorf("reopened: schema %d, applied %v: want nothing applied again", v, applied)
+	if v, applied := s.Schema(); v != version || len(applied) != 0 {
+		t.Errorf("reopened: schema %d, applied %v: want %d, nothing applied again", v, applied, version)
 	}
 	if _, ok, _ := s.Cursor(ctx, "x"); !ok {
 		t.Error("data lost on reopen")
@@ -533,5 +534,35 @@ func TestFindingsAfter(t *testing.T) {
 	}
 	if slices.Sort(ids); !slices.Equal(ids, []string{"b", "d"}) {
 		t.Errorf("candidates by ID: %v, want b and d", ids)
+	}
+}
+
+// TestMetricML: series' states are upserted and returned; states saved before the cut-off are deleted when read;
+// intervals are kept, an interval saved again takes its new end, and only those that ended since come back.
+func TestMetricML(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	old := []store.MetricMLSeries{{Key: "a", Data: []byte{1}}, {Key: "b", Data: []byte{2}}}
+	ivs := []store.MetricMLInterval{{Key: "a", From: t0.Add(-5 * time.Hour), To: t0.Add(-4 * time.Hour)}, {Key: "a", From: t0.Add(-time.Hour), To: t0.Add(-50 * time.Minute)}}
+	if err := s.SaveMetricML(ctx, old, ivs, t0.Add(-60*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ivs[1].To = t0.Add(-30 * time.Minute)
+	if err := s.SaveMetricML(ctx, []store.MetricMLSeries{{Key: "a", Data: []byte{3}}}, ivs[1:], t0); err != nil {
+		t.Fatal(err)
+	}
+	series, intervals, err := s.MetricML(ctx, t0.Add(-54*time.Hour), t0.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 1 || series[0].Key != "a" || string(series[0].Data) != "\x03" || !series[0].SavedAt.Equal(t0) {
+		t.Errorf("series %+v: want a's newer state, and b's too old to keep", series)
+	}
+	if len(intervals) != 1 || !intervals[0].To.Equal(t0.Add(-30*time.Minute)) {
+		t.Errorf("intervals %+v: want the newer one, with its new end", intervals)
+	}
+	if all, _, _ := s.MetricML(ctx, t0.Add(-100*time.Hour), t0.Add(-100*time.Hour)); len(all) != 1 {
+		t.Errorf("b came back after it was deleted: %+v", all)
 	}
 }

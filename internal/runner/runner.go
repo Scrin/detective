@@ -259,6 +259,7 @@ func (r *Runner) run(ctx context.Context) error {
 		r.log.Log(context.Background(), logging.LevelNotice, "stopping", "reason", "asked to stop")
 		r.saveState(context.Background())
 		r.saveBaselines(context.Background())
+		r.metricml.stop(context.Background(), r.clk.Now())
 		r.log.Log(context.Background(), logging.LevelNotice, "stopped")
 		return nil
 	}

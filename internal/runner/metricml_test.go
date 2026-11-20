@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"testing"
@@ -94,5 +95,61 @@ func TestMetricMLEvaluate(t *testing.T) {
 	}
 	if read(ml.m.ready) != 1 || read(ml.m.series) != 1 || read(ml.m.samples) == 0 {
 		t.Error("the ready, series and samples metrics weren't set")
+	}
+}
+
+// TestMetricMLCheckpoints: every 10 minutes of data, the models' changed states are saved; when a save fails, the
+// next saves every series and the intervals the failed one had; a stop saves what's left.
+func TestMetricMLCheckpoints(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	mc := config.DefaultMetricML()
+	tiers := metricml.NewTiers(rollupOf(mc.Join, time.Duration(mc.CloseAfter)), rollupOf(mc.Open, time.Duration(mc.CloseAfter)), 10)
+	live, err := metricml.NewLive(queueWorld{t0: t0, fault: t0.Add(100 * time.Hour)}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}), Tiers: tiers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := t0.Add(50 * time.Hour)
+	if err := live.Warm(t.Context(), t0, start); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][2]int
+	fail := false
+	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler), savedAt: start}
+	ml.save = func(_ context.Context, saved []metricml.Saved, ended []metricml.Ended) error {
+		calls = append(calls, [2]int{len(saved), len(ended)})
+		if fail {
+			return errors.New("the store is down")
+		}
+		return nil
+	}
+	ml.ready <- nil
+	evaluate := func(minutes int) {
+		for m := range minutes {
+			var res detect.Result
+			ml.evaluate(t.Context(), start.Add(time.Duration(m+1)*time.Minute), &res)
+		}
+	}
+	evaluate(10)
+	if len(calls) != 1 || calls[0][0] != 1 {
+		t.Fatalf("after 10 minutes: saves %v, want one, of the series the warm start trained", calls)
+	}
+	fail = true
+	start = start.Add(10 * time.Minute)
+	evaluate(10)
+	fail = false
+	start = start.Add(10 * time.Minute)
+	evaluate(10)
+	if len(calls) != 3 || calls[2][0] != 1 || ml.saveAll || ml.unsaved != nil {
+		t.Errorf("saves %v, saveAll %v: want the one after the failure to save every series", calls, ml.saveAll)
+	}
+	ml.stop(t.Context(), start.Add(11*time.Minute))
+	if len(calls) != 4 {
+		t.Errorf("a stop didn't save: %v", calls)
+	}
+	if read(ml.m.saved) != 2 {
+		t.Errorf("detective_metricml_saved_series_total = %v, want 2: the failed save's series aren't counted", read(ml.m.saved))
 	}
 }
