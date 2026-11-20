@@ -1,0 +1,181 @@
+package metricml
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Scrin/detective/internal/detect"
+)
+
+// DetectorName is the detector metricml's signals carry.
+const DetectorName = "metricml"
+
+// RollupConfig is when an entity's anomalous series of one family make a signal.
+type RollupConfig struct {
+	// Share of the family's scored series anomalous at once opens a signal, with at least MinAnomalous of them.
+	Share        float64
+	MinAnomalous int
+	// One series anomalous for EscapeAfter at EscapeRatio or more opens a signal on its own, so a lone series in a
+	// big family isn't drowned, when it's been seen for Established and isn't constant.
+	EscapeAfter time.Duration
+	EscapeRatio float64
+	Established time.Duration
+	// CloseAfter is how long the family must have no anomalous series before its signal ends.
+	CloseAfter time.Duration
+}
+
+// DefaultRollup returns the starting values, to be tuned on real data.
+func DefaultRollup() RollupConfig {
+	return RollupConfig{Share: 0.3, MinAnomalous: 1, EscapeAfter: 10 * time.Minute, EscapeRatio: 4, Established: 24 * time.Hour, CloseAfter: 10 * time.Minute}
+}
+
+// Rollup turns groups into signals, one per entity and family while it's anomalous.
+type Rollup struct {
+	cfg  RollupConfig
+	open map[string]*openSignal
+}
+
+type openSignal struct {
+	sig        detect.Signal
+	lastActive time.Time
+}
+
+// NewRollup returns a rollup with cfg.
+func NewRollup(cfg RollupConfig) *Rollup {
+	return &Rollup{cfg: cfg, open: map[string]*openSignal{}}
+}
+
+// Why says what opened a signal: enough of the family's series at once, or one series long and far enough.
+const (
+	WhyShare     = "share"
+	WhySustained = "sustained"
+)
+
+// Step takes the groups at t and returns the signals that opened and closed.
+func (r *Rollup) Step(t time.Time, groups []Group) (opened, closed []detect.Signal) {
+	for _, g := range groups {
+		id := signalID(g)
+		o := r.open[id]
+		if len(g.Anomalous) > 0 && o != nil {
+			o.lastActive = t
+			if w := g.Anomalous[0]; w.Ratio > o.sig.Score {
+				o.sig.Score, o.sig.Value = w.Ratio, w.X
+			}
+			continue
+		}
+		if o == nil {
+			if why := r.opens(t, g); why != "" {
+				sig := newSignal(t, id, g, why)
+				r.open[id] = &openSignal{sig: sig, lastActive: t}
+				opened = append(opened, sig)
+			}
+		}
+	}
+	ids := make([]string, 0, len(r.open))
+	for id := range r.open {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		o := r.open[id]
+		if t.Sub(o.lastActive) >= r.cfg.CloseAfter {
+			o.sig.End = o.lastActive
+			closed = append(closed, o.sig)
+			delete(r.open, id)
+		}
+	}
+	return opened, closed
+}
+
+// opens says why g opens a signal at t, or "" when it doesn't.
+func (r *Rollup) opens(t time.Time, g Group) string {
+	n := len(g.Anomalous)
+	if n == 0 {
+		return ""
+	}
+	if n >= r.cfg.MinAnomalous && float64(n) >= r.cfg.Share*float64(g.Scored) {
+		return WhyShare
+	}
+	for _, s := range g.Anomalous {
+		if t.Sub(s.Since) >= r.cfg.EscapeAfter && s.Ratio >= r.cfg.EscapeRatio && s.Established >= r.cfg.Established && !s.Constant {
+			return WhySustained
+		}
+	}
+	return ""
+}
+
+// Open returns the signals still open.
+func (r *Rollup) Open() []detect.Signal {
+	out := make([]detect.Signal, 0, len(r.open))
+	for _, o := range r.open {
+		out = append(out, o.sig)
+	}
+	slices.SortFunc(out, func(a, b detect.Signal) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func signalID(g Group) string { return DetectorName + "/" + g.Family + "/" + g.Entity.String() }
+
+// newSignal is the signal of g's anomalous series at t, its worst first.
+func newSignal(t time.Time, id string, g Group, why string) detect.Signal {
+	w := g.Anomalous[0]
+	start := w.Since
+	shape, level := 0, 0
+	for _, s := range g.Anomalous {
+		if s.Since.Before(start) {
+			start = s.Since
+		}
+		if s.KMeans {
+			shape++
+		}
+		if s.Level {
+			level++
+		}
+	}
+	how := "shape and level"
+	switch {
+	case level == 0:
+		how = "shape"
+	case shape == 0:
+		how = "level"
+	}
+	summary := fmt.Sprintf("%d of %d series of %s on %s behave unlike they have lately (%s)", len(g.Anomalous), g.Scored, g.Family, g.Entity, how)
+	if why == WhySustained {
+		summary = fmt.Sprintf("one series of %s on %s has behaved unlike it has lately for %s (%s)", g.Family, g.Entity, t.Sub(w.Since).Round(time.Minute), how)
+	}
+	return detect.Signal{
+		ID: id, Detector: DetectorName, Name: g.Family, Entity: g.Entity, Labels: w.Labels, Start: start,
+		Value: w.X, Baseline: (w.Lo + w.Hi) / 2, Score: w.Ratio, Summary: summary, Query: promQL(w.Labels, g.Kind), Source: "metrics",
+	}
+}
+
+// promQL is a query for the series with labels as it's modelled: the value, its rate, its mean or its age.
+func promQL(labels map[string]string, kind Kind) string {
+	name := labels["__name__"]
+	sel := func(n string) string {
+		keys := make([]string, 0, len(labels))
+		for k := range labels {
+			if k != "__name__" {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+"="+strconv.Quote(labels[k]))
+		}
+		return n + "{" + strings.Join(parts, ", ") + "}"
+	}
+	switch kind {
+	case KindRate:
+		return "rate(" + sel(name) + "[5m])"
+	case KindMean:
+		return "rate(" + sel(name+"_sum") + "[5m]) / rate(" + sel(name+"_count") + "[5m])"
+	case KindAge:
+		return "time() - " + sel(name)
+	}
+	return sel(name)
+}
