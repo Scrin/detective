@@ -101,6 +101,10 @@ type series struct {
 
 	last  verdict
 	stats SeriesStats
+	// tapeKM and tapeLV are the newest scored samples' k-means and level bits, newest lowest, for the jury's tape;
+	// taped, how many of them there are, up to 64.
+	tapeKM, tapeLV uint64
+	taped          int
 }
 
 // verdict is what the newest sample scored, under Netdata's rule (embedded) and the trimmed rule.
@@ -274,6 +278,14 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		trim = ruling{}
 	}
 	s.last = verdict{t: t, x: x, scored: true, ruling: nd, trim: trim}
+	s.tapeKM, s.tapeLV = s.tapeKM<<1, s.tapeLV<<1
+	if nd.kmeans {
+		s.tapeKM |= 1
+	}
+	if nd.level {
+		s.tapeLV |= 1
+	}
+	s.taped = min(s.taped+1, 64)
 	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) {
 		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
 	}

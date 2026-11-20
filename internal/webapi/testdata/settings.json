@@ -14,5 +14,6 @@
     "url": "https://grafana.example.com",
     "org_id": 1
   },
-  "dashboard_url": "https://grafana.example.com/d/detective/detective?orgId=1"
+  "dashboard_url": "https://grafana.example.com/d/detective/detective?orgId=1",
+  "metricml": false
 }

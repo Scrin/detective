@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef } from 'react'
 import { api } from './client'
-import type { Feedback, LogLevels } from './types'
+import type { Feedback, LogLevels, WallLayout } from './types'
 
 /** How far back a list reaches. */
 export type Range = '24h' | '7d' | '30d'
@@ -43,6 +44,34 @@ export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: api
 export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: api.status, refetchInterval: 15_000 })
 
 export const useStore = () => useQuery({ queryKey: ['store'], queryFn: api.store, refetchInterval: 60_000 })
+
+/** The displays poll every few seconds: the models take each minute's samples in one go, so a frame changes once a
+ * minute, and a few seconds' lag doesn't show. */
+const displayEvery = 5_000
+
+/** The wall's newest frame, always with its layout: the layout is asked for only when it changes, and kept. */
+export function useWall() {
+  const layout = useRef<WallLayout | undefined>(undefined)
+  return useQuery({
+    queryKey: ['wall'],
+    queryFn: async () => {
+      const v = await api.wall(layout.current?.version)
+      if (v.layout) layout.current = v.layout
+      return { layout: layout.current, frame: v.frame }
+    },
+    refetchInterval: displayEvery,
+    retry: false,
+  })
+}
+
+export const useJury = (pin?: { layout: number; pixel: number }) =>
+  useQuery({
+    queryKey: ['jury', pin?.layout, pin?.pixel],
+    queryFn: () => api.jury(pin),
+    refetchInterval: displayEvery,
+    placeholderData: keepPreviousData,
+    retry: false,
+  })
 
 export const useLogLevels = () => useQuery({ queryKey: ['log'], queryFn: api.log, refetchInterval: 30_000 })
 

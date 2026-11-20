@@ -6,9 +6,12 @@ import FindingPage from './pages/FindingPage'
 import FindingsPage from './pages/FindingsPage'
 import NotFoundPage from './pages/NotFoundPage'
 import OverviewPage from './pages/OverviewPage'
+import ShowcasePage from './pages/ShowcasePage'
 import StatusPage from './pages/StatusPage'
 
 export const routes = [
+  // Full screen, without the app's header: for a TV or a spare tab.
+  { path: '/showcase', element: <ShowcasePage /> },
   {
     path: '/',
     element: <Layout />,

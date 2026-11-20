@@ -2,8 +2,10 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,6 +18,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/tracing"
 )
@@ -28,9 +31,12 @@ const metricmlChunk = 6 * time.Hour
 type mlState struct {
 	live  *metricml.Live
 	ready chan error
-	on    bool
-	m     *mlMetrics
-	log   *slog.Logger
+	// mu guards the models between the loop, which applies each evaluation's samples, and the displays, which read
+	// them; and on, whether the warm start has handed them over.
+	mu  sync.RWMutex
+	on  bool
+	m   *mlMetrics
+	log *slog.Logger
 	// last and lastTiers are what the models had done at the last evaluation, for the counters' increments.
 	last      metricml.Totals
 	lastTiers metricml.TierStats
@@ -71,6 +77,9 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	}
 	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(r.reg), log: log}
 	r.metricml = ml
+	if r.api != nil {
+		r.api.SetMetricML(ml)
+	}
 	to := now.Add(-time.Duration(r.cfg.Detect.Lag))
 	from := to.Add(-time.Duration(mc.WarmStart))
 	log.Log(ctx, logging.LevelNotice, "warm start", "hours", time.Duration(mc.WarmStart).Hours(), "selectors", len(mc.Selectors), "step", step)
@@ -105,12 +114,18 @@ func rollupOf(c config.MetricMLConditions, closeAfter time.Duration) metricml.Ro
 }
 
 // evaluate runs the models up to to, once the warm start has finished, adding their signals and read errors to res.
+// It reads without the lock, so the displays wait only while the samples are applied.
 func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Result) {
-	if !ml.on {
+	ml.mu.RLock()
+	on := ml.on
+	ml.mu.RUnlock()
+	if !on {
 		select {
 		case err := <-ml.ready:
 			_ = err // the warm start logged a failure; either way the models evaluate, learning as they go
+			ml.mu.Lock()
 			ml.on = true
+			ml.mu.Unlock()
 			ml.m.ready.Set(1)
 		default:
 			return
@@ -119,15 +134,18 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ctx, span := tracing.Start(ctx, "metricml evaluate")
 	defer span.End()
 	started := time.Now()
-	mr, err := ml.live.Evaluate(ctx, to)
+	b, err := ml.live.Read(ctx, to)
 	if err != nil {
 		res.Errors = append(res.Errors, &detect.ReadError{Part: "metricml", Err: err})
 		tracing.Fail(span, err)
 	}
+	ml.mu.Lock()
+	mr := ml.live.Apply(b)
+	t, ts := ml.live.Totals(), ml.live.TierStats()
+	ml.mu.Unlock()
 	res.Opened = append(res.Opened, mr.Opened...)
 	res.Closed = append(res.Closed, mr.Closed...)
 	ml.m.evalSeconds.Set(time.Since(started).Seconds())
-	t, ts := ml.live.Totals(), ml.live.TierStats()
 	ml.m.observe(ml.last, t, ml.lastTiers, ts)
 	ml.last, ml.lastTiers = t, ts
 	span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.anomalous", t.Anomalous),
@@ -147,10 +165,42 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 
 // active returns the models' open signals, once they evaluate.
 func (ml *mlState) active() []detect.Signal {
-	if ml == nil || !ml.on {
+	if ml == nil {
+		return nil
+	}
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	if !ml.on {
 		return nil
 	}
 	return ml.live.Active()
+}
+
+// errWarming is what the displays get while the warm start runs.
+var errWarming = fmt.Errorf("%w: the models are warming up: reading history to learn from", server.ErrUnavailable)
+
+// Wall returns the LED wall: its frame, and its layout when version isn't the current one.
+func (ml *mlState) Wall(version int) (metricml.WallView, error) {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	if !ml.on {
+		return metricml.WallView{}, errWarming
+	}
+	return ml.live.Wall(version), nil
+}
+
+// Jury returns the jury on the series at pixel in the layout version, or one autopilot picks.
+func (ml *mlState) Jury(version, pixel int) (metricml.JuryView, error) {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	if !ml.on {
+		return metricml.JuryView{}, errWarming
+	}
+	j, ok := ml.live.Jury(version, pixel)
+	if !ok {
+		return j, fmt.Errorf("%w: no series has been scored yet", server.ErrUnavailable)
+	}
+	return j, nil
 }
 
 type mlMetrics struct {

@@ -79,6 +79,10 @@ type Detector struct {
 	types   map[string]string
 	series  map[string]*series
 	shards  [][]*series
+	// generation counts the series made, so the wall's layout is laid out again only when there are new ones; wall
+	// is the layout, as of a generation.
+	generation int
+	wall       *wallOrder
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time
 	skipped   int
@@ -230,6 +234,7 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	}
 	d.series[key] = s
 	d.shards[s.shard] = append(d.shards[s.shard], s)
+	d.generation++
 	return s
 }
 

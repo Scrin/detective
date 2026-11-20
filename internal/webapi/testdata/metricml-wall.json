@@ -1,0 +1,44 @@
+{
+  "layout": {
+    "version": 4,
+    "entities": [
+      "host=h1.example.com/job=app",
+      "host=h2.example.com/job=app"
+    ],
+    "jobs": [
+      {
+        "name": "app",
+        "families": [
+          {
+            "name": "queue_depth",
+            "kind": "gauge",
+            "entities": [
+              0,
+              1
+            ]
+          },
+          {
+            "name": "requests_total",
+            "kind": "rate",
+            "entities": [
+              0,
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "frame": {
+    "at": "2026-11-04T08:04:00Z",
+    "layout": 4,
+    "pixels": "9gICAg==",
+    "signals": [],
+    "ticker": {
+      "series": 4,
+      "models": 58,
+      "lit": 1,
+      "anomalous": 1
+    }
+  }
+}

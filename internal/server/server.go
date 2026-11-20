@@ -61,6 +61,11 @@ type API interface {
 	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
 	SetLogLevels(l LogLevels, via string) (LogState, error)
 	ResetLogLevels(via string) (LogState, error)
+	// MetricMLWall returns the learned models' LED wall: a frame of every series, and the layout when the caller's
+	// version isn't the current one. MetricMLJury returns one series' models at work: the one at pixel in layout
+	// version, or one autopilot picks. Both are ErrUnavailable where the models don't run.
+	MetricMLWall(version int) (any, error)
+	MetricMLJury(version, pixel int) (any, error)
 }
 
 // OverviewQuery is the period an overview covers, and the triage prompt version it's narrowed to, if any. From, a
@@ -304,6 +309,26 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			writeJSON(w, info)
 		})))
+		mux.Handle("GET /api/metricml/wall", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			version, ok := intParam(w, r, "layout")
+			if !ok {
+				return
+			}
+			v, err := api.MetricMLWall(version)
+			answer(w, v, err)
+		})))
+		mux.Handle("GET /api/metricml/jury", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			version, ok := intParam(w, r, "layout")
+			if !ok {
+				return
+			}
+			pixel, ok := intParam(w, r, "pixel")
+			if !ok {
+				return
+			}
+			v, err := api.MetricMLJury(version, pixel)
+			answer(w, v, err)
+		})))
 		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, api.Settings(r.Context()))
 		})))
@@ -546,6 +571,20 @@ func limitParam(w http.ResponseWriter, r *http.Request) (int, bool) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
 		http.Error(w, "limit: want a positive number of rows", http.StatusBadRequest)
+		return 0, false
+	}
+	return n, true
+}
+
+// intParam reads the query parameter name as a whole number; -1 when it's missing.
+func intParam(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return -1, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		http.Error(w, name+": want a whole number, as the last answer gave it", http.StatusBadRequest)
 		return 0, false
 	}
 	return n, true

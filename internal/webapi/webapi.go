@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Scrin/detective/internal/clock"
@@ -19,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/version"
@@ -42,6 +44,40 @@ type API struct {
 	Links *links.Resolver
 
 	overviews overviewCache
+	// metricml is the learned models' displays, once the runner has set them up.
+	metricml atomic.Pointer[mlViews]
+}
+
+// MetricMLViews is what the learned models' live displays read. Only `detective run` with metricml on has them.
+type MetricMLViews interface {
+	Wall(version int) (metricml.WallView, error)
+	Jury(version, pixel int) (metricml.JuryView, error)
+}
+
+type mlViews struct{ v MetricMLViews }
+
+// SetMetricML makes the displays' endpoints read v.
+func (a *API) SetMetricML(v MetricMLViews) { a.metricml.Store(&mlViews{v: v}) }
+
+// errNoMetricML is what the displays' endpoints say where the models don't run.
+var errNoMetricML = fmt.Errorf("%w: the learned models run in detective run, with metricml.enabled", server.ErrUnavailable)
+
+// MetricMLWall returns the LED wall; see server.API.
+func (a *API) MetricMLWall(version int) (any, error) {
+	h := a.metricml.Load()
+	if h == nil {
+		return nil, errNoMetricML
+	}
+	return h.v.Wall(version)
+}
+
+// MetricMLJury returns the jury; see server.API.
+func (a *API) MetricMLJury(version, pixel int) (any, error) {
+	h := a.metricml.Load()
+	if h == nil {
+		return nil, errNoMetricML
+	}
+	return h.v.Jury(version, pixel)
 }
 
 // Settings is what the web UI needs to know about the configuration.
@@ -59,6 +95,8 @@ type Settings struct {
 	Grafana *GrafanaSettings `json:"grafana,omitempty"`
 	// DashboardURL opens Detective's own dashboard in Grafana, when Grafana has it.
 	DashboardURL string `json:"dashboard_url,omitempty"`
+	// MetricML is whether the learned models are on (metricml.enabled), so their displays have something to show.
+	MetricML bool `json:"metricml"`
 }
 
 // GrafanaSettings says where links into Grafana open: the URL browsers reach it at, and the org.
@@ -364,6 +402,7 @@ func (a *API) Settings(ctx context.Context) any {
 		MinSeverity: string(n.Alertmanager.MinSeverity),
 		MaxPerDay:   n.Alertmanager.MaxPerDay,
 		Feedbacks:   finding.Feedbacks,
+		MetricML:    a.Config.MetricML.Enabled,
 	}
 	if g := a.Config.Sources.Grafana; g != nil {
 		s.Grafana = &GrafanaSettings{URL: g.LinksURL(), OrgID: g.LinksOrgID()}

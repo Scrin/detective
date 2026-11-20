@@ -30,6 +30,7 @@ type fakeAPI struct {
 	levels        server.LogLevels
 	overviews     []server.OverviewQuery
 	limits        []int
+	metricml      bool
 }
 
 // Findings has two pages: the first, and one after the cursor "page2". Another cursor is refused.
@@ -97,6 +98,21 @@ func (f *fakeAPI) SetLogLevels(l server.LogLevels, via string) (server.LogState,
 func (f *fakeAPI) ResetLogLevels(via string) (server.LogState, error) {
 	f.levels, f.via = server.LogLevels{Level: "info"}, append(f.via, via)
 	return f.LogLevels()
+}
+
+// MetricMLWall and MetricMLJury echo what they were asked, or are unavailable without the models.
+func (f *fakeAPI) MetricMLWall(version int) (any, error) {
+	if !f.metricml {
+		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
+	}
+	return map[string]int{"layout": version}, nil
+}
+
+func (f *fakeAPI) MetricMLJury(version, pixel int) (any, error) {
+	if !f.metricml {
+		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
+	}
+	return map[string]int{"layout": version, "pixel": pixel}, nil
 }
 
 func start(t *testing.T, cfg config.Server, api server.API, ui http.Handler) string {
@@ -298,6 +314,33 @@ func TestFeedbackFromBrowsers(t *testing.T) {
 
 // TestLogLevels checks /api/log: reading, changing and resetting the levels, with a request it can't take refused,
 // and a change refused from another site.
+// TestMetricMLDisplays: the displays' endpoints pass their layout and pixel on, -1 when missing; refuse anything but
+// whole numbers; and are 501 where the models don't run.
+func TestMetricMLDisplays(t *testing.T) {
+	api := &fakeAPI{}
+	base := start(t, config.Server{}, api, nil)
+	c := http.DefaultClient
+	if r := send(t, c, "GET", base+"/api/metricml/wall", "", "", nil); r.StatusCode != http.StatusNotImplemented || !strings.Contains(r.Body, "no models") {
+		t.Errorf("without the models: %d %s", r.StatusCode, r.Body)
+	}
+	api.metricml = true
+	for path, want := range map[string]string{
+		"/api/metricml/wall":                     `"layout": -1`,
+		"/api/metricml/wall?layout=7":            `"layout": 7`,
+		"/api/metricml/jury?layout=7&pixel=1234": `"pixel": 1234`,
+		"/api/metricml/jury":                     `"pixel": -1`,
+	} {
+		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, want) {
+			t.Errorf("%s: %d %s, want %s", path, r.StatusCode, r.Body, want)
+		}
+	}
+	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3"} {
+		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", path, r.StatusCode)
+		}
+	}
+}
+
 func TestLogLevels(t *testing.T) {
 	api := &fakeAPI{levels: server.LogLevels{Level: "info"}}
 	base := start(t, config.Server{}, api, nil)

@@ -237,6 +237,8 @@ export interface Settings {
   grafana?: { url: string; org_id: number }
   /** Opens Detective's own dashboard in Grafana, when Grafana has it. */
   dashboard_url?: string
+  /** Whether the learned models are on, so their displays (/showcase) have something to show. */
+  metricml: boolean
 }
 
 /** Logging levels by name: one for everything and some for single components. */
@@ -508,4 +510,87 @@ export interface Overview {
     to_quiet: number
     verifier: { causes_kept: number; causes_dropped: number; citations_added: number; severity_lowered: number }
   }
+}
+
+/** The learned models' LED wall: the layout, when the one asked for isn't current, and a frame of every series. */
+export interface WallView {
+  layout?: WallLayout
+  frame: WallFrame
+}
+
+/** Every series' place on the wall: by job, then family, then series. A pixel's index is its place in that order. */
+export interface WallLayout {
+  version: number
+  /** The entities the families' series are on, which they refer to by index. */
+  entities: string[]
+  jobs: WallJob[]
+}
+
+export interface WallJob {
+  name: string
+  families: WallFamily[]
+}
+
+export interface WallFamily {
+  name: string
+  kind: string
+  /** Each series' entity, an index into the layout's entities, in pixel order. */
+  entities: number[]
+}
+
+export interface WallFrame {
+  at: string
+  layout: number
+  /** One byte a series, base64: the low 4 bits its state (wallStates), the high 4 bits how far beyond its bar. */
+  pixels: string
+  signals: WallSignal[]
+  ticker: { series: number; models: number; lit: number; anomalous: number }
+}
+
+/** An open metricml signal, outlining its job's block; open when it was promoted to open a candidate. */
+export interface WallSignal {
+  job: string
+  family: string
+  entity: string
+  open: boolean
+}
+
+/** One series' models at work on its newest sample. */
+export interface JuryView {
+  pixel: number
+  layout: number
+  /** How it was chosen: pinned, hottest (lit furthest beyond its bar), or tour (a calm one, in turn). */
+  why: 'pinned' | 'hottest' | 'tour'
+  key: string
+  /** The series' labels from the metrics store: data from the stack, shown as text only. */
+  labels: Record<string, string>
+  family: string
+  entity: string
+  kind: string
+  at: string
+  value: number
+  /** The ring, oldest first, and how many models it holds when full. */
+  models: JuryModel[]
+  seats: number
+  /** Whether the models span enough time for the level check to count. */
+  level_on: boolean
+  verdict: { kmeans: boolean; level: boolean; voters: number; agree: number; level_agree: number }
+  /** The newest values, oldest first, against band, the newest model's usual range. */
+  values: { t: string; x: number }[]
+  band: [number, number]
+  /** The newest scored samples' bits, oldest first: c calm, k k-means, l level, b both. */
+  tape: string
+  anomalous: boolean
+  since?: string
+}
+
+/** One model's vote: its distance against its bar (1 is the bar), unless it abstains; the value against its range. */
+export interface JuryModel {
+  from: string
+  to: string
+  abstains: boolean
+  ratio: number
+  level: number
+  lo: number
+  hi: number
 }

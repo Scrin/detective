@@ -680,3 +680,38 @@ func TestWindow(t *testing.T) {
 		t.Error("reset left values")
 	}
 }
+
+// TestWallAndJury: the wall lays series out by job, family and key, and shows each one's state; the jury follows a
+// pinned pixel, else the hottest lit series, else tours the calm ones.
+func TestWallAndJury(t *testing.T) {
+	d := New(trimmedConfig(), compose(), nil)
+	end := t0.Add(60 * time.Hour)
+	for _, h := range []string{"h2", "h1"} {
+		run(d, gauge(h), t0, end, func(at time.Time) float64 { return daily(h, at) }, nil)
+	}
+	run(d, map[string]string{"__name__": "aaa", "host": "h3", "job": "zed"}, end.Add(-30*time.Minute), end, func(time.Time) float64 { return 1 }, nil)
+	at := end.Add(-time.Minute)
+	w := d.Wall(at, -1, nil)
+	if w.Layout == nil || len(w.Layout.Jobs) != 2 || w.Layout.Jobs[0].Name != "app" || w.Layout.Jobs[1].Name != "zed" ||
+		w.Layout.Entities[w.Layout.Jobs[0].Families[0].Entities[0]] != "host=h1/job=app" {
+		t.Fatalf("layout %+v: want app before zed, h1 before h2", w.Layout)
+	}
+	if got := w.Frame.Pixels; len(got) != 3 || got[0] != StateCalm || got[1] != StateCalm || got[2] != StateWarming {
+		t.Errorf("pixels %v: want the two calm, the new one warming", got)
+	}
+	if j, ok := d.Jury(at, w.Frame.Layout, 1); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
+		t.Errorf("pinned on h2: %+v", j)
+	}
+	if j, ok := d.Jury(at, w.Frame.Layout+1, 1); !ok || j.Why != "tour" {
+		t.Errorf("with an old layout and nothing lit: %+v, want a tour", j)
+	}
+	// h1 spikes: lit, and the hottest.
+	at = end
+	d.Ingest([]query.Series{{Labels: gauge("h1"), Points: []query.Point{{T: at, V: daily("h1", at) + 300}}}})
+	if w := d.Wall(at, w.Frame.Layout, nil); w.Layout != nil || w.Frame.Pixels[0]&0xf < StateKMeans || w.Frame.Pixels[0]>>4 == 0 || w.Frame.Ticker.Lit != 1 {
+		t.Errorf("after the spike: %+v, want h1 lit far beyond its bar, and no layout again", w)
+	}
+	if j, ok := d.Jury(at, -1, -1); !ok || j.Why != "hottest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
+		t.Errorf("autopilot: %+v, want the hottest, h1, its tape ending lit", j)
+	}
+}

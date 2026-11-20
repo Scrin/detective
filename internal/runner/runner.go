@@ -77,8 +77,10 @@ type Runner struct {
 	notifier *finding.Notifier
 	sources  detect.Sources
 	logsQ    *query.Logs
-	// metricml is the learned models of metric series, when the configuration turns them on.
+	// metricml is the learned models of metric series, when the configuration turns them on; api, what /api
+	// serves, which their displays are set on.
 	metricml *mlState
+	api      *webapi.API
 	// load is Detective's record of its own requests, which triage gets as evidence.
 	load *query.Load
 
@@ -319,10 +321,11 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	if r.links, err = links.NewResolver(cfg, r.clk, r.logs.server); err != nil {
 		return err
 	}
-	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, &webapi.API{
+	r.api = &webapi.API{
 		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels, Links: r.links,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
-	}, webui.Handler(), r.logs.server)
+	}
+	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, r.api, webui.Handler(), r.logs.server)
 	if err != nil {
 		return err
 	}

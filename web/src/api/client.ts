@@ -8,8 +8,10 @@ import type {
   LogState,
   Overview,
   Settings,
+  JuryView,
   Status,
   StoreInfo,
+  WallView,
 } from './types'
 
 /** An API response that wasn't a success, with the server's own explanation. */
@@ -64,6 +66,11 @@ export const api = {
   status: () => get<Status>('/api/status'),
   store: () => get<StoreInfo>('/api/store'),
   log: () => get<LogState>('/api/log'),
+  /** The wall's frame, with its layout when layout (a version) isn't the current one. */
+  wall: (layout?: number) => get<WallView>(`/api/metricml/wall${layout === undefined ? '' : `?layout=${layout}`}`),
+  /** The jury on the series at pixel in layout, or the one autopilot picks without them. */
+  jury: (pin?: { layout: number; pixel: number }) =>
+    get<JuryView>(`/api/metricml/jury${pin ? `?layout=${pin.layout}&pixel=${pin.pixel}` : ''}`),
   setLog: async (levels: LogLevels) =>
     (
       await request('/api/log', {

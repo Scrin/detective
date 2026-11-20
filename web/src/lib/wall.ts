@@ -1,0 +1,279 @@
+import type { WallLayout } from '../api/types'
+
+// The LED wall's geometry and colours, apart from the canvas that draws them, so they can be tested.
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** The wall's pixel states, the low 4 bits of a pixel (metricml's State constants). */
+export const wallStates = { warming: 0, constant: 1, calm: 2, stale: 3, kmeans: 4, level: 5, both: 6 } as const
+
+/** Decodes a frame's pixels: one byte a series. */
+export function decodePixels(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+/** Whether a pixel is lit: its newest sample set a bit. */
+export const lit = (p: number) => (p & 0xf) >= wallStates.kmeans
+
+/** How far beyond its bar a lit pixel went, 0 (at the bar) to 1 (three times it or more). */
+export const heat = (p: number) => (p >> 4) / 15
+
+/** A pixel's state in words, for the tooltip. */
+export function stateText(p: number): string {
+  switch (p & 0xf) {
+    case wallStates.warming:
+      return 'warming up: no models yet'
+    case wallStates.constant:
+      return 'constant lately'
+    case wallStates.calm:
+      return 'calm'
+    case wallStates.stale:
+      return 'no sample lately'
+    case wallStates.kmeans:
+      return 'unusual in shape'
+    case wallStates.level:
+      return 'unusual in level'
+    default:
+      return 'unusual in shape and level'
+  }
+}
+
+/**
+ * Lays values out in rect as a squarified treemap: each value gets a rectangle of area in proportion, as close to
+ * square as the algorithm finds. The rectangles come back in the values' order; a value of 0 gets an empty one.
+ */
+export function squarify(values: number[], rect: Rect): Rect[] {
+  const out: Rect[] = values.map(() => ({ x: rect.x, y: rect.y, w: 0, h: 0 }))
+  const total = values.reduce((a, b) => a + b, 0)
+  if (total <= 0 || rect.w <= 0 || rect.h <= 0) return out
+  const scale = (rect.w * rect.h) / total
+  const order = values
+    .map((v, i) => ({ i, a: v * scale }))
+    .filter((e) => e.a > 0)
+    .sort((a, b) => b.a - a.a)
+  const worst = (row: number[], side: number) => {
+    const s = row.reduce((a, b) => a + b, 0)
+    const hi = Math.max(...row)
+    const lo = Math.min(...row)
+    return Math.max((side * side * hi) / (s * s), (s * s) / (side * side * lo))
+  }
+  let r = { ...rect }
+  let row: { i: number; a: number }[] = []
+  const place = () => {
+    const s = row.reduce((a, e) => a + e.a, 0)
+    if (r.w >= r.h) {
+      const w = s / r.h
+      let y = r.y
+      for (const e of row) {
+        out[e.i] = { x: r.x, y, w, h: e.a / w }
+        y += e.a / w
+      }
+      r = { x: r.x + w, y: r.y, w: r.w - w, h: r.h }
+    } else {
+      const h = s / r.w
+      let x = r.x
+      for (const e of row) {
+        out[e.i] = { x, y: r.y, w: e.a / h, h }
+        x += e.a / h
+      }
+      r = { x: r.x, y: r.y + h, w: r.w, h: r.h - h }
+    }
+    row = []
+  }
+  for (const e of order) {
+    const side = Math.min(r.w, r.h)
+    const areas = row.map((x) => x.a)
+    if (row.length === 0 || worst([...areas, e.a], side) <= worst(areas, side)) {
+      row.push(e)
+    } else {
+      place()
+      row.push(e)
+    }
+  }
+  if (row.length > 0) place()
+  return out
+}
+
+/** A job's block on the wall: where it is, its label's height, and its pixels' size, columns and first index. */
+export interface Block {
+  job: string
+  rect: Rect
+  label: number
+  size: number
+  cols: number
+  first: number
+  count: number
+}
+
+/** Where every pixel goes: the blocks, and each pixel's top-left corner and size. */
+export interface Placement {
+  width: number
+  height: number
+  blocks: Block[]
+  x: Float32Array
+  y: Float32Array
+  size: Uint8Array
+}
+
+/** The gap between blocks, and the height of a block's label when it has room for one. */
+const blockGap = 6
+const labelHeight = 18
+
+/**
+ * Places the layout's series on a wall of width × height: jobs as a squarified treemap by series count, and in each
+ * job's block its families' series in rows, each family starting a row of its own, at the largest pixel size that
+ * fits the block.
+ */
+export function placeWall(layout: WallLayout, width: number, height: number): Placement {
+  const counts = layout.jobs.map((j) => j.families.reduce((n, f) => n + f.entities.length, 0))
+  const total = counts.reduce((a, b) => a + b, 0)
+  const p: Placement = {
+    width,
+    height,
+    blocks: [],
+    x: new Float32Array(total),
+    y: new Float32Array(total),
+    size: new Uint8Array(total),
+  }
+  const rects = squarify(counts, { x: 0, y: 0, w: width, h: height })
+  // The size the pixels would have if the wall were one block: no block's pixels are bigger.
+  const ideal = Math.max(1, Math.floor(Math.sqrt((width * height) / Math.max(total, 1)) - 1))
+  let first = 0
+  layout.jobs.forEach((job, j) => {
+    const r = rects[j]!
+    // Whole pixels, so the canvas draws them crisp.
+    const x = Math.ceil(r.x + blockGap / 2)
+    const y = Math.ceil(r.y + blockGap / 2)
+    const inner = { x, y, w: Math.floor(r.x + r.w - blockGap / 2) - x, h: Math.floor(r.y + r.h - blockGap / 2) - y }
+    const label = inner.h >= 44 && inner.w >= 60 ? labelHeight : 0
+    const rowsAt = (size: number) => {
+      const cols = Math.max(1, Math.floor(inner.w / size))
+      return { cols, rows: job.families.reduce((n, f) => n + Math.ceil(f.entities.length / cols), 0) }
+    }
+    // Each block fills its panel at the largest size that fits, up to half again the wall's size, so a small job
+    // doesn't get giant lights.
+    let size = Math.min(Math.ceil(ideal * 1.5), 40)
+    while (size > 1 && (size > inner.w || rowsAt(size).rows * size > inner.h - label)) size--
+    const { cols } = rowsAt(size)
+    let row = 0
+    let i = first
+    for (const f of job.families) {
+      for (let k = 0; k < f.entities.length; k++, i++) {
+        p.x[i] = inner.x + (k % cols) * size
+        p.y[i] = inner.y + label + (row + Math.floor(k / cols)) * size
+        p.size[i] = size
+      }
+      row += Math.ceil(f.entities.length / cols)
+    }
+    p.blocks.push({ job: job.name, rect: inner, label, size, cols, first, count: counts[j]! })
+    first += counts[j]!
+  })
+  return p
+}
+
+/** The pixel at (x, y) on the wall, or -1 for none. */
+export function pixelAt(p: Placement, x: number, y: number): number {
+  for (const b of p.blocks) {
+    const r = b.rect
+    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue
+    for (let i = b.first; i < b.first + b.count; i++) {
+      const s = p.size[i]!
+      if (x >= p.x[i]! && x < p.x[i]! + s && y >= p.y[i]! && y < p.y[i]! + s) return i
+    }
+    return -1
+  }
+  return -1
+}
+
+/** Where pixel i is in the layout: its job, family and entity. */
+export function describePixel(
+  layout: WallLayout,
+  i: number,
+): { job: string; family: string; kind: string; entity: string } | undefined {
+  let n = 0
+  for (const j of layout.jobs) {
+    for (const f of j.families) {
+      if (i < n + f.entities.length) {
+        return { job: j.name, family: f.name, kind: f.kind, entity: layout.entities[f.entities[i - n]!] ?? '' }
+      }
+      n += f.entities.length
+    }
+  }
+  return undefined
+}
+
+export type RGB = [number, number, number]
+
+export const mix = (a: RGB, b: RGB, t: number): RGB => [
+  a[0] + (b[0] - a[0]) * t,
+  a[1] + (b[1] - a[1]) * t,
+  a[2] + (b[2] - a[2]) * t,
+]
+
+export const css = (c: RGB, alpha = 1) =>
+  `rgb(${Math.round(c[0])} ${Math.round(c[1])} ${Math.round(c[2])}${alpha < 1 ? ` / ${alpha.toFixed(3)}` : ''})`
+
+/** A job's hue for its calm pixels, the same for the same name: in the cool half of the wheel, blue to violet. */
+export function jobHue(name: string): number {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 997
+  return 170 + (h % 110)
+}
+
+function hsl(h: number, s: number, l: number): RGB {
+  const a = s * Math.min(l, 1 - l)
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12
+    return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))
+  }
+  return [f(0), f(8), f(4)]
+}
+
+const amber: RGB = [255, 176, 32]
+const red: RGB = [255, 64, 48]
+const magenta: RGB = [236, 72, 255]
+const rose: RGB = [255, 56, 120]
+const white: RGB = [255, 250, 235]
+
+/**
+ * A pixel's colour when unlit, as a dim LED: calm in its job's hue, warming grey, constant a deeper blue, stale
+ * nearly off. jitter, from -1 to 1, varies its brightness a little, as real LEDs do.
+ */
+export function baseColour(p: number, hue: number, jitter = 0): RGB {
+  const j = 1 + jitter * 0.12
+  switch (p & 0xf) {
+    case wallStates.warming:
+      return hsl(220, 0.12, 0.17 * j)
+    case wallStates.constant:
+      return hsl(225, 0.55, 0.2 * j)
+    case wallStates.stale:
+      return hsl(220, 0.2, 0.09 * j)
+    default:
+      return hsl(hue, 0.38, 0.175 * j)
+  }
+}
+
+/** A lit pixel's colour: k-means amber to red as it goes further beyond its bar, level magenta, both rose. */
+export function litColour(p: number): RGB {
+  switch (p & 0xf) {
+    case wallStates.level:
+      return magenta
+    case wallStates.both:
+      return rose
+    default:
+      return mix(amber, red, heat(p))
+  }
+}
+
+/** A glowing pixel's core: its colour, whitened toward the middle of its glow, as a hot LED looks. */
+export function coreColour(hot: RGB, glow: number): RGB {
+  return mix(hot, white, 0.55 * glow * glow)
+}

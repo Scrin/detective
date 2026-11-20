@@ -53,6 +53,11 @@ export default function Layout() {
             <NavLink to="/status" className={navLink}>
               Status
             </NavLink>
+            {settings.data?.metricml && (
+              <NavLink to="/showcase" className={navLink} title="The learned models' live displays, full screen">
+                Showcase
+              </NavLink>
+            )}
           </nav>
           <div className="ml-auto flex items-center gap-3 text-xs text-zinc-500">
             {settings.data?.shadow && (

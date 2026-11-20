@@ -1,0 +1,101 @@
+package webapi_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/server"
+	"github.com/Scrin/detective/internal/webapi"
+)
+
+// stack serves two hosts' queue depths and request counters, the first host's queue with a fault from fault on.
+type stack struct{ t0, fault time.Time }
+
+func (s stack) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	var out []query.Series
+	for _, host := range []string{"h1.example.com", "h2.example.com"} {
+		for _, name := range []string{"queue_depth", "requests_total"} {
+			ser := query.Series{Labels: map[string]string{"__name__": name, "host": host, "job": "app"}}
+			for t := start; !t.After(end); t = t.Add(step) {
+				m := t.Sub(s.t0).Minutes()
+				v := 100 + 20*math.Sin(2*math.Pi*m/1440) + float64(int64(m)*7%5)/2
+				if name == "requests_total" {
+					v = 30*m + float64(int64(m)*3%7)
+				}
+				if host == "h1.example.com" && name == "queue_depth" && !t.Before(s.fault) {
+					v += 200
+				}
+				ser.Points = append(ser.Points, query.Point{T: t, V: v})
+			}
+			out = append(out, ser)
+		}
+	}
+	return out, nil
+}
+
+type liveViews struct{ l *metricml.Live }
+
+func (v liveViews) Wall(version int) (metricml.WallView, error) { return v.l.Wall(version), nil }
+
+func (v liveViews) Jury(version, pixel int) (metricml.JuryView, error) {
+	j, ok := v.l.Jury(version, pixel)
+	if !ok {
+		return j, errors.New("nothing scored")
+	}
+	return j, nil
+}
+
+// TestMetricMLViews writes the displays' golden files from real models: warmed up on two and a half days of two
+// hosts, then a few minutes into a fault on the first.
+func TestMetricMLViews(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	fault := t0.Add(56 * time.Hour)
+	l, err := metricml.NewLive(stack{t0: t0, fault: fault}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 6 * time.Hour, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
+		Tiers:   metricml.NewTiers(metricml.DefaultRollup(), metricml.DefaultRollup(), 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Warm(t.Context(), t0, fault.Add(-30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for at := fault.Add(-29 * time.Minute); !at.After(fault.Add(4 * time.Minute)); at = at.Add(time.Minute) {
+		if _, err := l.Evaluate(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := &webapi.API{}
+	if _, err := api.MetricMLWall(-1); !errors.Is(err, server.ErrUnavailable) {
+		t.Errorf("without the models: %v, want unavailable", err)
+	}
+	api.SetMetricML(liveViews{l})
+	wall, err := api.MetricMLWall(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := wall.(metricml.WallView)
+	if w.Layout == nil || len(w.Frame.Pixels) != 4 || w.Frame.Ticker.Lit != 1 || w.Frame.Pixels[0]&0xf < metricml.StateKMeans {
+		t.Fatalf("wall %+v: want the layout and four pixels, h1's queue lit", w)
+	}
+	if again, _ := api.MetricMLWall(w.Frame.Layout); again.(metricml.WallView).Layout != nil {
+		t.Error("the layout again, though the caller has it")
+	}
+	jury, err := api.MetricMLJury(-1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := jury.(metricml.JuryView); j.Why != "hottest" || j.Labels["host"] != "h1.example.com" || len(j.Models) < 10 || !j.Verdict.Level {
+		t.Fatalf("jury %+v: want the hottest, h1's queue, with most of a ring, its level bit set", j)
+	}
+	golden(t, "metricml-wall.json", wall)
+	golden(t, "metricml-jury.json", jury)
+}

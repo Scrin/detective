@@ -7,11 +7,13 @@ import type {
   CandidateItem,
   Detail,
   Finding,
+  JuryView,
   LogState,
   Overview,
   Settings,
   Status,
   StoreInfo,
+  WallView,
 } from '../api/types'
 import { routes } from '../router'
 // Real API responses, written by the Go tests (go test ./internal/webapi -update).
@@ -20,6 +22,8 @@ import candidates from '../../../internal/webapi/testdata/candidates.json'
 import detail from '../../../internal/webapi/testdata/finding.json'
 import findings from '../../../internal/webapi/testdata/findings.json'
 import log from '../../../internal/webapi/testdata/log.json'
+import jury from '../../../internal/webapi/testdata/metricml-jury.json'
+import wall from '../../../internal/webapi/testdata/metricml-wall.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
 import store from '../../../internal/webapi/testdata/store.json'
@@ -33,6 +37,8 @@ export const fixtures = {
   log: log as unknown as LogState,
   overview: overview as unknown as Overview,
   store: store as unknown as StoreInfo,
+  wall: wall as unknown as WallView,
+  jury: jury as unknown as JuryView,
   // The runner's status has no golden file: this is its shape while running.
   status: {
     version: 'edge (0123456789ab)',
@@ -146,6 +152,8 @@ export function mockApi(
     candidate?: CandidateDetail
     status?: Status
     findings?: Finding[]
+    /** The learned models' displays' answer instead, such as a 501 where they don't run. */
+    displays?: Response
   } = {},
 ): Call[] {
   const calls: Call[] = []
@@ -160,6 +168,8 @@ export function mockApi(
     '/api/overview': fixtures.overview,
     '/api/store': fixtures.store,
     '/api/status': instead.status ?? fixtures.status,
+    '/api/metricml/wall': fixtures.wall,
+    '/api/metricml/jury': fixtures.jury,
   }
   vi.stubGlobal(
     'fetch',
@@ -167,6 +177,7 @@ export function mockApi(
       calls.push({ url, init })
       if (init?.method === 'POST') return new Response(null, { status: 204 })
       if (init?.method === 'PUT' || init?.method === 'DELETE') return Response.json(fixtures.log)
+      if (instead.displays && url.startsWith('/api/metricml/')) return instead.displays.clone()
       const body = bodies[url.split('?')[0] ?? '']
       return body ? Response.json(body) : new Response('no such finding', { status: 404 })
     }),

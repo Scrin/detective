@@ -70,33 +70,70 @@ type Result struct {
 // Evaluate reads the samples after the last read up to to, a step at a time as the replay does, and returns the
 // signals that opened and closed. After a long pause it reads at most a chunk, the newest.
 func (l *Live) Evaluate(ctx context.Context, to time.Time) (Result, error) {
-	var res Result
+	b, err := l.Read(ctx, to)
+	if err != nil {
+		return Result{}, err
+	}
+	return l.Apply(b), nil
+}
+
+// Batch is the samples one evaluation read, to apply.
+type Batch struct {
+	start, end time.Time
+	series     []query.Series
+}
+
+// Read reads the samples after the last read up to to. It changes nothing, so it may run while the views are read;
+// Apply then takes them in.
+func (l *Live) Read(ctx context.Context, to time.Time) (Batch, error) {
 	end := to.Truncate(l.step)
 	if !end.After(l.read) {
-		return res, nil
+		return Batch{}, nil
 	}
 	start := l.read.Add(l.step)
 	if l.read.IsZero() || end.Sub(start) > l.chunk {
 		start = end.Add(-l.chunk + l.step)
 	}
-	var all []query.Series
+	b := Batch{start: start, end: end}
 	for _, sel := range l.selectors {
 		ss, err := l.src.Range(ctx, sel, start, end, l.step)
 		if err != nil {
-			return res, fmt.Errorf("metricml: reading %s: %w", sel, err)
+			return Batch{}, fmt.Errorf("metricml: reading %s: %w", sel, err)
 		}
-		all = append(all, ss...)
+		b.series = append(b.series, ss...)
 	}
-	feeds := l.d.prepare(all)
-	for t := start; !t.After(end); t = t.Add(l.step) {
+	return b, nil
+}
+
+// Apply feeds a batch to the models a step at a time, and returns the signals that opened and closed.
+func (l *Live) Apply(b Batch) Result {
+	var res Result
+	if b.end.IsZero() {
+		return res
+	}
+	feeds := l.d.prepare(b.series)
+	for t := b.start; !t.After(b.end); t = t.Add(l.step) {
 		l.d.feedUntil(feeds, t)
 		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
 		res.Opened = append(res.Opened, opened...)
 		res.Closed = append(res.Closed, closed...)
 	}
-	l.read = end
-	return res, nil
+	l.read = b.end
+	return res
 }
+
+// Wall returns the LED wall as of the newest step read: its frame, and its layout when version isn't the current
+// one.
+func (l *Live) Wall(version int) WallView {
+	open := []WallSignal{}
+	for _, s := range l.tiers.Active() {
+		open = append(open, WallSignal{Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
+	}
+	return l.d.Wall(l.read, version, open)
+}
+
+// Jury returns the jury on the series at pixel in the layout version, or one autopilot picks: see Detector.Jury.
+func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.read, version, pixel) }
 
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
