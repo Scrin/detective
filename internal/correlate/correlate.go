@@ -33,6 +33,12 @@ const (
 	// of the same workload join for as long as the candidate is open; neighbours only when they start together, so
 	// a long outage doesn't swallow everything else that happens on its host.
 	JoinWindow = 30 * time.Minute
+	// HostWindow is how close in start time two signals related only through their host must be to join: one on an
+	// entity without a workload, such as the host's node_exporter or a scrape check, and one of another group on the
+	// same host. Shorter than JoinWindow: on a busy host something starts within half an hour of anything, and such a
+	// join can put unrelated problems in one candidate, which triage then explains by the wrong cause. A signal it
+	// leaves apart still sees its host's changes, such as a rollout's restarts, which attach as before.
+	HostWindow = 10 * time.Minute
 )
 
 // Candidate is a group of related signals: one possible incident.
@@ -160,6 +166,7 @@ const (
 	LinkAfterRestart  = "after_restart"
 	LinkHostWide      = "host_wide"
 	LinkRelatedEntity = "related_entity"
+	LinkHostLevel     = "host_level"
 	LinkWave          = "wave"
 )
 
@@ -169,6 +176,7 @@ var linkReasons = map[string]string{
 	"the same signal, after a restart":                             LinkAfterRestart,
 	"a host-wide signal on the same scope":                         LinkHostWide,
 	"a related entity within the join window":                      LinkRelatedEntity,
+	"a signal on the same host within the host window":             LinkHostLevel,
 	"the same signal starting together on the same scope or group": LinkWave,
 }
 
@@ -606,8 +614,13 @@ func link(o, s detect.Signal) string {
 	if (o.HostWide || s.HostWide) && o.Entity.Scope.Value != "" && o.Entity.Scope.Value == s.Entity.Scope.Value {
 		return "a host-wide signal on the same scope"
 	}
-	if related(o.Entity, s.Entity) {
+	switch relate(o.Entity, s.Entity) {
+	case closely:
 		return "a related entity within the join window"
+	case byHost:
+		if d := s.Start.Sub(o.Start); d <= HostWindow && d >= -HostWindow {
+			return "a signal on the same host within the host window"
+		}
 	}
 	if wave(o, s) {
 		return "the same signal starting together on the same scope or group"
@@ -622,22 +635,37 @@ func sameWorkload(a, b inventory.Entity) bool {
 		(a.Scope.Value == "" || b.Scope.Value == "" || a.Scope.Value == b.Scope.Value)
 }
 
-// related reports whether two entities are close enough that their signals belong to one candidate: the same
-// workload name (a container and the trace service of the same name), the same group on the same scope, or an
-// entity without a workload, such as a host's node_exporter, and anything on its scope.
-func related(a, b inventory.Entity) bool {
+// relation is how two entities relate: not at all; closely, by the same workload name (a container and the trace
+// service of the same name) or the same group on the same scope; or only by their host, when one has no workload,
+// such as a host's node_exporter, and the other is anything else on its scope.
+type relation int
+
+const (
+	unrelated relation = iota
+	closely
+	byHost
+)
+
+func relate(a, b inventory.Entity) relation {
 	if sameWorkload(a, b) {
-		return true
+		return closely
 	}
 	if a.Scope.Value != b.Scope.Value {
-		return false
+		return unrelated
 	}
 	if a.Group.Value != "" && a.Group.Value == b.Group.Value {
-		return true
+		return closely
 	}
 	hostLevel := func(e inventory.Entity) bool { return e.Scope.Value != "" && e.Workload.Value == "" }
-	return hostLevel(a) || hostLevel(b)
+	if hostLevel(a) || hostLevel(b) {
+		return byHost
+	}
+	return unrelated
 }
+
+// related reports whether two entities are related at all, closely or by their host: a change on one may explain
+// signals on the other.
+func related(a, b inventory.Entity) bool { return relate(a, b) != unrelated }
 
 // applies reports whether a change may explain signals on e. A change without an entity applies to everything.
 func applies(ch detect.Change, e inventory.Entity) bool {

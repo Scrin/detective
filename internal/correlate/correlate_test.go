@@ -322,8 +322,35 @@ func TestJoinReasons(t *testing.T) {
 			reasons = append(reasons, j.Reason)
 		}
 	}
-	if want := []string{correlate.LinkSameWorkload, correlate.LinkRelatedEntity}; !slices.Equal(reasons, want) {
+	if want := []string{correlate.LinkSameWorkload, correlate.LinkHostLevel}; !slices.Equal(reasons, want) {
 		t.Errorf("reasons %q, want %q", reasons, want)
+	}
+}
+
+// TestHostWindow: a signal related to a candidate only by its host joins within HostWindow, not later in JoinWindow;
+// one of the candidate's group still joins anywhere in JoinWindow; and a change on the host still attaches.
+func TestHostWindow(t *testing.T) {
+	node := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	api, _ := sig("api_errors", ent("web1", "shop", "api"), t0, time.Hour)
+	reboot := detect.Change{At: t0.Add(-time.Hour), Kind: detect.ChangeRestart, Name: "boot", Entity: node}
+	for _, tc := range []struct {
+		name  string
+		s     detect.Signal
+		joins bool
+	}{
+		{"the host's CPU 8 minutes in", detect.Signal{ID: "host_cpu", Detector: "deviation", Name: "host_cpu", Entity: node, Start: t0.Add(8 * time.Minute)}, true},
+		{"the host's disk 15 minutes in", detect.Signal{ID: "host_disk", Detector: "deviation", Name: "host_disk", Entity: node, Start: t0.Add(15 * time.Minute)}, false},
+		{"the shop's db 15 minutes in", detect.Signal{ID: "db_latency", Detector: "deviation", Name: "db_latency", Entity: ent("web1", "shop", "db"), Start: t0.Add(15 * time.Minute)}, true},
+	} {
+		c := correlate.New(time.UTC)
+		c.Update(detect.Result{Opened: []detect.Signal{api}, Changes: []detect.Change{reboot}}, t0)
+		opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{tc.s}}, tc.s.Start)
+		if joined := len(opened) == 0; joined != tc.joins {
+			t.Errorf("%s: joined %v, want %v", tc.name, joined, tc.joins)
+		}
+		if open := c.Open(); len(open[0].Changes) != 1 {
+			t.Errorf("%s: the api's candidate has changes %+v, want the host's reboot", tc.name, open[0].Changes)
+		}
 	}
 }
 

@@ -2526,6 +2526,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "host_level"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d55181"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "wave"
             },
             "properties": [

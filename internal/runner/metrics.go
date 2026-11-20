@@ -253,7 +253,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"what"}),
 		links: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_signal_links_total",
-			Help: "Signals that joined an open candidate, by reason: same_workload, after_restart, host_wide, related_entity or wave.",
+			Help: "Signals that joined an open candidate, by reason: same_workload, after_restart, host_wide, related_entity, host_level or wave.",
 		}, []string{"reason"}),
 		candidateSignals: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name: "detective_candidate_signals", Help: "Signals in each candidate when it ended.", Buckets: []float64{1, 2, 3, 5, 10, 20, 50},

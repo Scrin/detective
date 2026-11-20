@@ -66,7 +66,7 @@ metrics.
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
 | `detective_candidates_opened_total` | counter | `recurring`: `true` (earlier ones happened at the same time of day), `false` | Candidates that opened |
-| `detective_signal_links_total` | counter | `reason`: `same_workload`, `after_restart` (the same signal, after a restart), `host_wide` (a host-wide signal on the same scope), `related_entity` (within the join window), `wave` (the same signal starting together on the same scope or group) | Signals that joined an open candidate, and why. Against `detective_candidates_opened_total`: how much correlation groups |
+| `detective_signal_links_total` | counter | `reason`: `same_workload`, `after_restart` (the same signal, after a restart), `host_wide` (a host-wide signal on the same scope), `related_entity` (closely related, within the join window), `host_level` (related only by their host, such as node-exporter's signals and a container's, within 10 minutes), `wave` (the same signal starting together on the same scope or group) | Signals that joined an open candidate, and why. Against `detective_candidates_opened_total`: how much correlation groups |
 | `detective_candidate_signals` | histogram | — | Signals in each candidate when it ended: whether changes such as deploys make giant candidates |
 | `detective_candidates_resumed_total` | counter | — | Candidates an earlier run left open, carried over a restart |
 | `detective_candidates_merged_total` | counter | — | Candidates folded into an older one when a signal linked them |
