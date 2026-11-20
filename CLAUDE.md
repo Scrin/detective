@@ -42,7 +42,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/webui`: serves the web UI's build, embedded with `-tags embed`; without the tag there's no UI and no need for Node.
 - `web`: the web UI, a Vite project with React, TypeScript, Tailwind, React Router and TanStack Query.
 - `docs`: the quickstart, the configuration reference and the metrics reference. Tests in `internal/config` fail when the configuration reference misses a config key or a shipped signal, when the metrics reference misses a metric or a label, and when a shipped alert rule uses a metric it doesn't describe.
-- `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process, and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
+- `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process (with the learned models, warm-started, in the scenarios that ask for them), and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
 - `internal/agent`: what the LLM does: template classification, evidence packs, triage with tools, the verifier. Prompts are versioned files in `prompts/`.
 - `internal/redact`: secrets and personal data masked before anything reaches the LLM.
 - `internal/llm`: the OpenAI-compatible client (pacing, retries) and the endpoint probe.

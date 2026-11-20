@@ -10,6 +10,8 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/query"
 )
 
 // Outcome is what the pipeline found: closed and still-open candidates, every signal and change.
@@ -19,15 +21,42 @@ type Outcome struct {
 	Changes    []detect.Change
 }
 
+// MetricML runs the learned models beside the detectors, as `detective run` does with metricml.enabled: on the
+// world's metrics named, with their signals in two tiers, Join's that only join candidates and Open's that open
+// their own, at most Cap a day.
+type MetricML struct {
+	Metrics    []string
+	Join, Open metricml.RollupConfig
+	Cap        int
+}
+
+// warmStart is the history the learned models read before `from`: what they remember.
+const warmStart = 54 * time.Hour
+
 // Pipeline runs the detectors, the log intake and the correlator over w from `from` to `to`, a day at a time, as a
-// backtest does over real history. Log templates are learned from seed before `from`.
-func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping inventory.Mapping, signals []config.Signal, scopes []config.Scope, from, to time.Time, seed time.Duration) (Outcome, error) {
+// backtest does over real history. Log templates are learned from seed before `from`. With ml, the learned models
+// run too, after a warm start on the history before `from`.
+func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping inventory.Mapping, signals []config.Signal, scopes []config.Scope, from, to time.Time, seed time.Duration, ml *MetricML) (Outcome, error) {
 	signals = append(signals, detect.ScopeSignals(scopes)...)
 	engine := detect.New(set, detect.Sources{Metrics: w, Logs: w}, mapping, signals, nil)
 	var intake *detect.Intake
 	if len(scopes) > 0 {
 		intake = detect.NewIntake(set, w, scopes, mapping)
 		if err := intake.Seed(ctx, from.Add(-seed), from); err != nil {
+			return Outcome{}, err
+		}
+	}
+	var live *metricml.Live
+	if ml != nil {
+		var err error
+		live, err = metricml.NewLive(named{w}, metricml.LiveOptions{
+			Selectors: ml.Metrics, Step: time.Minute, Chunk: 6 * time.Hour, Config: metricml.DefaultConfig(), Mapping: mapping,
+			Tiers: metricml.NewTiers(ml.Join, ml.Open, ml.Cap),
+		})
+		if err != nil {
+			return Outcome{}, err
+		}
+		if err := live.Warm(ctx, from.Add(-warmStart), from); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -46,6 +75,14 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			res.Closed = append(res.Closed, lr.Closed...)
 			res.Errors = append(res.Errors, lr.Errors...)
 		}
+		if live != nil {
+			mr, err := live.Evaluate(ctx, next)
+			if err != nil {
+				return out, err
+			}
+			res.Opened = append(res.Opened, mr.Opened...)
+			res.Closed = append(res.Closed, mr.Closed...)
+		}
 		if len(res.Errors) > 0 {
 			return out, errors.Join(res.Errors...)
 		}
@@ -62,6 +99,9 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		if intake != nil {
 			active = append(active, intake.Active()...)
 		}
+		if live != nil {
+			active = append(active, live.Active()...)
+		}
 		corr.Refresh(active)
 		out.Candidates = append(out.Candidates, closed...)
 		cur = next
@@ -73,4 +113,20 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 	sort.Slice(out.Candidates, func(i, j int) bool { return out.Candidates[i].Start.Before(out.Candidates[j].Start) })
 	sort.Slice(out.Signals, func(i, j int) bool { return out.Signals[i].Start.Before(out.Signals[j].Start) })
 	return out, nil
+}
+
+// named reads w as the metrics store would answer the learned models: each series with its metric's name.
+type named struct{ w *World }
+
+func (n named) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	ss, err := n.w.Range(ctx, q, start, end, step)
+	for i := range ss {
+		labels := make(map[string]string, len(ss[i].Labels)+1)
+		for k, v := range ss[i].Labels {
+			labels[k] = v
+		}
+		labels["__name__"] = q
+		ss[i].Labels = labels
+	}
+	return ss, err
 }

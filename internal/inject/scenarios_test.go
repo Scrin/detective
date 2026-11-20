@@ -14,6 +14,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inject"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -103,6 +104,23 @@ func signals() []config.Signal {
 
 func pipeline(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome {
 	t.Helper()
+	return run(t, w, from, to, nil)
+}
+
+// learning runs the pipeline with the learned models on the containers' CPU, at the defaults of `detective run`.
+func learning(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome {
+	t.Helper()
+	join := metricml.DefaultRollup()
+	join.CloseAfter = 30 * time.Minute
+	open := metricml.RollupConfig{
+		Share: 0.5, MinAnomalous: 3, EscapeAfter: time.Hour, EscapeRatio: 8, Established: 24 * time.Hour, Hold: 15 * time.Minute,
+		CloseAfter: 30 * time.Minute,
+	}
+	return run(t, w, from, to, &inject.MetricML{Metrics: []string{"cpu"}, Join: join, Open: open, Cap: 10})
+}
+
+func run(t *testing.T, w *inject.World, from, to time.Time, ml *inject.MetricML) inject.Outcome {
+	t.Helper()
 	t.Parallel()
 	set := detect.NewSettings(config.DefaultDetect(), loc, time.Minute)
 	// A week of baselines and a few hours of log history are plenty for this small world, and keep the race
@@ -110,7 +128,7 @@ func pipeline(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome 
 	set.BaselineDays = 7
 	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
 	scopes := []config.Scope{{Name: "web1", Logs: `{host="web1"}`}}
-	out, err := inject.Pipeline(context.Background(), w, set, mapping, signals(), scopes, from, to, 6*time.Hour)
+	out, err := inject.Pipeline(context.Background(), w, set, mapping, signals(), scopes, from, to, 6*time.Hour, ml)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +306,68 @@ func TestConfigChangeShiftsLevel(t *testing.T) {
 	c := only(t, out, at, at.Add(time.Hour))
 	if changed := has(c, "shift", "cpu") || has(c, "deviation", "cpu"); !changed || !hasChange(c, detect.ChangeVersion) {
 		t.Errorf("want the CPU change tied to the new image: signals %+v, changes %+v", c.Signals, c.Changes)
+	}
+}
+
+// TestLearnedQuietDay: with the learned models on, an ordinary day still makes no candidate: what they find in its
+// noise only joins candidates, and nothing meets the conditions to open one.
+func TestLearnedQuietDay(t *testing.T) {
+	out := learning(t, world(), day, day.Add(24*time.Hour))
+	for _, c := range out.Candidates {
+		t.Errorf("a candidate on a quiet day: %s %s", c.Start.In(loc).Format("15:04"), c.Title)
+	}
+}
+
+// TestWorkerOscillates: the worker's CPU starts flipping between 0.15 and 0.45 cores every minute, around its usual
+// 0.3: a shape it has never had. The learned models see it at once; its signal joins nothing, and once it has gone
+// on for an hour, far beyond every model's bar, it opens a candidate of its own, which says which series and how.
+func TestWorkerOscillates(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "worker")
+	f := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		v, ok := f(t)
+		if !t.Before(at) && t.Before(at.Add(3*time.Hour)) {
+			v = 0.15
+			if t.Minute()%2 == 0 {
+				v = 0.45
+			}
+		}
+		return v, ok
+	}
+	out := learning(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(3*time.Hour))
+	p := c.Primary()
+	if p.Detector != metricml.DetectorName || p.JoinOnly || p.Entity.Workload.Value != "worker" || p.Start.Before(at) || p.Start.After(at.Add(5*time.Minute)) {
+		t.Fatalf("primary %+v: want the learned models' signal on the worker, from the oscillation, promoted", p)
+	}
+	if len(p.Series) != 1 || !p.Series[0].Shape || p.Series[0].Kind != "gauge" {
+		t.Errorf("its series %+v: want the worker's CPU, unusual in shape", p.Series)
+	}
+}
+
+// TestLearnedJoinsDeviation: the api's CPU triples for an hour. The deviation detector opens the candidate; the
+// learned models see it too, and their signal joins it as evidence without making it theirs.
+func TestLearnedJoinsDeviation(t *testing.T) {
+	at := day.Add(14 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "api")
+	f := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		v, ok := f(t)
+		if !t.Before(at) && t.Before(at.Add(time.Hour)) {
+			v *= 3
+		}
+		return v, ok
+	}
+	out := learning(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if p := c.Primary(); p.Detector == metricml.DetectorName {
+		t.Errorf("the candidate is the learned models': %+v", p)
+	}
+	if !has(c, "deviation", "cpu") || !has(c, metricml.DetectorName, "cpu") {
+		t.Errorf("want the deviation and the learned models' signal on the api's CPU: %+v", c.Signals)
 	}
 }
 
