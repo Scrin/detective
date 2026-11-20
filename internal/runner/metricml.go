@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -78,6 +79,9 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 			trace.WithAttributes(attribute.Float64("detective.hours", time.Duration(mc.WarmStart).Hours())))
 		started := time.Now()
 		err := live.Warm(ctx, from, to)
+		// What the warm start read is garbage now, several times the models' size: give it back at once rather than
+		// as the runtime gets round to it.
+		debug.FreeOSMemory()
 		t := live.Totals()
 		span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.models", t.Models))
 		tracing.End(span, &err)

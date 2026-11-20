@@ -653,3 +653,30 @@ func TestLive(t *testing.T) {
 		t.Errorf("closed %+v, active %+v: want it closed after the fault", closed, l.Active())
 	}
 }
+
+// TestWindow keeps the last hour of a minute's values through many hours, in order with their times, without its
+// capacity growing past what it reached when it first filled.
+func TestWindow(t *testing.T) {
+	var w window
+	var filled int
+	for m := range 600 {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		w.push(at, float64(m), at.Add(-time.Hour))
+		if m == 60 {
+			filled = cap(w.xs)
+		}
+	}
+	if w.len() != 61 || cap(w.xs) != filled {
+		t.Fatalf("%d values, capacity %d (%d when first full); want 61, not grown", w.len(), cap(w.xs), filled)
+	}
+	for i := range w.len() {
+		at, x := w.at(i)
+		if want := 539 + i; x != float64(want) || !at.Equal(t0.Add(time.Duration(want)*time.Minute)) {
+			t.Fatalf("value %d: %v at %v, want %d at its minute", i, x, at, want)
+		}
+	}
+	w.reset()
+	if w.len() != 0 {
+		t.Error("reset left values")
+	}
+}

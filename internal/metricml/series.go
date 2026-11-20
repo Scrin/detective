@@ -9,11 +9,44 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 )
 
-// sample is one modelled value.
-type sample struct {
-	t time.Time
-	x float64
+// window holds a series' modelled values of the last training window, oldest first: their times as seconds from
+// base beside the values, 12 bytes a value. The slices are compacted in place when full instead of growing, so a
+// series' window keeps the capacity it reached when it first filled.
+type window struct {
+	base time.Time
+	ts   []int32
+	xs   []float64
+	// head is the oldest value still in the window.
+	head int
 }
+
+// push adds the value x at t, and drops the values before from.
+func (w *window) push(t time.Time, x float64, from time.Time) {
+	if w.base.IsZero() {
+		w.base = t
+	}
+	for w.head < len(w.ts) && w.time(w.head).Before(from) {
+		w.head++
+	}
+	if len(w.xs) == cap(w.xs) && w.head > 0 {
+		n := copy(w.ts, w.ts[w.head:])
+		copy(w.xs, w.xs[w.head:])
+		w.ts, w.xs, w.head = w.ts[:n], w.xs[:n], 0
+	}
+	w.ts = append(w.ts, int32(t.Sub(w.base)/time.Second)) //nolint:gosec // seconds from the series' first value: 68 years fit
+	w.xs = append(w.xs, x)
+}
+
+func (w *window) time(i int) time.Time { return w.base.Add(time.Duration(w.ts[i]) * time.Second) }
+
+// len is how many values the window holds.
+func (w *window) len() int { return len(w.xs) - w.head }
+
+// at returns the i-th value from the oldest, and its time.
+func (w *window) at(i int) (time.Time, float64) { return w.time(w.head + i), w.xs[w.head+i] }
+
+// reset empties the window, keeping its capacity.
+func (w *window) reset() { w.ts, w.xs, w.head = w.ts[:0], w.xs[:0], 0 }
 
 // interval is a span a series was anomalous in, which its training leaves out.
 type interval struct{ from, to time.Time }
@@ -39,10 +72,10 @@ type series struct {
 	havePrev bool
 	step     time.Duration
 
-	// recent are the newest values of the current unbroken run, at most history of them; buf, the values of the last
+	// recent are the newest values of the current unbroken run, at most history of them; win, the values of the last
 	// training window.
 	recent []float64
-	buf    []sample
+	win    window
 
 	models    []*Model
 	lastTrain time.Time
@@ -165,12 +198,7 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 	if !ok || math.IsNaN(x) || math.IsInf(x, 0) {
 		return
 	}
-	s.buf = append(s.buf, sample{t: t, x: x})
-	cut := 0
-	for cut < len(s.buf) && s.buf[cut].t.Before(t.Add(-d.cfg.TrainWindow)) {
-		cut++
-	}
-	s.buf = s.buf[cut:]
+	s.win.push(t, x, t.Add(-d.cfg.TrainWindow))
 	if len(s.recent) == history {
 		copy(s.recent, s.recent[1:])
 		s.recent = s.recent[:history-1]
@@ -329,7 +357,7 @@ func (s *series) due(d *Detector, t time.Time) bool {
 		return false
 	}
 	if len(s.models) == 0 {
-		return len(s.buf) >= d.cfg.MinTrainVectors+history
+		return s.win.len() >= d.cfg.MinTrainVectors+history
 	}
 	return t.Sub(s.lastTrain) >= d.cfg.TrainEvery
 }
@@ -365,24 +393,25 @@ func (s *series) train(d *Detector, t time.Time) {
 		vs = append(vs, features(run)...)
 		run = run[:0]
 	}
-	for _, smp := range s.buf {
-		if masked(smp.t) {
+	for i := range s.win.len() {
+		at, x := s.win.at(i)
+		if masked(at) {
 			nMasked++
 			flush()
 			prev = time.Time{}
 			continue
 		}
-		if !prev.IsZero() && smp.t.Sub(prev) > 3*s.step {
+		if !prev.IsZero() && at.Sub(prev) > 3*s.step {
 			flush()
 		}
-		run = append(run, smp.x)
-		values = append(values, smp.x)
-		lo, hi = math.Min(lo, smp.x), math.Max(hi, smp.x)
-		integer = integer && smp.x == math.Trunc(smp.x)
-		prev = smp.t
+		run = append(run, x)
+		values = append(values, x)
+		lo, hi = math.Min(lo, x), math.Max(hi, x)
+		integer = integer && x == math.Trunc(x)
+		prev = at
 	}
 	flush()
-	if 2*nMasked > len(s.buf) {
+	if 2*nMasked > s.win.len() {
 		s.keptOld++
 		s.lastTrain = t
 		s.trainings.keptOld++
@@ -401,11 +430,12 @@ func (s *series) train(d *Detector, t time.Time) {
 		}
 		vs = picked
 	}
+	first, _ := s.win.at(0)
 	centres, minDist, maxDist, trimDist := train(vs, cfg.MaxIterations, s.seed^uint64(t.Unix())) //nolint:gosec // a seed: wrapping doesn't matter
 	slices.Sort(values)
 	trimLo, trimHi := trimRange(values)
 	m := &Model{
-		From: s.buf[0].t, To: t, Trained: t, Centres: centres, MinDist: minDist, MaxDist: maxDist, TrimDist: trimDist,
+		From: first, To: t, Trained: t, Centres: centres, MinDist: minDist, MaxDist: maxDist, TrimDist: trimDist,
 		Lo: lo, Hi: hi, TrimLo: trimLo, TrimHi: trimHi, Integer: integer,
 	}
 	s.models = append(s.models, m)
@@ -445,7 +475,8 @@ func (s *series) retypeCheck() bool {
 // retype models the series as kind from now on: what it learned as the other kind is dropped, and it starts again.
 func (s *series) retype(kind Kind) {
 	s.kind = kind
-	s.buf, s.recent, s.models, s.intervals = s.buf[:0], s.recent[:0], nil, nil
+	s.win.reset()
+	s.recent, s.models, s.intervals = s.recent[:0], nil, nil
 	s.state, s.trim = hysteresis{}, hysteresis{}
 	s.keptOld, s.nextTry = 0, time.Time{}
 	s.last = verdict{t: s.last.t, x: s.last.x}
