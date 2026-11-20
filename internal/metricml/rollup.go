@@ -79,6 +79,7 @@ func (r *Rollup) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 				if w := g.Anomalous[0]; w.Ratio > o.sig.Score {
 					o.sig.Score, o.sig.Value = w.Ratio, w.X
 				}
+				o.sig.Series = notes(g)
 			}
 			continue
 		}
@@ -277,7 +278,23 @@ func newSignal(t time.Time, id string, g Group, why string) detect.Signal {
 	return detect.Signal{
 		ID: id, Detector: DetectorName, Name: g.Family, Entity: g.Entity, Labels: w.Labels, Start: start,
 		Value: w.X, Baseline: (w.Lo + w.Hi) / 2, Score: w.Ratio, Summary: summary, Query: promQL(w.Labels, g.Kind), Source: "metrics",
+		Series: notes(g),
 	}
+}
+
+// maxNotes is how many of a signal's series it describes: the worst.
+const maxNotes = 6
+
+// notes describes g's anomalous series, worst first, for triage and the web UI.
+func notes(g Group) []detect.SeriesNote {
+	out := make([]detect.SeriesNote, 0, min(len(g.Anomalous), maxNotes))
+	for _, s := range g.Anomalous[:min(len(g.Anomalous), maxNotes)] {
+		out = append(out, detect.SeriesNote{
+			Query: promQL(s.Labels, s.Kind), Kind: s.Kind.String(), Shape: s.KMeans, Level: s.Level,
+			Value: s.X, Lo: s.Lo, Hi: s.Hi, Since: s.Since,
+		})
+	}
+	return out
 }
 
 // promQL is a query for the series with labels as it's modelled: the value, its rate, its mean or its age.

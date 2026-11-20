@@ -40,6 +40,26 @@ type Signal struct {
 	// JoinOnly marks a signal that may join other signals' candidates, as evidence, but never opens one or keeps one
 	// open, such as a learned model's that's too common to stand on its own. Sent again without it, it may.
 	JoinOnly bool `json:"join_only,omitempty"`
+	// Series are the series behind a learned model's signal, worst first: a few of the entity's series of its family
+	// that behaved unlike they have lately.
+	Series []SeriesNote `json:"series,omitempty"`
+}
+
+// SeriesNote is one series behind a learned model's signal: its query, how it's modelled, which of its models' checks
+// found it unusual, its value against the range its models know, and since when.
+type SeriesNote struct {
+	// Query is the series as it's modelled, in PromQL: its value, its rate, its mean or its age.
+	Query string `json:"query"`
+	// Kind is gauge, rate, mean or age.
+	Kind string `json:"kind"`
+	// Shape is whether it moved unlike its models have seen (the k-means bit), Level whether its value is outside
+	// their range.
+	Shape bool      `json:"shape"`
+	Level bool      `json:"level"`
+	Value float64   `json:"value"`
+	Lo    float64   `json:"lo"`
+	Hi    float64   `json:"hi"`
+	Since time.Time `json:"since"`
 }
 
 // Active reports whether the signal hasn't ended.

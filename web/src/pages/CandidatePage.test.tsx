@@ -19,7 +19,7 @@ describe('CandidatePage', () => {
     expect(screen.getByText(d.candidate.changes![0]!.detail)).toBeInTheDocument()
   })
 
-  it('marks a signal that only joins as evidence', async () => {
+  it('marks a signal that only joins as evidence, and lists its series', async () => {
     const d = fixtures.candidate
     const [first, ...rest] = d.candidate.signals
     const evidence = {
@@ -28,11 +28,26 @@ describe('CandidatePage', () => {
       detector: 'metricml',
       summary: 'learned',
       join_only: true,
+      series: [
+        {
+          query: 'queue_depth{host="h1"}',
+          kind: 'gauge',
+          shape: true,
+          level: true,
+          value: 512,
+          lo: 120,
+          hi: 300,
+          since: first!.start,
+        },
+      ],
     }
     mockApi({ candidate: { ...d, candidate: { ...d.candidate, signals: [first!, ...rest, evidence] } } })
     renderAt(`/candidates/${d.short_id}`)
     expect(await screen.findByText('learned')).toBeInTheDocument()
     expect(screen.getAllByText('evidence only')).toHaveLength(1)
+    // Its series, each with which check found it unusual and its usual range.
+    expect(screen.getByText('queue_depth{host="h1"}')).toBeInTheDocument()
+    expect(screen.getByText(/shape and level · now/)).toBeInTheDocument()
   })
 
   it('says why a candidate has no finding', async () => {

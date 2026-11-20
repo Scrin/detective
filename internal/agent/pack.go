@@ -212,12 +212,19 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 	if s.Critical {
 		text += "\ncritical on its own evidence"
 	}
+	if s.JoinOnly {
+		text += "\ncontext only: it joined this candidate, and isn't enough on its own to open one"
+	}
 	untrusted := false
 	if len(s.Examples) > 0 {
 		text += "\nlines like:\n" + strings.Join(s.Examples, "\n")
 		untrusted = untrustedRE.MatchString(strings.Join(s.Examples, "\n"))
 	}
 	p.Add(b.Redact, "signal", s.Summary, text, untrusted)
+	if len(s.Series) > 0 {
+		// The series' labels come from the stack, so the item is untrusted.
+		p.Add(b.Redact, "learned", "the series the learned models find unusual: "+s.Summary, b.learned(s), true)
+	}
 	if s.Query == "" || *series >= maxPackSeries {
 		return
 	}
@@ -277,6 +284,24 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	}
 	slices.Sort(vals)
 	return fmt.Sprintf("every %s; min %s, median %s, max %s\n%s", step, number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
+}
+
+// learned describes a learned model's signal's series, each against the range its models saw.
+func (b *Builder) learned(s detect.Signal) string {
+	var t strings.Builder
+	t.WriteString("Each series as modelled, against the range its models saw over the last two days:\n")
+	for _, n := range s.Series {
+		how := "moving unlike it has"
+		switch {
+		case n.Shape && n.Level:
+			how = "moving unlike it has, and outside its usual range"
+		case n.Level:
+			how = "outside its usual range"
+		}
+		fmt.Fprintf(&t, "- %s (%s): now %s, usually %s to %s; %s since %s\n", n.Query, n.Kind, number(n.Value), number(n.Lo),
+			number(n.Hi), how, n.Since.In(b.Location).Format("15:04"))
+	}
+	return t.String()
 }
 
 func hasLabels(have, want map[string]string) bool {

@@ -652,6 +652,10 @@ func TestLive(t *testing.T) {
 	if len(closed) != 1 || closed[0].End.Before(fault.Add(2*time.Hour)) || len(l.Active()) != 0 {
 		t.Errorf("closed %+v, active %+v: want it closed after the fault", closed, l.Active())
 	}
+	if n := opened[1].Series; len(n) != 1 || n[0].Query != `queue_depth{host="h1", job="app"}` || n[0].Kind != "gauge" || !n[0].Level ||
+		n[0].Value <= n[0].Hi || n[0].Since.Before(fault) {
+		t.Errorf("the promoted signal's series %+v: want h1's queue, outside its usual range since the fault", n)
+	}
 }
 
 // TestWindow keeps the last hour of a minute's values through many hours, in order with their times, without its

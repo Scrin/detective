@@ -92,6 +92,22 @@ export interface Signal {
   host_wide?: boolean
   /** The signal only joins others' candidates, as evidence, and never opens or keeps one open. */
   join_only?: boolean
+  /** A learned model's signal's series, worst first. */
+  series?: SeriesNote[]
+}
+
+/** One series behind a learned model's signal: its query, which check found it unusual, and its usual range. */
+export interface SeriesNote {
+  /** The series as it's modelled, in PromQL: data from the stack, shown as text only. */
+  query: string
+  kind: string
+  /** Whether it moved unlike its models have seen, and whether its value is outside their range. */
+  shape: boolean
+  level: boolean
+  value: number
+  lo: number
+  hi: number
+  since: string
 }
 
 export interface Change {

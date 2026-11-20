@@ -164,3 +164,43 @@ func TestAlertsUnreadable(t *testing.T) {
 		t.Errorf("alerts item = %q", alerts)
 	}
 }
+
+// TestLearnedSeries checks that a learned model's signal brings an item listing its series, each against its usual
+// range, untrusted for the labels it carries; and that a join-only signal says it's context only.
+func TestLearnedSeries(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1.example.com"}}
+	ml := detect.Signal{
+		ID: "metricml/queue_depth/host=db1.example.com", Detector: "metricml", Name: "queue_depth", Entity: host, Start: t0,
+		Summary: "2 of 3 series of queue_depth on host=db1.example.com behave unlike they have lately (shape and level)", JoinOnly: true,
+		Series: []detect.SeriesNote{
+			{Query: `queue_depth{host="db1.example.com", queue="mail"}`, Kind: "gauge", Shape: true, Level: true, Value: 512, Lo: 120, Hi: 300, Since: t0},
+			{Query: `rate(jobs_total{host="db1.example.com"}[5m])`, Kind: "rate", Level: true, Value: 0.25, Lo: 1.5, Hi: 4.125, Since: t0.Add(5 * time.Minute)},
+		},
+	}
+	dev := detect.Signal{ID: "deviation/x", Detector: "deviation", Name: "x", Entity: host, Start: t0, Summary: "x rose"}
+	c := correlate.Candidate{ID: "c", Start: t0, Signals: []detect.Signal{dev, ml}}
+	var learned, signal agent.Evidence
+	for _, it := range b.Build(t.Context(), c, nil, t0.Add(10*time.Minute)).Items {
+		switch {
+		case it.Kind == "learned":
+			learned = it
+		case it.Kind == "signal" && strings.Contains(it.Text, "metricml"):
+			signal = it
+		}
+	}
+	want := "Each series as modelled, against the range its models saw over the last two days:\n" +
+		"- queue_depth{host=\"db1.example.com\", queue=\"mail\"} (gauge): now 512, usually 120 to 300; moving unlike it has, and outside its usual range since 14:00\n" +
+		"- rate(jobs_total{host=\"db1.example.com\"}[5m]) (rate): now 0.25, usually 1.5 to 4.125; outside its usual range since 14:05\n"
+	if learned.Text != want || !learned.Untrusted || !strings.HasPrefix(learned.Title, "the series the learned models find unusual") {
+		t.Errorf("learned item %+v, want text\n%s", learned, want)
+	}
+	if !strings.Contains(signal.Text, "context only") {
+		t.Errorf("the join-only signal's item %q doesn't say it's context only", signal.Text)
+	}
+}

@@ -45,6 +45,15 @@ an error belongs to, such as a request, and whether that then succeeded. An item
 the fields that vary across the signal's lines: when one value makes up most of them, such as one client, one
 address or one name, the problem is with that one thing, not with everything the lines come from.
 
+A signal of detector metricml comes from learned models of each series: every series keeps a few small models of how
+it behaved over the last two days, and a sample counts as unusual when all of them agree, in shape (its recent
+changes moved unlike they have) or in level (its value is outside the range they saw). An item of kind learned lists
+the series behind such a signal, each as a query you can run, with its value against that usual range and since when.
+Unusual for the last two days isn't the same as wrong: a deploy, a new job, a busier day or a backup look unusual to
+it too. Judge it by what changed and what else went wrong at the same time; when nothing else did, it's expected, or
+an anomaly at info. A metricml signal marked context only joined a candidate that other signals opened: it can support
+or explain them, but don't make it the cause on its own. A metricml signal is never critical on its own.
+
 Query metrics you have seen in the evidence or found with list_metrics; don't guess their names or labels. A metric
 query that finds no series usually means no metric has that name or those labels, not that nothing happened, so
 don't conclude anything from it.

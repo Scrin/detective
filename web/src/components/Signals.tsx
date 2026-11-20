@@ -67,10 +67,30 @@ export function Signals({
                 </span>
               ))}
             </p>
-            {s.query && (
-              <pre className="mt-1 overflow-x-auto rounded bg-zinc-950/70 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                {s.query}
-              </pre>
+            {s.series && s.series.length > 0 ? (
+              <ul className="mt-1 space-y-1">
+                {s.series.map((n) => (
+                  <li key={n.query} className="rounded bg-zinc-950/70 px-2 py-1 text-xs">
+                    <div className="overflow-x-auto font-mono text-[11px] whitespace-nowrap text-zinc-400">
+                      {n.query}
+                    </div>
+                    <div className="text-zinc-500">
+                      {n.kind} · {n.shape && n.level ? 'shape and level' : n.shape ? 'shape' : 'level'} · now{' '}
+                      <span className="font-mono text-zinc-300">{formatNumber(n.value)}</span>, usually{' '}
+                      <span className="font-mono text-zinc-300">
+                        {formatNumber(n.lo)}–{formatNumber(n.hi)}
+                      </span>{' '}
+                      · since {formatShort(n.since, tz)}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              s.query && (
+                <pre className="mt-1 overflow-x-auto rounded bg-zinc-950/70 px-2 py-1 font-mono text-[11px] text-zinc-400">
+                  {s.query}
+                </pre>
+              )
             )}
             {s.examples?.map((ex) => (
               <pre
