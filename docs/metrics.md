@@ -121,11 +121,12 @@ With `metricml.enabled`. The models' reads to the metrics store count among the 
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `detective_metricml_ready` | gauge | — | 1 once the warm start has finished and the models evaluate. 0 for long after a start: the warm start is slow or stuck; its span and logs say which |
+| `detective_metricml_ready` | gauge | — | 1 once the warm start has finished and the models evaluate. 0 for over half an hour after a start: the warm start is slow or stuck; its span and logs say which. The Status page and the rule `DetectiveMetricMLNotReady` say so |
+| `detective_metricml_warm_start_failed` | gauge | — | 1 while the models make up for a failed warm start: from the failure until they've learned from as much history as `metricml.warm_start`, or until a restart reads it again. The log's `warm start failed` line says why |
 | `detective_metricml_warm_start_seconds` | gauge | — | How long the warm start took: reading history and feeding it, all of `metricml.warm_start` the first time, and after a restart the hours since the last checkpoint, at least 6. Growing between starts: more series, or a slower metrics store |
 | `detective_metricml_restored_series` | gauge | — | Series whose models the start restored from the store. Well under `detective_metricml_series` after a restart: the saved states were too old or couldn't be read, and those series learned again |
 | `detective_metricml_saved_series_total` | counter | — | Series' states saved to the store, every 10 minutes and at a stop: each series about once a training, every 3 hours. `detective_store_errors_total{op="metricml"}` counts the checkpoints that failed |
-| `detective_metricml_evaluation_seconds` | gauge | — | How long the models took at the last evaluation, reads included. Near the evaluation interval: too many series for pull |
+| `detective_metricml_evaluation_seconds` | gauge | — | How long the models took at the last evaluation, reads included. Over half the evaluation interval for ten evaluations, the Status page says so: a slow metrics store, or too many series for the CPUs |
 | `detective_metricml_series` | gauge | — | Series modelled. A jump: the selectors match more, such as a new host or containers |
 | `detective_metricml_models` | gauge | — | Models in all the series' rings: up to 18 a series. Well under 18 a series for long: series too young, too gappy or too anomalous to train |
 | `detective_metricml_anomalous_series` | gauge | — | Series anomalous now. Against `detective_metricml_series`: the share of the stack that's unusual; a spike across many series is a stack-wide event, or a model problem after a change |

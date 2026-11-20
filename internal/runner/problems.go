@@ -31,6 +31,9 @@ const (
 	ProblemStoreFailing         = "store_failing"
 	ProblemPlainCredential      = "plain_credential" //nolint:gosec // a kind of problem, not a credential
 	ProblemSignalSkipped        = "signal_skipped"
+	ProblemMetricMLSlow         = "metricml_slow"
+	ProblemMetricMLWarming      = "metricml_warming"
+	ProblemMetricMLWarmFailed   = "metricml_warm_start_failed"
 )
 
 const (
@@ -130,6 +133,7 @@ func (r *Runner) problems(now time.Time) []Problem {
 			})
 		}
 	}
+	ps = append(ps, r.metricml.problems(now, r.set.Interval)...)
 	custom := map[string]bool{}
 	for _, s := range r.cfg.CustomSignals {
 		custom[s.Name] = true

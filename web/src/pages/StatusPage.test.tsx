@@ -56,6 +56,34 @@ describe('StatusPage', () => {
     )
   })
 
+  it('shows the learned models, with a link to their page, when metricml is on', async () => {
+    mockApi()
+    renderAt('/status')
+    const card = (await screen.findByText('Metric ML', { selector: 'h2' })).closest('section')!
+    expect(within(card).getByText('15,600')).toBeInTheDocument()
+    expect(within(card).getByText(/15,200 series restored/)).toBeInTheDocument()
+    expect(within(card).getByText(/held back by the cap of 10 a day/)).toBeInTheDocument()
+    expect(within(card).getByRole('link', { name: 'The learned models' })).toHaveAttribute('href', '/metricml')
+  })
+
+  it('says the warm start is still reading, and hides the card without metricml', async () => {
+    const { metricml, ...stats } = fixtures.status.stats
+    mockApi({
+      status: {
+        ...fixtures.status,
+        stats: { ...stats, metricml: { ...metricml, ready: false, warm_seconds: undefined } },
+      },
+    })
+    const { unmount } = renderAt('/status')
+    const card = (await screen.findByText('Metric ML', { selector: 'h2' })).closest('section')!
+    expect(within(card).getByText(/reading 7 hours of history, started/)).toBeInTheDocument()
+    unmount()
+    mockApi({ status: { ...fixtures.status, stats } })
+    renderAt('/status')
+    await screen.findByText('This Detective')
+    expect(screen.queryByText('Metric ML', { selector: 'h2' })).not.toBeInTheDocument()
+  })
+
   it("lists every signal with the runner's numbers and the store's candidates, sortable, and the skipped ones", async () => {
     mockApi()
     renderAt('/status')

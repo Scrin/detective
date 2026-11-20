@@ -380,6 +380,35 @@ export interface RunnerStats {
   }
   /** Lines Detective logged since it started, by level. */
   logged: Record<string, number> | null
+  /** The learned models, with metricml.enabled. */
+  metricml?: MetricMLStats
+}
+
+/** The learned models now, for the Status page. */
+export interface MetricMLStats {
+  /** Whether the warm start has finished and the models evaluate. */
+  ready: boolean
+  /** When the warm start began, and how much history it reads. */
+  warm_started: string
+  warm_hours: number
+  /** How long the warm start took, once done; why it failed, while the models make up for it. */
+  warm_seconds?: number
+  warm_error?: string
+  /** Series whose models the start restored from the store. */
+  restored: number
+  series: number
+  models: number
+  anomalous: number
+  /** Signals open now, by tier: join and open. */
+  open: Record<'join' | 'open', number>
+  /** Signals since the start: join, open (promoted) and capped (held back by cap_per_day; 0 is no cap). */
+  raised: Record<'join' | 'open' | 'capped', number>
+  cap_per_day: number
+  /** How long the models took at the last evaluation, reads included. */
+  seconds: number
+  /** When a checkpoint last went through, and the series' states saved since the start. */
+  saved_at?: string
+  saved: number
 }
 
 /**
@@ -410,6 +439,9 @@ export interface Problem {
     | 'classification_behind'
     | 'signal_skipped'
     | 'plain_credential'
+    | 'metricml_slow'
+    | 'metricml_warming'
+    | 'metricml_warm_start_failed'
   text: string
   since?: string
   metric?: string

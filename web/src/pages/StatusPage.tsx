@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useSettings, useStatus, useStore } from '../api/queries'
-import type { NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
+import type { MetricMLStats, NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
 import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, GrafanaLink, grafanaTitle, Loading, Panel } from '../components/ui'
 import { formatAgo, formatBytes, formatCount, formatDuration, formatFull } from '../lib/format'
@@ -154,6 +154,18 @@ export default function StatusPage() {
           <Panel title="The store and Detective's own log">
             <StoreAndLog store={store.data} st={st} />
           </Panel>
+          {st.metricml && (
+            <Panel
+              title="Metric ML"
+              aside={
+                <Link to="/metricml" className="text-xs text-violet-300 hover:text-violet-200">
+                  The learned models
+                </Link>
+              }
+            >
+              <MetricML ml={st.metricml} now={now} tz={tz} />
+            </Panel>
+          )}
         </div>
       )}
 
@@ -429,6 +441,58 @@ function Delivery({ st, now, tz }: { st: RunnerStats; now: number; tz: string })
         />
       )}
     </div>
+  )
+}
+
+function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string }) {
+  return (
+    <dl className="text-sm">
+      <Row label="Warm start">
+        {!ml.ready ? (
+          <span className="text-amber-300">
+            reading {Math.round(ml.warm_hours)} hours of history, started {formatAgo(ml.warm_started, now)}
+          </span>
+        ) : ml.warm_error ? (
+          <span className="text-amber-300" title={ml.warm_error}>
+            failed: learning as they go
+          </span>
+        ) : (
+          <>
+            {Math.round(ml.warm_hours)} hours in {seconds(ml.warm_seconds ?? 0)}
+          </>
+        )}
+        <span className="text-zinc-400">; {formatCount(ml.restored)} series restored from the store</span>
+      </Row>
+      <Row label="Series modelled">
+        {formatCount(ml.series)}
+        <span className="text-zinc-400">
+          {' '}
+          with {formatCount(ml.models)} models
+          {ml.series > 0 && `, ${(ml.models / ml.series).toFixed(1)} a series`}
+        </span>
+      </Row>
+      <Row label="Anomalous now">
+        <span className={ml.anomalous > 0 ? 'text-rose-300' : ''}>{formatCount(ml.anomalous)}</span>
+      </Row>
+      <Row label="Signals open now">
+        {ml.open.join + ml.open.open}
+        <span className="text-zinc-400">
+          : {ml.open.join} joining only, {ml.open.open} opening candidates
+        </span>
+      </Row>
+      <Row label="Signals since the start">
+        {formatCount(ml.raised.join)}
+        <span className="text-zinc-400">
+          ; {formatCount(ml.raised.open)} promoted
+          {ml.cap_per_day > 0 && `, ${formatCount(ml.raised.capped)} held back by the cap of ${ml.cap_per_day} a day`}
+        </span>
+      </Row>
+      <Row label="The last evaluation took">{ml.ready ? seconds(ml.seconds) : '—'}</Row>
+      <Row label="Last checkpoint">
+        {ml.saved_at ? <span title={formatFull(ml.saved_at, tz)}>{formatAgo(ml.saved_at, now)}</span> : 'not yet'}
+        <span className="text-zinc-400">; {formatCount(ml.saved)} states saved</span>
+      </Row>
+    </dl>
   )
 }
 

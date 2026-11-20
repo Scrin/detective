@@ -375,5 +375,11 @@ off by default.
 | `metricml.open.established` | `24h` | As `join.established`, to open a candidate. |
 | `metricml.open.hold` | `15m` | As `join.hold`, to open a candidate. |
 | `metricml.close_after` | `30m` | How long a signal's family must not meet the `join` conditions before the signal ends. |
-| `metricml.max_candidates_per_day` | `10` | The most candidates `metricml` signals open in 24 hours. Over it, they only join others (`detective_metricml_capped_total`). `0` means no cap. |
+| `metricml.max_candidates_per_day` | `10` | The most candidates `metricml` signals open in 24 hours. Over it, they only join others (`detective_metricml_signals_total{tier="capped"}`). `0` means no cap. |
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
+
+The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
+say when the warm start has run over half an hour, when it failed and the models learn as they go, and when the models
+take more than half the evaluation interval. The shipped rules alert on the same (`DetectiveMetricMLNotReady`,
+`DetectiveMetricMLWarmStartFailed`, `DetectiveMetricMLSlow`), and on signals held back by the daily cap
+(`DetectiveMetricMLCapHit`).

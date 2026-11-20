@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestMetricMLEvaluate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler)}
+	ml := &mlState{live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler)}
 	ctx := t.Context()
 
 	var res detect.Result
@@ -66,7 +67,7 @@ func TestMetricMLEvaluate(t *testing.T) {
 	if ml.on || len(res.Opened) != 0 {
 		t.Fatal("evaluated before the warm start was done")
 	}
-	ml.ready <- live.Warm(ctx, t0, fault.Add(-time.Hour))
+	ml.ready <- warmResult{err: live.Warm(ctx, t0, fault.Add(-time.Hour))}
 
 	corr := correlate.New(time.UTC)
 	var joinOnly, candidates int
@@ -117,7 +118,7 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	}
 	var calls [][2]int
 	fail := false
-	ml := &mlState{live: live, ready: make(chan error, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler), savedAt: start}
+	ml := &mlState{live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler), savedAt: start}
 	ml.save = func(_ context.Context, saved []metricml.Saved, ended []metricml.Ended) error {
 		calls = append(calls, [2]int{len(saved), len(ended)})
 		if fail {
@@ -125,7 +126,7 @@ func TestMetricMLCheckpoints(t *testing.T) {
 		}
 		return nil
 	}
-	ml.ready <- nil
+	ml.ready <- warmResult{}
 	evaluate := func(minutes int) {
 		for m := range minutes {
 			var res detect.Result
@@ -151,5 +152,66 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	}
 	if read(ml.m.saved) != 2 {
 		t.Errorf("detective_metricml_saved_series_total = %v, want 2: the failed save's series aren't counted", read(ml.m.saved))
+	}
+}
+
+// TestMetricMLProblems: a warm start that runs long is a problem; so is one that failed, until the models have
+// learned from as much as a warm start reads; and so are evaluations taking more than half the interval.
+func TestMetricMLProblems(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	mc := config.DefaultMetricML()
+	live, err := metricml.NewLive(queueWorld{t0: t0.Add(-100 * time.Hour), fault: t0.Add(100 * time.Hour)}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}), Tiers: metricml.NewTiers(rollupOf(mc.Join, 0), rollupOf(mc.Open, 0), 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml := &mlState{
+		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler),
+		warmStarted: t0, warmHours: 54, warmFor: 54 * time.Hour, savedAt: t0,
+	}
+	kinds := func(ps []Problem) []string {
+		var ks []string
+		for _, p := range ps {
+			ks = append(ks, p.Kind)
+		}
+		return ks
+	}
+	if ps := ml.problems(t0.Add(10*time.Minute), time.Minute); len(ps) != 0 {
+		t.Errorf("10 minutes into the warm start: %v, want none", kinds(ps))
+	}
+	if ps := ml.problems(t0.Add(31*time.Minute), time.Minute); len(ps) != 1 || ps[0].Kind != ProblemMetricMLWarming || !ps[0].Since.Equal(t0) {
+		t.Errorf("31 minutes into the warm start: %+v, want it warming since the start", ps)
+	}
+
+	failed := t0.Add(40 * time.Minute)
+	ml.ready <- warmResult{err: errors.New("the metrics store answered 503"), took: 40 * time.Minute, at: failed}
+	var res detect.Result
+	ml.evaluate(t.Context(), failed, &res)
+	ps := ml.problems(failed.Add(time.Minute), time.Minute)
+	if len(ps) != 1 || ps[0].Kind != ProblemMetricMLWarmFailed || !ps[0].Since.Equal(failed) || !strings.Contains(ps[0].Text, "503") {
+		t.Errorf("after the warm start failed: %+v, want that problem, since then, with its error", ps)
+	}
+	if st := ml.stats(); !st.Ready || st.WarmError == "" || st.WarmSeconds != 2400 {
+		t.Errorf("stats %+v: want ready, with the warm start's error and its 40 minutes", st)
+	}
+	if read(ml.m.warmFailed) != 1 {
+		t.Error("detective_metricml_warm_start_failed isn't 1 after the warm start failed")
+	}
+	ml.evaluate(t.Context(), failed.Add(54*time.Hour), &res)
+	if ps := ml.problems(failed.Add(54*time.Hour), time.Minute); len(ps) != 0 || read(ml.m.warmFailed) != 0 {
+		t.Errorf("54 hours after the failure: %v and the gauge at %v, want it forgotten", kinds(ps), read(ml.m.warmFailed))
+	}
+
+	ml.history = nil
+	for i := range slowOver {
+		ml.history = append(ml.history, metricml.HistoryPoint{At: t0.Add(time.Duration(i) * time.Minute), Seconds: 40})
+	}
+	if ps := ml.problems(failed.Add(55*time.Hour), time.Minute); len(ps) != 1 || ps[0].Kind != ProblemMetricMLSlow {
+		t.Errorf("40 seconds an evaluation every minute: %v, want it slow", kinds(ps))
+	}
+	if ps := ml.problems(failed.Add(55*time.Hour), 2*time.Minute); len(ps) != 0 {
+		t.Errorf("40 seconds an evaluation every 2 minutes: %v, want none", kinds(ps))
 	}
 }

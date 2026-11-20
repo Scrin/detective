@@ -118,3 +118,40 @@ groups:
         annotations:
           summary: Detective held findings back at its daily cap
           description: "notify.alertmanager.max_per_day held back {{ $value | humanize }} findings on {{ $labels.instance }} in the last day. They're in the web UI, not in Alertmanager; many at once usually share a cause."
+
+      # The learned models, with metricml.enabled; their metrics are absent without it, so these never fire then.
+      - alert: DetectiveMetricMLNotReady
+        # The gauge is 0 from the start until the warm start has read its history.
+        expr: max by (job, instance) (detective_metricml_ready) == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's learned models are still warming up
+          description: "{{ $labels.instance }}'s warm start has read history for over half an hour, and the learned models don't evaluate until it's done. The metrics store may be slow or refusing the reads: the prometheus backend's query latency and errors show which."
+
+      - alert: DetectiveMetricMLWarmStartFailed
+        expr: max by (job, instance) (detective_metricml_warm_start_failed) == 1
+        labels:
+          severity: info
+        annotations:
+          summary: Detective's learned models started without their history
+          description: "{{ $labels.instance }}'s warm start failed, so its learned models learn from new samples instead: quiet for the first hours, and less sure than they should be until they've seen metricml.warm_start's worth. Restart Detective once the metrics store answers; its log's `warm start failed` line says why."
+
+      - alert: DetectiveMetricMLSlow
+        # Half the default interval of a minute; with a longer one, raise it.
+        expr: max by (job, instance) (detective_metricml_evaluation_seconds) > 30
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's learned models are slow
+          description: "{{ $labels.instance }}'s learned models take {{ $value | humanizeDuration }} an evaluation, reads included, so evaluations may fall behind. If the metrics store's reads are slow, so is the store; otherwise select fewer series in metricml.selectors, or give Detective more CPUs."
+
+      - alert: DetectiveMetricMLCapHit
+        expr: sum by (job, instance) (increase(detective_metricml_signals_total{tier="capped"}[1d])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: Detective's learned models held signals back at their daily cap
+          description: "metricml.max_candidates_per_day held back {{ $value | humanize }} of the learned models' signals on {{ $labels.instance }} in the last day: they joined other detectors' candidates but opened none. Many days like this: metricml.open's conditions are too loose for the cap."

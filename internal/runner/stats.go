@@ -26,6 +26,8 @@ type Stats struct {
 	Triage     TriageStats     `json:"triage"`
 	LLM        LLMStats        `json:"llm"`
 	Delivery   DeliveryStats   `json:"delivery"`
+	// MetricML is the learned models, with metricml.enabled.
+	MetricML *MetricMLStats `json:"metricml,omitempty"`
 	// Logged counts the lines Detective logged, by level.
 	Logged map[string]int `json:"logged"`
 }
@@ -373,6 +375,7 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 		st.Delivery.Alertmanagers = append(st.Delivery.Alertmanagers, a)
 	}
 	slices.SortFunc(st.Delivery.Alertmanagers, func(a, b AlertmanagerStats) int { return cmp.Compare(a.Name, b.Name) })
+	st.MetricML = r.metricml.stats()
 	return st
 }
 
