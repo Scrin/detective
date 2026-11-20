@@ -3,6 +3,7 @@
 package webapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -72,12 +73,83 @@ type MetricMLInterval struct {
 const seriesIntervalsFor = 7 * 24 * time.Hour
 
 // MetricMLOverview returns the models at a glance; see server.API.
-func (a *API) MetricMLOverview() (any, error) {
+func (a *API) MetricMLOverview(ctx context.Context) (any, error) {
 	h := a.metricml.Load()
 	if h == nil {
 		return nil, errNoMetricML
 	}
-	return h.v.Overview()
+	v, err := h.v.Overview()
+	if err != nil {
+		return nil, err
+	}
+	out := MetricMLOverview{OverviewView: v, RecentDays: storeDays, Recent: []FamilyRecent{}}
+	if a.Store == nil {
+		return out, nil
+	}
+	started, findings, err := a.lately(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.Recent = familiesRecent(started, findings, a.Config.Notify.Alertmanager.MinSeverity)
+	return out, nil
+}
+
+// MetricMLOverview is the models at a glance, with what each job and family's signals took part in lately.
+type MetricMLOverview struct {
+	metricml.OverviewView
+	// RecentDays is how many days Recent covers; Recent, each job and family whose signals took part in candidates
+	// that started in them, with those candidates' findings and their feedback, most candidates first.
+	RecentDays int            `json:"recent_days"`
+	Recent     []FamilyRecent `json:"recent"`
+}
+
+// FamilyRecent is the candidates one job and family's signals took part in, with their findings, those that would
+// notify, and the feedback they got.
+type FamilyRecent struct {
+	Job         string         `json:"job"`
+	Family      string         `json:"family"`
+	Candidates  int            `json:"candidates"`
+	Findings    int            `json:"findings"`
+	WouldNotify int            `json:"would_notify"`
+	Feedback    FeedbackCounts `json:"feedback"`
+}
+
+// familiesRecent counts the candidates each job and family's metricml signals took part in, once a candidate.
+func familiesRecent(cands []correlate.Candidate, findings map[string]finding.Finding, min config.Severity) []FamilyRecent {
+	by := map[[2]string]*FamilyRecent{}
+	for _, c := range cands {
+		f, judged := findings[c.ID]
+		seen := map[[2]string]bool{}
+		for _, s := range c.Signals {
+			// The job as the Families tab has it: the worst series' job, which every series of a signal shares.
+			k := [2]string{cmp.Or(s.Labels["job"], "(no job)"), s.Name}
+			if s.Detector != metricml.DetectorName || seen[k] {
+				continue
+			}
+			seen[k] = true
+			r := by[k]
+			if r == nil {
+				r = &FamilyRecent{Job: k[0], Family: k[1]}
+				by[k] = r
+			}
+			r.Candidates++
+			if judged {
+				r.Findings++
+				r.Feedback.add(f.Feedback)
+				if f.Notifiable(min) {
+					r.WouldNotify++
+				}
+			}
+		}
+	}
+	out := make([]FamilyRecent, 0, len(by))
+	for _, r := range by {
+		out = append(out, *r)
+	}
+	slices.SortFunc(out, func(a, b FamilyRecent) int {
+		return cmp.Or(b.Candidates-a.Candidates, cmp.Compare(a.Job, b.Job), cmp.Compare(a.Family, b.Family))
+	})
+	return out
 }
 
 // MetricMLSeries returns one series in detail, with the intervals the store has of it; see server.API.

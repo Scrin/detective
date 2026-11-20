@@ -7,11 +7,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
+	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/testutil/pgtest"
 	"github.com/Scrin/detective/internal/webapi"
 )
 
@@ -109,16 +116,53 @@ func TestMetricMLViews(t *testing.T) {
 	golden(t, "metricml-wall.json", wall)
 	golden(t, "metricml-jury.json", jury)
 
-	ov, err := api.MetricMLOverview()
+	// The store has a candidate a deviation opened on h1's queue, which the models' signal on its family joined, and
+	// its finding, marked useful.
+	ctx := t.Context()
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := ov.(metricml.OverviewView)
+	defer st.Close()
+	h1 := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "h1.example.com"}}
+	c := correlate.Candidate{
+		ID: "deviation/queue_depth/host=h1.example.com@1", Fingerprint: "deviation/queue_depth/host=h1.example.com", Start: fault,
+		LastActive: fault, Title: "queue depth on h1 up",
+		Signals: []detect.Signal{
+			{ID: "deviation/queue_depth/host=h1.example.com", Detector: "deviation", Name: "queue_depth", Entity: h1, Start: fault},
+			{
+				ID: "metricml/queue_depth/host=h1.example.com", Detector: metricml.DetectorName, Name: "queue_depth", Entity: h1,
+				Labels: map[string]string{"__name__": "queue_depth", "host": "h1.example.com", "job": "app"}, Start: fault, JoinOnly: true,
+			},
+		},
+	}
+	cs := &agent.Case{Candidate: c.ID, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "h1's queue backs up"}}
+	if err := st.SaveCandidate(ctx, c, 0, fault); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFinding(ctx, finding.New(c, cs), cs, fault.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetFeedback(ctx, c.ID, finding.Useful, "", fault.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	api.Store, api.Clock = st, clock.NewManual(fault.Add(4*time.Minute))
+	api.Config = &config.Config{Notify: config.Notify{Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning}}}
+	ov, err := api.MetricMLOverview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ov.(webapi.MetricMLOverview)
 	if o.Totals.Series != 4 || len(o.Families) != 2 || len(o.Anomalous) != 1 || o.Anomalous[0].Labels["host"] != "h1.example.com" || o.States["calm"] != 3 {
 		t.Fatalf("overview %+v: want 4 series in 2 families, h1's queue anomalous", o)
 	}
+	if o.RecentDays != 7 || len(o.Recent) != 1 || o.Recent[0] != (webapi.FamilyRecent{
+		Job: "app", Family: "queue_depth", Candidates: 1, Findings: 1, WouldNotify: 1, Feedback: webapi.FeedbackCounts{Useful: 1},
+	}) {
+		t.Errorf("recent %d days: %+v, want app's queue_depth in the candidate, its finding useful", o.RecentDays, o.Recent)
+	}
 	golden(t, "metricml-overview.json", ov)
-	sd, err := api.MetricMLSeries(t.Context(), o.Anomalous[0].Key)
+	sd, err := api.MetricMLSeries(ctx, o.Anomalous[0].Key)
 	if err != nil {
 		t.Fatal(err)
 	}

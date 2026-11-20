@@ -9,7 +9,8 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 )
 
-// storeDays is how far back the store's per-signal counts reach, for the Status page's table of signals.
+// storeDays is how far back the store's per-signal counts reach, for the Status page's table of signals and the
+// Metric ML page's families.
 const storeDays = 7
 
 // StoreInfo is what the store holds: the database server's version and the database's size, each table's size and
@@ -31,15 +32,25 @@ func (a *API) StoreInfo(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	started, findings, err := a.lately(ctx)
+	if err != nil {
+		return nil, err
+	}
+	signals, _ := sources(started, findings, a.Config.Notify.Alertmanager.MinSeverity)
+	return StoreInfo{Server: st.Server, Database: st.Database, Bytes: st.Bytes, Rows: st.Rows, Snapshots: st.Snapshots, Days: storeDays, Signals: top(signals, 0)}, nil
+}
+
+// lately returns the candidates that started in the last storeDays days, and their findings by candidate.
+func (a *API) lately(ctx context.Context) ([]correlate.Candidate, map[string]finding.Finding, error) {
 	now := a.Clock.Now()
 	from, to := now.AddDate(0, 0, -storeDays), now.Add(time.Minute)
 	cands, err := a.Store.Candidates(ctx, from, to, math.MaxInt32)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fs, err := a.Store.Findings(ctx, from, to, math.MaxInt32)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	findings := make(map[string]finding.Finding, len(fs))
 	for _, f := range fs {
@@ -49,6 +60,5 @@ func (a *API) StoreInfo(ctx context.Context) (any, error) {
 	for _, c := range cands {
 		started = append(started, c.Candidate)
 	}
-	signals, _ := sources(started, findings, a.Config.Notify.Alertmanager.MinSeverity)
-	return StoreInfo{Server: st.Server, Database: st.Database, Bytes: st.Bytes, Rows: st.Rows, Snapshots: st.Snapshots, Days: storeDays, Signals: top(signals, 0)}, nil
+	return started, findings, nil
 }

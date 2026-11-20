@@ -109,7 +109,7 @@ func (f *fakeAPI) MetricMLWall(version int) (any, error) {
 	return map[string]int{"layout": version}, nil
 }
 
-func (f *fakeAPI) MetricMLOverview() (any, error) {
+func (f *fakeAPI) MetricMLOverview(context.Context) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}

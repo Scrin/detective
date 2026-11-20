@@ -68,7 +68,7 @@ type API interface {
 	MetricMLJury(version, pixel int) (any, error)
 	// MetricMLOverview returns the models at a glance, and MetricMLSeries one series in detail, ErrNotFound when it
 	// isn't modelled; both ErrUnavailable where the models don't run.
-	MetricMLOverview() (any, error)
+	MetricMLOverview(ctx context.Context) (any, error)
 	MetricMLSeries(ctx context.Context, key string) (any, error)
 }
 
@@ -313,8 +313,8 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			writeJSON(w, info)
 		})))
-		mux.Handle("GET /api/metricml", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			v, err := api.MetricMLOverview()
+		mux.Handle("GET /api/metricml", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			v, err := api.MetricMLOverview(r.Context())
 			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml/series", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

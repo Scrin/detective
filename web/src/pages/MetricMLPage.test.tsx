@@ -28,6 +28,20 @@ describe('MetricMLPage', () => {
     expect(within(table).queryByText('requests_total')).not.toBeInTheDocument()
   })
 
+  it("gives each family's candidates of the last days, with their feedback, and sorts by them", async () => {
+    mockApi()
+    renderAt('/metricml?tab=families')
+    const table = await screen.findByRole('table')
+    expect(within(table).getByRole('button', { name: 'Candidates, 7 d' })).toBeInTheDocument()
+    // The golden overview's store has one candidate the queue's signal joined, its finding marked useful.
+    const queue = within(table).getByText('queue_depth').closest('tr')!
+    expect([...queue.querySelectorAll('td')].slice(-4).map((td) => td.textContent)).toEqual(['1', '1', '0', '0'])
+    const requests = within(table).getByText('requests_total').closest('tr')!
+    expect([...requests.querySelectorAll('td')].slice(-4).map((td) => td.textContent)).toEqual(['–', '–', '–', '–'])
+    fireEvent.click(within(table).getByRole('button', { name: 'Candidates, 7 d' }))
+    expect(within(table).getAllByRole('row')[1]).toHaveTextContent('queue_depth')
+  })
+
   it('lists the series anomalous now, linking to each', async () => {
     mockApi()
     renderAt('/metricml?tab=anomalous')

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useJury, useMetricML, useWall } from '../api/queries'
-import type { AnomalousRow, FamilyRow, MetricMLOverview } from '../api/types'
+import type { AnomalousRow, FamilyRecent, FamilyRow, MetricMLOverview } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
 import { LineChart, type Point } from '../components/LineChart'
@@ -194,20 +194,49 @@ function Overview({ o, tz }: { o: MetricMLOverview; tz: string }) {
   )
 }
 
-type SortKey = 'family' | 'series' | 'anomalous' | 'recent' | 'since'
+/** A family's candidates over the last days, and the feedback on their findings; dashes when it had none. */
+function Lately({ r }: { r?: FamilyRecent }) {
+  const cell = 'px-2 py-1.5 text-right font-mono tabular-nums'
+  if (!r) {
+    return (
+      <>
+        {[0, 1, 2, 3].map((i) => (
+          <td key={i} className={`${cell} text-zinc-700`}>
+            –
+          </td>
+        ))}
+      </>
+    )
+  }
+  const noise = r.feedback.noise + r.feedback['wrong-cause']
+  return (
+    <>
+      <td className={`${cell} text-zinc-200`}>{formatNumber(r.candidates)}</td>
+      <td className={`${cell} ${r.feedback.useful ? 'text-emerald-300' : 'text-zinc-500'}`}>{r.feedback.useful}</td>
+      <td className={`${cell} ${noise ? 'text-amber-300' : 'text-zinc-500'}`}>{noise}</td>
+      <td className={`${cell} text-zinc-500`}>{r.feedback.none}</td>
+    </>
+  )
+}
 
-function Families({ rows }: { rows: FamilyRow[] }) {
+type SortKey = 'family' | 'series' | 'anomalous' | 'recent' | 'since' | 'candidates' | 'noise'
+
+function Families({ rows, recent, days }: { rows: FamilyRow[]; recent: FamilyRecent[]; days: number }) {
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState<SortKey>('recent')
+  const byFamily = useMemo(() => new Map(recent.map((r) => [`${r.job}/${r.family}`, r])), [recent])
   const shown = useMemo(() => {
     const f = filter.trim().toLowerCase()
     const rate = (n: number, of: number) => (of > 0 ? n / of : 0)
+    const lately = (r: FamilyRow) => byFamily.get(`${r.job}/${r.family}`)
     const by: Record<SortKey, (r: FamilyRow) => number | string> = {
       family: (r) => `${r.job}/${r.family}`,
       series: (r) => -r.series,
       anomalous: (r) => -r.anomalous,
       recent: (r) => -rate(r.recent_kmeans + r.recent_level, r.recent),
       since: (r) => -rate(r.kmeans + r.level, r.samples),
+      candidates: (r) => -(lately(r)?.candidates ?? 0),
+      noise: (r) => -((lately(r)?.feedback.noise ?? 0) + (lately(r)?.feedback['wrong-cause'] ?? 0)),
     }
     return rows
       .filter((r) => !f || `${r.job} ${r.family}`.toLowerCase().includes(f))
@@ -216,7 +245,7 @@ function Families({ rows }: { rows: FamilyRow[] }) {
         const y = by[sort](b)
         return x < y ? -1 : x > y ? 1 : 0
       })
-  }, [rows, filter, sort])
+  }, [rows, filter, sort, byFamily])
   const head = (key: SortKey, label: string, right = true) => (
     <th className={`px-2 py-1.5 font-medium ${right ? 'text-right' : 'text-left'}`}>
       <button
@@ -249,6 +278,10 @@ function Families({ rows }: { rows: FamilyRow[] }) {
               {head('anomalous', 'Anomalous now')}
               {head('recent', 'Bits lately')}
               {head('since', 'Bits since the start')}
+              {head('candidates', `Candidates, ${days} d`)}
+              <th className="px-2 py-1.5 text-right font-medium text-zinc-500">Useful</th>
+              {head('noise', 'Noise')}
+              <th className="px-2 py-1.5 text-right font-medium text-zinc-500">Not reviewed</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/80">
@@ -281,6 +314,7 @@ function Families({ rows }: { rows: FamilyRow[] }) {
                 >
                   {percent(r.kmeans, r.samples)} <span className="text-zinc-600">/</span> {percent(r.level, r.samples)}
                 </td>
+                <Lately r={byFamily.get(`${r.job}/${r.family}`)} />
               </tr>
             ))}
           </tbody>
@@ -288,7 +322,8 @@ function Families({ rows }: { rows: FamilyRow[] }) {
       </div>
       <p className="text-xs text-zinc-500">
         Bits are shape / level: the share of samples whose models all found them unusual. About 1% is the models' own
-        noise.
+        noise. Candidates are those the family's signals took part in over the last {days} days, with the feedback their
+        findings got; noise includes wrong cause. A family with many candidates, mostly noise, is the one to tune.
       </p>
     </div>
   )
@@ -419,7 +454,7 @@ export default function MetricMLPage() {
       ) : !ml.data ? (
         <Loading what="the learned models" />
       ) : tab === 'families' ? (
-        <Families rows={ml.data.families} />
+        <Families rows={ml.data.families} recent={ml.data.recent} days={ml.data.recent_days} />
       ) : tab === 'anomalous' ? (
         <Anomalous rows={ml.data.anomalous} more={ml.data.anomalous_more} tz={tz} />
       ) : (

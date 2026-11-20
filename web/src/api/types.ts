@@ -688,6 +688,19 @@ export interface MetricMLOverview {
   anomalous_more: number
   /** The models' own numbers, a point an evaluation, over the last day. */
   history: HistoryPoint[]
+  /** Each job and family whose signals took part in candidates over the last recent_days days, most first. */
+  recent_days: number
+  recent: FamilyRecent[]
+}
+
+/** The candidates one job and family's signals took part in, their findings, and the feedback those got. */
+export interface FamilyRecent {
+  job: string
+  family: string
+  candidates: number
+  findings: number
+  would_notify: number
+  feedback: FeedbackCounts
 }
 
 export interface MetricMLTotals {
