@@ -13,12 +13,15 @@ import (
 
 func TestSelectorFlags(t *testing.T) {
 	var s selectorFlags
-	for _, ok := range []string{`{job="node"}`, `node_load1`, `{__name__=~"node_.+", job="node"}`} {
+	for _, ok := range []string{
+		`{job="node"}`, `node_load1`, `{__name__=~"node_.+", job="node"}`,
+		`{job="node-exporter", __name__=~"node_(cpu|memory|disk)_.+"}`, `{path=~"[a-z]+\"(x)"}`, "{path=~`[(]`}",
+	} {
 		if err := s.Set(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "rate(x[5m])", `sum by (job) (up)`} {
+	for _, bad := range []string{"", "rate(x[5m])", `sum by (job) (up)`, `x{job="a"}[5m]`, `{job="a}`, `rate({job="(a)"}[5m])`} {
 		if err := s.Set(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}

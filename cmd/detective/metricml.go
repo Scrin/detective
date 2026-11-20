@@ -43,11 +43,33 @@ type selectorFlags []string
 func (s *selectorFlags) String() string { return strings.Join(*s, " ") }
 
 func (s *selectorFlags) Set(v string) error {
-	if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "()[]") {
+	if strings.TrimSpace(v) == "" || !plainSelector(v) {
 		return fmt.Errorf("%q isn't a series selector such as {job=\"node\"}: the models take raw samples, so no functions or ranges", v)
 	}
 	*s = append(*s, v)
 	return nil
+}
+
+// plainSelector reports whether v has no brackets outside its quoted values, so no function calls or ranges; a
+// regular expression's brackets inside quotes are fine. An unterminated quote isn't.
+func plainSelector(v string) bool {
+	var quote rune
+	escaped := false
+	for _, r := range v {
+		switch {
+		case quote == 0 && strings.ContainsRune(`"'`+"`", r):
+			quote = r
+		case quote == 0 && strings.ContainsRune("()[]", r):
+			return false
+		case quote != 0 && escaped:
+			escaped = false
+		case quote != 0 && quote != '`' && r == '\\':
+			escaped = true
+		case r == quote:
+			quote = 0
+		}
+	}
+	return quote == 0
 }
 
 func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (err error) {
