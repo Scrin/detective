@@ -71,7 +71,8 @@ func (r *Runner) forget(closed []correlate.Candidate) {
 	}
 }
 
-// knownNoise says, for the evidence pack, why a suppression rule matches signal s, if one does.
+// knownNoise says, for the evidence pack, why a suppression rule matches signal s by itself, if one does: an
+// alongside rule doesn't, as people judged the problem it joined, not it.
 func (r *Runner) knownNoise(s detect.Signal) (string, bool) {
 	if rule := r.rules.Signal(s, r.clk.Now()); rule != nil {
 		return rule.Reason, true

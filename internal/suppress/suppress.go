@@ -74,14 +74,24 @@ func (rs *Rules) Expired(now time.Time) []config.Suppress {
 	return out
 }
 
-// Signal returns the first rule, in the configuration's order, that matches s and works at now; nil when none does.
+// Signal returns the first rule, in the configuration's order, that matches s by itself and works at now: not an
+// alongside rule. It's the rule that marks s as known noise for triage. Nil when none does.
 func (rs *Rules) Signal(s detect.Signal, now time.Time) *config.Suppress {
+	return rs.first(s, now, false)
+}
+
+// Covering returns the first rule that matches s and works at now, an alongside rule too; nil when none does.
+func (rs *Rules) Covering(s detect.Signal, now time.Time) *config.Suppress {
+	return rs.first(s, now, true)
+}
+
+func (rs *Rules) first(s detect.Signal, now time.Time, alongside bool) *config.Suppress {
 	if rs == nil {
 		return nil
 	}
 	for i := range rs.rules {
 		r := &rs.rules[i]
-		if now.Before(r.cfg.End) && r.matches(s) {
+		if (alongside || !r.cfg.Alongside) && now.Before(r.cfg.End) && r.matches(s) {
 			return &r.cfg
 		}
 	}
@@ -119,10 +129,11 @@ func (r *rule) matches(s detect.Signal) bool {
 }
 
 // Candidate returns the suppression of c at now, or nil. A candidate is suppressed when every signal of it that can
-// open a candidate (not join-only) matches a rule, so a real problem next to known noise is judged as usual. Of the
-// rules that match, the mildest action wins, quiet over skip_triage, so the candidate costs no more attention than
-// the strictest rule allows; among equals, the one matching its primary signal. A critical candidate is suppressed
-// only when that rule says critical.
+// open a candidate (not join-only) matches a rule, and at least one matches a rule by itself (not an alongside rule),
+// so a real problem next to known noise is judged as usual. Of the rules that match, the mildest action wins, quiet
+// over skip_triage, so the candidate costs no more attention than the strictest rule allows; among equals, a rule by
+// itself over an alongside one, then the one matching its primary signal. A critical candidate is suppressed only
+// when that rule says critical.
 func (rs *Rules) Candidate(c correlate.Candidate, now time.Time) *correlate.Suppression {
 	if rs.Len() == 0 {
 		return nil
@@ -133,25 +144,33 @@ func (rs *Rules) Candidate(c correlate.Candidate, now time.Time) *correlate.Supp
 		switch {
 		case chosen == nil:
 			chosen = r
-		case r.Action == config.SuppressQuiet && chosen.Action != config.SuppressQuiet:
-			chosen = r
-		case r.Action == chosen.Action && isPrimary:
+		case (r.Action == config.SuppressQuiet) != (chosen.Action == config.SuppressQuiet):
+			if r.Action == config.SuppressQuiet {
+				chosen = r
+			}
+		case r.Alongside != chosen.Alongside:
+			if !r.Alongside {
+				chosen = r
+			}
+		case isPrimary:
 			chosen = r
 		}
 	}
-	opening := 0
+	opening, alone := 0, false
 	for _, s := range c.Signals {
 		if s.JoinOnly {
 			continue
 		}
 		opening++
 		r := rs.Signal(s, now)
-		if r == nil {
+		if r != nil {
+			alone = true
+		} else if r = rs.Covering(s, now); r == nil {
 			return nil
 		}
 		choose(r, s.ID == primary.ID && s.Start.Equal(primary.Start))
 	}
-	if opening == 0 || chosen == nil || c.Critical && !chosen.Critical {
+	if opening == 0 || !alone || chosen == nil || c.Critical && !chosen.Critical {
 		return nil
 	}
 	return &correlate.Suppression{Rule: chosen.Name, Action: chosen.Action, Reason: chosen.Reason}

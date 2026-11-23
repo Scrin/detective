@@ -8,6 +8,7 @@ import MetricMLPage from './pages/MetricMLPage'
 import MetricMLSeriesPage from './pages/MetricMLSeriesPage'
 import NotFoundPage from './pages/NotFoundPage'
 import OverviewPage from './pages/OverviewPage'
+import RulesPage from './pages/RulesPage'
 import ShowcasePage from './pages/ShowcasePage'
 import StatusPage from './pages/StatusPage'
 
@@ -23,6 +24,7 @@ export const routes = [
       { path: 'candidates', element: <CandidatesPage /> },
       { path: 'candidates/:id', element: <CandidatePage /> },
       { path: 'overview', element: <OverviewPage /> },
+      { path: 'rules', element: <RulesPage /> },
       { path: 'status', element: <StatusPage /> },
       { path: 'metricml', element: <MetricMLPage /> },
       { path: 'metricml/series', element: <MetricMLSeriesPage /> },

@@ -13,17 +13,20 @@ import (
 // Suppress is a suppression rule: the candidates made only of signals it matches stop costing attention. It matches
 // a log template by its ID, or a signal by its detector and name, either on the entities whose labels match Entity;
 // or, with Entity and no template or names, every signal (of Signal's detector, if it gives one) on those entities.
-// Quiet candidates are judged as usual and never notify; SkipTriage ones aren't judged at all. A rule works until its
-// Until, and a critical candidate only when Critical says so.
+// An Alongside rule matches its signals only next to a signal a rule without Alongside matches, in the same
+// candidate: for signals that joined a problem judged noise, never judged alone. Quiet candidates are judged as usual
+// and never notify; SkipTriage ones aren't judged at all. A rule works until its Until, and a critical candidate only
+// when Critical says so.
 type Suppress struct {
-	Name     string            `yaml:"name"`
-	Template int               `yaml:"template"`
-	Signal   *SuppressSignal   `yaml:"signal"`
-	Entity   map[string]string `yaml:"entity"`
-	Action   string            `yaml:"action"`
-	Until    string            `yaml:"until"`
-	Reason   string            `yaml:"reason"`
-	Critical bool              `yaml:"critical"`
+	Name      string            `yaml:"name"`
+	Template  int               `yaml:"template"`
+	Signal    *SuppressSignal   `yaml:"signal"`
+	Entity    map[string]string `yaml:"entity"`
+	Alongside bool              `yaml:"alongside"`
+	Action    string            `yaml:"action"`
+	Until     string            `yaml:"until"`
+	Reason    string            `yaml:"reason"`
+	Critical  bool              `yaml:"critical"`
 
 	// End is when the rule stops working: the start of the day after Until, in the configured time zone, or Until's
 	// own instant when it gives one.
@@ -128,6 +131,13 @@ func validateSuppress(rules []Suppress, loc *time.Location) error {
 
 // Covers says in words what the rule matches, such as "every signal on host=dev1", for `detective check`.
 func (r Suppress) Covers() string {
+	if r.Alongside {
+		return r.covers() + ", only alongside another rule's signals"
+	}
+	return r.covers()
+}
+
+func (r Suppress) covers() string {
 	var what string
 	switch {
 	case r.Template != 0:

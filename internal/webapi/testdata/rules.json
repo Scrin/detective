@@ -1,0 +1,58 @@
+{
+  "days": 30,
+  "rules": [
+    {
+      "name": "backup-stops",
+      "action": "skip_triage",
+      "covers": "container_stopped on container_name=backup",
+      "reason": "the backup container stops when it's done",
+      "until": "2026-12-01",
+      "end": "2026-12-02T00:00:00+02:00",
+      "state": "working",
+      "candidates": 1,
+      "quieted": 0,
+      "last": "2026-11-06T11:30:00Z"
+    }
+  ],
+  "suggestions": [
+    {
+      "problem": "absence/span_latency/service=checkout",
+      "fingerprints": [
+        "shift/span_latency/service=checkout"
+      ],
+      "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+      "rules": [
+        {
+          "name": "span_latency-checkout",
+          "covers": "shift's span_latency on service=checkout"
+        },
+        {
+          "name": "template-41-postgres",
+          "covers": "log template 41 on container_name=postgres, host=db1.example.com, only alongside another rule's signals",
+          "alongside": true
+        }
+      ],
+      "action": "quiet",
+      "yaml": "- name: span_latency-checkout\n  signal:\n    detector: shift\n    name: [span_latency]\n  entity:\n    service: checkout\n  action: quiet\n  until: \"2026-12-06\"\n  reason: 'marked noise 2 times (868c954e, 613e33fb): checkout p95 at about 1 s since the 1.42.0 deploy'\n- name: template-41-postgres\n  template: 41\n  entity:\n    container_name: postgres\n    host: db1.example.com\n  alongside: true\n  action: quiet\n  until: \"2026-12-06\"\n  reason: 'marked noise 2 times (868c954e, 613e33fb): checkout p95 at about 1 s since the 1.42.0 deploy'\n",
+      "findings": [
+        {
+          "short_id": "868c954e",
+          "start": "2026-11-06T09:35:00Z",
+          "verdict": "anomaly",
+          "title": "checkout p95 at about 1 s since the 1.42.0 deploy",
+          "feedback": "noise",
+          "note": "settles by itself"
+        },
+        {
+          "short_id": "613e33fb",
+          "start": "2026-11-03T09:35:00Z",
+          "verdict": "expected",
+          "title": "checkout p95 blip during the nightly batch",
+          "feedback": "noise",
+          "note": "the nightly batch"
+        }
+      ]
+    }
+  ],
+  "almost": []
+}

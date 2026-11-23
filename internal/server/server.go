@@ -57,6 +57,8 @@ type API interface {
 	Overview(ctx context.Context, q OverviewQuery) (any, error)
 	// StoreInfo returns what the store holds, and what each signal took part in lately.
 	StoreInfo(ctx context.Context) (any, error)
+	// Rules returns the suppression rules with what each held back lately, and the rules feedback suggests.
+	Rules(ctx context.Context) (any, error)
 	Settings(ctx context.Context) any
 	LogLevels() (LogState, error)
 	// SetLogLevels changes the logging levels for a while; ResetLogLevels reverts them to the configured ones.
@@ -318,6 +320,10 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			writeJSON(w, info)
+		})))
+		mux.Handle("GET /api/rules", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			v, err := api.Rules(r.Context())
+			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			v, err := api.MetricMLOverview(r.Context())

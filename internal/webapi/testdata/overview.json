@@ -171,7 +171,7 @@
         }
       },
       {
-        "name": "rate",
+        "name": "rate/41",
         "candidates": 2,
         "findings": 2,
         "would_notify": 1,

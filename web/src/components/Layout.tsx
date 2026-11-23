@@ -50,6 +50,9 @@ export default function Layout() {
             <NavLink to="/overview" className={navLink}>
               Overview
             </NavLink>
+            <NavLink to="/rules" className={navLink}>
+              Rules
+            </NavLink>
             <NavLink to="/status" className={navLink}>
               Status
             </NavLink>

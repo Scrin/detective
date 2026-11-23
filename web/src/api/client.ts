@@ -12,6 +12,7 @@ import type {
   MetricMLOverview,
   MetricMLSeries,
   Status,
+  RulesReport,
   StoreInfo,
   WallView,
 } from './types'
@@ -67,6 +68,7 @@ export const api = {
   settings: () => get<Settings>('/api/settings'),
   status: () => get<Status>('/api/status'),
   store: () => get<StoreInfo>('/api/store'),
+  rules: () => get<RulesReport>('/api/rules'),
   log: () => get<LogState>('/api/log'),
   metricml: () => get<MetricMLOverview>('/api/metricml'),
   metricmlSeries: (key: string) => get<MetricMLSeries>(`/api/metricml/series?key=${encodeURIComponent(key)}`),

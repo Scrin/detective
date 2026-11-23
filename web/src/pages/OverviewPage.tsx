@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { useOverview, useSettings } from '../api/queries'
+import { useOverview, useRules, useSettings } from '../api/queries'
 import type {
   FeedbackCounts,
   Involvement,
@@ -8,6 +8,8 @@ import type {
   NoiseSource,
   Overview,
   OverviewDay,
+  RecurringProblem,
+  RulesReport,
   Spread,
 } from '../api/types'
 import { ColumnChart, type Series } from '../components/ColumnChart'
@@ -627,7 +629,28 @@ function MetricMLValueTable({ v }: { v: MetricMLValue }) {
   )
 }
 
+// RuleNote says when people's noise feedback suggests a suppression rule for a problem, or one more label would.
+function RuleNote({ p, rules }: { p: RecurringProblem; rules?: RulesReport }) {
+  const suggested = rules?.suggestions.find((s) => s.fingerprints.includes(p.fingerprint))
+  const almost = rules?.almost.find((a) => a.fingerprints.includes(p.fingerprint))
+  const to = (problem: string) => ({ pathname: '/rules', hash: encodeURIComponent(problem) })
+  if (suggested)
+    return (
+      <Link to={to(suggested.problem)} className="block text-[11px] text-amber-300 hover:text-amber-200">
+        a suppression rule is suggested →
+      </Link>
+    )
+  if (almost)
+    return (
+      <Link to={to(almost.problem)} className="block text-[11px] text-zinc-400 hover:text-zinc-200">
+        one more noise label suggests a rule →
+      </Link>
+    )
+  return null
+}
+
 function ProblemsTable({ o, tz }: { o: Overview; tz: string }) {
+  const rules = useRules()
   if (o.noise.problems.length === 0)
     return <p className="text-xs text-zinc-500">No problem was found more than once in this period.</p>
   return (
@@ -654,6 +677,7 @@ function ProblemsTable({ o, tz }: { o: Overview; tz: string }) {
                 <span className="block font-mono text-[11px] [overflow-wrap:anywhere] text-zinc-500">
                   {p.fingerprint}
                 </span>
+                <RuleNote p={p} rules={rules.data} />
               </td>
               <td className="py-1.5 pr-4 whitespace-nowrap text-zinc-400">{formatDay(p.last, tz)}</td>
               <td className="py-1.5 pr-4 text-right">{p.findings}</td>

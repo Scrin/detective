@@ -112,13 +112,14 @@ suppress:
   - { name: web-ml, signal: { detector: metricml }, entity: { host: web1 }, action: quiet, until: 2026-12-31, reason: known }
   - { name: media, template: 2150, action: quiet, until: 2026-12-31, reason: known }
   - { name: cpu, signal: { detector: deviation, name: [node_cpu, node_load] }, entity: { host: web1, job: node }, action: quiet, until: 2026-12-31, reason: known }
+  - { name: pg, template: 41, entity: { host: db1 }, alongside: true, action: quiet, until: 2026-12-31, reason: joined }
 `), ".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []string{
 		"every signal on host=dev1", "every metricml signal on host=web1", "log template 2150, anywhere",
-		"deviation's node_cpu, node_load on host=web1, job=node",
+		"deviation's node_cpu, node_load on host=web1, job=node", "log template 41 on host=db1, only alongside another rule's signals",
 	} {
 		if got := cfg.Suppress[i].Covers(); got != want {
 			t.Errorf("%s covers %q, want %q", cfg.Suppress[i].Name, got, want)
@@ -126,8 +127,9 @@ suppress:
 	}
 }
 
-// TestCandidate: a candidate is suppressed only when every signal that can open one matches a rule; the mildest
-// action wins; a join-only signal doesn't count; and a critical candidate needs a rule that says critical.
+// TestCandidate: a candidate is suppressed only when every signal that can open one matches a rule, one of them by
+// itself; the mildest action wins; a join-only signal doesn't count; an alongside rule holds its signal back only
+// next to another rule's; and a critical candidate needs a rule that says critical.
 func TestCandidate(t *testing.T) {
 	media := ent("n.example.com", "matrix", "media-repo")
 	rs := rules(t, `
@@ -154,6 +156,35 @@ func TestCandidate(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
+	// An alongside rule holds its signal back only next to a signal a rule matches by itself; it never marks the
+	// signal as known noise, and the rule by itself names the suppression, of equal actions.
+	along := rules(t, `
+  - { name: media, template: 2150, action: quiet, until: 2026-12-31, reason: known }
+  - { name: media-mem, signal: { name: container_memory }, alongside: true, action: quiet, until: 2026-12-31, reason: joined media's }
+`)
+	for _, tc := range []struct {
+		name string
+		c    correlate.Candidate
+		want *correlate.Suppression
+	}{
+		{"next to the template", correlate.Candidate{Signals: []detect.Signal{tmpl, mem}}, &correlate.Suppression{Rule: "media", Action: "quiet", Reason: "known"}},
+		{"its signal first, the template joining it", correlate.Candidate{Signals: []detect.Signal{mem, tmpl}}, &correlate.Suppression{Rule: "media", Action: "quiet", Reason: "known"}},
+		{"its signal alone", correlate.Candidate{Signals: []detect.Signal{mem}}, nil},
+		{"its signal with a join-only one", correlate.Candidate{Signals: []detect.Signal{mem, ml}}, nil},
+		{"next to a signal no rule matches", correlate.Candidate{Signals: []detect.Signal{mem, cpu}}, nil},
+	} {
+		got := along.Candidate(tc.c, t0)
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("alongside, %s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if r := along.Signal(mem, t0); r != nil {
+		t.Errorf("the alongside rule %s marks its signal as known noise", r.Name)
+	}
+	if r := along.Covering(mem, t0); r == nil || r.Name != "media-mem" {
+		t.Errorf("covering %+v, want media-mem", r)
+	}
+
 	crit := rules(t, "  - { name: media, template: 2150, action: quiet, until: 2026-12-31, reason: known, critical: true }\n")
 	if got := crit.Candidate(correlate.Candidate{Signals: []detect.Signal{tmpl}, Critical: true}, t0); got == nil {
 		t.Error("a critical candidate under a rule that says critical: not suppressed")

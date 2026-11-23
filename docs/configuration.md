@@ -352,9 +352,10 @@ Grafana and, with `server.external_url`, a `finding_url` to the finding's page, 
 ## `suppress`
 
 Suppression rules: problems people have judged not worth their attention again. A rule matches a log template, a
-signal, or every signal on the entities its labels pick, such as a sandbox host; a candidate is held back only when every signal in it that can open a
-candidate matches a rule, so a real problem next to known noise is triaged and notifies as usual. Each rule has an
-end, and a critical candidate is held back only by a rule that says so.
+signal, or every signal on the entities its labels pick, such as a sandbox host. A candidate is held back only when
+every signal in it that can open a candidate matches a rule, at least one of them a rule without `alongside`, so a
+real problem next to known noise is triaged and notifies as usual. Each rule has an end, and a critical candidate is
+held back only by a rule that says so.
 
 ```yaml
 suppress:
@@ -378,6 +379,7 @@ suppress:
 | `suppress[].signal.detector` | any | The detector whose signals the rule matches, such as `deviation` or `metricml`. |
 | `suppress[].signal.name` | any | The signal's name, or a list of names: a catalogue or custom signal, or a `metricml` signal's metric family. Without names, every signal (of `detector`, when it gives one) on `entity`. |
 | `suppress[].entity` | any | Labels the signal's entity or series must have, such as `{ host: web1, container_name: api }`. A value that starts with `=~` is a regular expression, anchored. A rule needs `template`, `signal.name` or `entity`, so none holds back everything everywhere. |
+| `suppress[].alongside` | `false` | Match the rule's signals only next to a signal a rule without `alongside` matches, in the same candidate: never alone, and never marked as known noise for triage. For signals that joined a problem people judged noise, as suggested rules do, since people judged the problem, not them. |
 | `suppress[].action` | required | `quiet`: judged as usual, never notifies, and the finding says which rule quieted it. `skip_triage`: not judged at all, so it costs no LLM; it's stored and annotated as suppressed. |
 | `suppress[].until` | required | The last day the rule works, such as `'2026-12-31'`, in `timezone`; or a time in RFC 3339. Quote the date: a tool that renders the config, such as Helm, may otherwise turn it into midnight UTC of that day, a day early. A month ahead is a good start; renew it on purpose if the noise is still noise. |
 | `suppress[].reason` | required | Why the rule is there. The web UI shows it, and triage sees it on a matching signal in a candidate that isn't held back, as "known noise". |
@@ -387,6 +389,18 @@ A candidate held back by `skip_triage` is triaged after all once a signal no rul
 Of several rules matching one candidate, `quiet` wins over `skip_triage`. Annotations of held-back candidates carry
 the tags `suppressed` and `suppressed:<name>`. At start the log names each rule that has ended (NOTICE
 `suppression rule ended`), and `detective check` lists each rule with what it covers in words, such as "every signal on host=dev1", and warns about rules ending within a week and those that have ended.
+
+People's feedback suggests rules. The web UI's Rules page and `detective rules` list each rule with what it held back
+in the last 30 days, and the rules the feedback of those days suggests: a problem (the same signal on the same thing,
+whichever detector found it) with two findings marked noise, and none useful or of the wrong cause, gets the narrowest
+rules that hold back its candidates marked noise, as YAML to add here: a rule for each log template on each entity, and
+one for the other signals on each entity, with their names. As a candidate is held back only when every signal in it
+matches a rule, a signal that joined the problem's candidates gets a rule too, unless a working rule matches it
+already: an `alongside` one, so it's held back only next to the problem's own signal, and a real problem it turns up
+in is judged without a known-noise mark on it. The rules are `skip_triage` when every finding of the problem was
+judged expected, otherwise `quiet`, until 30 days ahead, and never `critical`: the suggestion says when some of the
+candidates were critical. A problem with one noise label is listed as one more label away. `detective rules -suggest` prints only the suggested
+YAML. Nothing is added by itself: read the findings behind a suggestion before adding it.
 
 ## `metricml`
 

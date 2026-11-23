@@ -830,3 +830,71 @@ export interface SeriesModel {
   flat: boolean
   integer: boolean
 }
+
+/**
+ * The suppression rules with what each held back in the last `days` days, the rules people's noise feedback
+ * suggests, and the problems one more noise label would suggest a rule for.
+ */
+export interface RulesReport {
+  days: number
+  rules: RuleState[]
+  suggestions: RuleSuggestion[]
+  almost: AlmostSuggestion[]
+}
+
+/** A rule from the configuration, whether it works, and what it held back. */
+export interface RuleState {
+  name: string
+  action: Suppression['action']
+  /** What it matches, in words, such as "every signal on host=dev1". */
+  covers: string
+  reason: string
+  until: string
+  end: string
+  critical?: boolean
+  /** working, ending (within a week) or ended. */
+  state: 'working' | 'ending' | 'ended'
+  /** Candidates it held back, findings it kept from notifying, and when it last held one back. */
+  candidates: number
+  quieted: number
+  last?: string
+}
+
+/** A rule suggested for a problem at least two findings of which were marked noise, and none useful or wrong cause. */
+export interface RuleSuggestion {
+  problem: string
+  /** Its findings' fingerprints, to find the problem elsewhere. */
+  fingerprints: string[]
+  /** The newest finding's title, from the LLM: text only. */
+  title: string
+  /**
+   * The rules to add, the problem's own signal's first. A candidate is held back only when every signal of it matches
+   * a rule, so a signal that joined its candidates needs one too: an alongside rule, which holds it back only next to
+   * another rule's signal, never alone, and doesn't mark it as known noise.
+   */
+  rules: { name: string; covers: string; alongside?: boolean }[]
+  /** The working rules that match some of its candidates' signals already. */
+  existing?: string[]
+  action: Suppression['action']
+  /** How many of the candidates marked noise were critical, which a rule holds back only with `critical: true`. */
+  critical?: number
+  /** The rules as YAML, items for the configuration's suppress list. */
+  yaml: string
+  /** The problem's findings in the days, newest first, with their feedback. */
+  findings: {
+    short_id: string
+    start: string
+    verdict: string
+    title: string
+    feedback?: Feedback
+    note?: string
+  }[]
+}
+
+/** A problem with one finding marked noise: one more suggests a rule. */
+export interface AlmostSuggestion {
+  problem: string
+  fingerprints: string[]
+  title: string
+  short_id: string
+}

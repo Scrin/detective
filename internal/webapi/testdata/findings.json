@@ -54,7 +54,7 @@
     ],
     "signal_names": [
       "span_latency",
-      "rate"
+      "rate/41"
     ]
   },
   {
@@ -88,7 +88,7 @@
     ],
     "signal_names": [
       "span_latency",
-      "rate"
+      "rate/41"
     ]
   }
 ]

@@ -45,6 +45,8 @@ export const useStatus = () => useQuery({ queryKey: ['status'], queryFn: api.sta
 
 export const useStore = () => useQuery({ queryKey: ['store'], queryFn: api.store, refetchInterval: 60_000 })
 
+export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: api.rules, refetchInterval: 60_000 })
+
 /** The displays poll every few seconds: the models take each minute's samples in one go, so a frame changes once a
  * minute, and a few seconds' lag doesn't show. */
 const displayEvery = 5_000

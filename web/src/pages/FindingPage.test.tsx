@@ -24,7 +24,7 @@ describe('FindingPage', () => {
     const bars = within(timeline).getAllByRole('img')
     expect(bars).toHaveLength(2)
     expect(bars[0]).toHaveAccessibleName(/^shift span_latency, /)
-    expect(bars[1]).toHaveAccessibleName(/^template rate, /)
+    expect(bars[1]).toHaveAccessibleName(/^template rate\/41, /)
     // Judged first on the latency alone, and again when postgres's errors joined.
     expect(within(timeline).getByText(/^verdict 6 Nov, 11:38, judged again 6 Nov, 11:43$/)).toBeInTheDocument()
     expect(screen.getByText('3 min after it started')).toBeInTheDocument()

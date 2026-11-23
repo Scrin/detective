@@ -68,6 +68,8 @@ func (*fakeAPI) Settings(context.Context) any { return map[string]string{"timezo
 
 func (*fakeAPI) StoreInfo(context.Context) (any, error) { return map[string]int{"days": 7}, nil }
 
+func (*fakeAPI) Rules(context.Context) (any, error) { return map[string]int{"days": 30}, nil }
+
 func (f *fakeAPI) Overview(_ context.Context, q server.OverviewQuery) (any, error) {
 	if q.From == "someday" {
 		return nil, fmt.Errorf("%w: from: want a date", server.ErrInvalid)

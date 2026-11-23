@@ -208,7 +208,7 @@
       {
         "id": "template/rate/41/host=db1.example.com/container_name=postgres",
         "detector": "template",
-        "name": "rate",
+        "name": "rate/41",
         "entity": {
           "scope": {
             "label": "host",

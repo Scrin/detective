@@ -12,6 +12,7 @@ import type {
   MetricMLOverview,
   MetricMLSeries,
   Overview,
+  RulesReport,
   Settings,
   Status,
   StoreInfo,
@@ -29,6 +30,7 @@ import mlOverview from '../../../internal/webapi/testdata/metricml-overview.json
 import mlSeries from '../../../internal/webapi/testdata/metricml-series.json'
 import wall from '../../../internal/webapi/testdata/metricml-wall.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
+import rules from '../../../internal/webapi/testdata/rules.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
 import store from '../../../internal/webapi/testdata/store.json'
 
@@ -45,6 +47,7 @@ export const fixtures = {
   jury: jury as unknown as JuryView,
   mlOverview: mlOverview as unknown as MetricMLOverview,
   mlSeries: mlSeries as unknown as MetricMLSeries,
+  rules: rules as unknown as RulesReport,
   // The runner's status has no golden file: this is its shape while running.
   status: {
     version: 'edge (0123456789ab)',
@@ -176,6 +179,7 @@ export function mockApi(
     status?: Status
     overview?: Overview
     findings?: Finding[]
+    rules?: RulesReport
     /** The learned models' displays' answer instead, such as a 501 where they don't run. */
     displays?: Response
   } = {},
@@ -196,6 +200,7 @@ export function mockApi(
     '/api/metricml/series': fixtures.mlSeries,
     '/api/metricml/wall': fixtures.wall,
     '/api/metricml/jury': fixtures.jury,
+    '/api/rules': instead.rules ?? fixtures.rules,
   }
   vi.stubGlobal(
     'fetch',

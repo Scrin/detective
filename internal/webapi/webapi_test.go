@@ -28,6 +28,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/suppress"
 	"github.com/Scrin/detective/internal/testutil"
 	"github.com/Scrin/detective/internal/testutil/pgtest"
 	"github.com/Scrin/detective/internal/webapi"
@@ -60,7 +61,7 @@ func TestAPI(t *testing.T) {
 				Query:   `histogram_quantile(0.95, sum by (service, le) (rate(traces_spanmetrics_latency_bucket[4m])))`,
 			},
 			{
-				ID: "template/rate/41/host=db1.example.com/container_name=postgres", Detector: "template", Name: "rate", Entity: db,
+				ID: "template/rate/41/host=db1.example.com/container_name=postgres", Detector: "template", Name: "rate/41", Entity: db,
 				Start: t0.Add(2 * time.Minute), End: t0.Add(20 * time.Minute), Value: 120, Baseline: 2, Score: 9.4, Source: "loki",
 				Summary:  "postgres on db1.example.com logs \"canceling statement due to statement timeout\" 120 times an hour, usually 2",
 				Examples: []string{`2026-11-06 09:37:12 UTC [812] ERROR:  canceling statement due to statement timeout`},
@@ -203,7 +204,7 @@ func TestAPI(t *testing.T) {
 	}
 	if len(items) != 2 || items[0].ID != c.ID || items[0].ShortID != f.Short() || !items[0].End.Equal(c.End) || !items[0].WouldNotify ||
 		items[0].Feedback != "" || items[0].Judgement != 2 || items[1].WouldNotify || items[1].Feedback != finding.Noise ||
-		!slices.Equal(items[0].Detectors, []string{"shift", "template"}) || !slices.Equal(items[0].SignalNames, []string{"span_latency", "rate"}) {
+		!slices.Equal(items[0].Detectors, []string{"shift", "template"}) || !slices.Equal(items[0].SignalNames, []string{"span_latency", "rate/41"}) {
 		t.Errorf("findings = %+v: want the newest first, its end from its candidate, would notify, judged again and without the "+
 			"feedback its first judgement got; the earlier one not, with its feedback", items)
 	}
@@ -266,7 +267,7 @@ func TestAPI(t *testing.T) {
 		o.ByPrompt[0].Prompt != "triage/2" || o.ByPrompt[0].WouldNotify != 1 || o.ByPrompt[0].CausesDropped != 1 {
 		t.Errorf("prompts = %+v, by prompt = %+v", o.Prompts, o.ByPrompt)
 	}
-	if n := o.Noise; len(n.Signals) != 3 || n.Signals[0].Name != "container_stopped" || n.Signals[0].Findings != 0 || n.Signals[1].Name != "rate" ||
+	if n := o.Noise; len(n.Signals) != 3 || n.Signals[0].Name != "container_stopped" || n.Signals[0].Findings != 0 || n.Signals[1].Name != "rate/41" ||
 		len(n.Entities) != 2 || len(n.Problems) != 1 || n.Problems[0].Findings != 2 || n.Problems[0].ShortID != f.Short() ||
 		n.Problems[0].Feedback.Noise != 1 || n.Problems[0].Feedback.None != 1 {
 		t.Errorf("noise = %+v", n)
@@ -293,6 +294,17 @@ func TestAPI(t *testing.T) {
 		info.Bytes[t] = 16384
 	}
 	golden(t, "store.json", info)
+
+	// The rules: none configured. The checkout latency's earlier finding is marked noise; the newer one's noise label
+	// was on its first judgement, and its judgement since has none, so one more noise label suggests a rule.
+	rr, err := api.Rules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := rr.(suppress.Report)
+	if len(rules.Rules) != 0 || len(rules.Suggestions) != 0 || len(rules.Almost) != 1 || rules.Almost[0].ShortID != finding.New(earlier, ecs).Short() {
+		t.Errorf("rules %+v", rules)
+	}
 	// Narrowed to a prompt version: only the candidate it judged. From a day: midnight in the configured time zone, so
 	// the candidate that started at 23:35 UTC the day before counts.
 	if ov, _ := api.Overview(ctx, server.OverviewQuery{Since: 7 * 24 * time.Hour, Prompt: "triage/2"}); ov.(webapi.Overview).Totals.Candidates != 1 ||
@@ -345,6 +357,55 @@ func TestAPI(t *testing.T) {
 		t.Errorf("without an LLM: %s, %s", cands[0].Triage, cands[1].Triage)
 	}
 	cfg.LLM = &config.LLM{}
+
+	// The rules again, with one configured that held the backup's stop back an hour ago, and the newer checkout
+	// finding marked noise too: two noise labels on the checkout latency suggest rules, quiet for its anomaly verdict,
+	// for the latency and, alongside it, for postgres's timeouts, which joined it; with them, both candidates are held
+	// back, and postgres's timeouts alone aren't.
+	held := waiting
+	held.ID, held.Start, held.LastActive = "health/container_stopped/host=db1.example.com/container_name=backup@1793961300", t0.Add(time.Hour+55*time.Minute), t0.Add(2*time.Hour)
+	held.Suppressed = &correlate.Suppression{Rule: "backup-stops", Action: config.SuppressSkipTriage, Reason: "the backup container stops when it's done"}
+	if err := st.SaveCandidate(ctx, held, 0, held.Start); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Suppress = []config.Suppress{{
+		Name: "backup-stops", Signal: &config.SuppressSignal{Name: []string{"container_stopped"}}, Entity: map[string]string{"container_name": "backup"},
+		Action: config.SuppressSkipTriage, Until: "2026-12-01", End: time.Date(2026, 12, 2, 0, 0, 0, 0, loc), Reason: held.Suppressed.Reason,
+	}}
+	if err := st.SetFeedback(ctx, c.ID, finding.Noise, "settles by itself", t0.Add(9*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rr, err = api.Rules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules = rr.(suppress.Report)
+	if len(rules.Rules) != 1 || rules.Rules[0].State != suppress.StateWorking || rules.Rules[0].Candidates != 1 || !rules.Rules[0].Last.Equal(held.Start) ||
+		len(rules.Suggestions) != 1 || len(rules.Almost) != 0 {
+		t.Fatalf("rules %+v", rules)
+	}
+	s := rules.Suggestions[0]
+	if s.Action != config.SuppressQuiet || len(s.Findings) != 2 || s.Findings[0].ShortID != f.Short() || len(s.Rules) != 2 ||
+		s.Rules[0].Covers != "shift's span_latency on service=checkout" || s.Rules[1].Covers != "log template 41 on container_name=postgres, host=db1.example.com, only alongside another rule's signals" ||
+		!strings.Contains(s.YAML, `until: "2026-12-06"`) {
+		t.Errorf("the checkout latency's suggestion %+v", s)
+	}
+	suggested, err := config.Parse([]byte("timezone: Europe/Helsinki\nsuppress:\n"+s.YAML), ".")
+	if err != nil {
+		t.Fatalf("the suggestion doesn't parse: %v\n%s", err, s.YAML)
+	}
+	for _, held := range []correlate.Candidate{c, earlier} {
+		if suppress.New(suggested.Suppress).Candidate(held, clk.Now()) == nil {
+			t.Errorf("the suggestion doesn't hold back %s:\n%s", held.Short(), s.YAML)
+		}
+	}
+	alone := c
+	alone.Signals = c.Signals[1:]
+	if got := suppress.New(suggested.Suppress).Candidate(alone, clk.Now()); got != nil {
+		t.Errorf("the suggestion holds back postgres's timeouts alone, by %s", got.Rule)
+	}
+	golden(t, "rules.json", rr)
+	cfg.Suppress = nil
 
 	if err := api.Feedback(ctx, f.Short(), finding.Useful, "real regression", "web UI"); err != nil {
 		t.Fatal(err)

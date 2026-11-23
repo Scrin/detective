@@ -40,6 +40,7 @@ var commands = []command{
 	{"investigate", "ask the LLM what happened to something over a time window", runInvestigate},
 	{"findings", "list findings, or show one in full with its evidence", runFindings},
 	{"feedback", "record whether a finding was useful, noise or the wrong cause", runFeedback},
+	{"rules", "list the suppression rules with what each held back, and the rules feedback suggests", runRules},
 	{"eval", "judge labelled findings again with other models or prompts, and score them against the labels", runEval},
 	{"metricml", "replay learned models of metric series over history, and report what they would have flagged", runMetricML},
 	{"serve", "serve the API and web UI over a store, without watching anything", runServe},
