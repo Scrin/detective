@@ -94,6 +94,9 @@ type Builder struct {
 	// Missing, when set, is told about each evidence item the builder wanted and couldn't get: series, context,
 	// fields, breakdown, alerts, silences or past.
 	Missing func(item string)
+	// KnownNoise, when set, says why a suppression rule matches a signal, if one does: the pack marks the signal as
+	// known noise, so a candidate it's part of weighs it accordingly.
+	KnownNoise func(s detect.Signal) (reason string, ok bool)
 	// Split, when set, rebuilds a metric signal's query with one more label to group by, for the breakdown of what
 	// its total is made of. detect.Engine.Split is the real one.
 	Split func(name, label string) (string, bool)
@@ -214,6 +217,11 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 	}
 	if s.JoinOnly {
 		text += "\ncontext only: it joined this candidate, and isn't enough on its own to open one"
+	}
+	if b.KnownNoise != nil {
+		if reason, ok := b.KnownNoise(s); ok {
+			text += "\nknown noise: people judged this signal not worth attention before; their reason: " + reason
+		}
 	}
 	untrusted := false
 	if len(s.Examples) > 0 {

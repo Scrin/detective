@@ -64,6 +64,8 @@ type Finding struct {
 	// Alerted is the verdict its alert carries, when an earlier judgement notified: a later judgement that wouldn't
 	// notify leaves the alert as it was until the candidate ends.
 	Alerted *agent.Verdict `json:"alerted,omitempty"`
+	// Suppressed is the quiet suppression rule that kept this judgement from notifying, if any.
+	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
 }
 
 // Judgements returns how many times the candidate was judged, counting findings from before Judgement as one.
@@ -89,8 +91,12 @@ func SignalIDs(c correlate.Candidate) []string {
 }
 
 // Notifiable reports whether f should page or ping someone: an anomaly the model is at least fairly sure of, at
-// min or above; or a candidate critical on its own evidence that the LLM hasn't judged yet (see Untriaged).
+// min or above; or a candidate critical on its own evidence that the LLM hasn't judged yet (see Untriaged); and not
+// quieted by a suppression rule.
 func (f Finding) Notifiable(min config.Severity) bool {
+	if f.Suppressed != nil {
+		return false
+	}
 	if f.Verdict.Verdict == VerdictUntriaged && f.Verdict.Severity == string(config.SeverityCritical) {
 		return true
 	}
@@ -102,11 +108,15 @@ const (
 	NotAnomaly       = "not_anomaly"
 	LowConfidence    = "low_confidence"
 	BelowMinSeverity = "below_min_severity"
+	// Suppressed: a quiet suppression rule matches the finding's candidate.
+	Suppressed = "suppressed"
 )
 
 // Unnotifiable says why f isn't notifiable at min, as one of the constants above, or "" when it is.
 func (f Finding) Unnotifiable(min config.Severity) string {
 	switch {
+	case f.Suppressed != nil:
+		return Suppressed
 	case f.Notifiable(min):
 		return ""
 	case f.Verdict.Verdict != "anomaly":

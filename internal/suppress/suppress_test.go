@@ -1,0 +1,116 @@
+package suppress_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/suppress"
+)
+
+var t0 = time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+
+func ent(host, project, container string) inventory.Entity {
+	e := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: host}}
+	if project != "" {
+		e.Group = inventory.Ref{Label: "compose_project", Value: project}
+	}
+	if container != "" {
+		e.Workload = inventory.Ref{Label: "container_name", Value: container}
+	}
+	return e
+}
+
+func rules(t *testing.T, yaml string) *suppress.Rules {
+	t.Helper()
+	cfg, err := config.Parse([]byte("timezone: UTC\nsuppress:\n"+yaml), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return suppress.New(cfg.Suppress)
+}
+
+// TestSignal: a rule matches a log template by its ID, or a signal by detector and name, on the entities its labels
+// pick, exactly or by a regular expression, and only until its end.
+func TestSignal(t *testing.T) {
+	media := ent("n.example.com", "matrix", "media-repo")
+	rs := rules(t, `
+  - { name: media, template: 2150, entity: { container_name: media-repo }, action: skip_triage, until: 2026-12-31, reason: known }
+  - name: dev
+    signal: { detector: deviation, name: [node_cpu, node_memory] }
+    entity: { host: "=~dev\\..+" }
+    action: quiet
+    until: 2026-12-31
+    reason: a sandbox
+  - { name: old, signal: { name: disk }, action: quiet, until: 2026-11-22, reason: known }
+`)
+	dev := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "dev.example.com"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	for _, tc := range []struct {
+		name string
+		s    detect.Signal
+		want string
+	}{
+		{"the template, rate", detect.Signal{Detector: "template", Name: "rate/2150", Entity: media}, "media"},
+		{"the template, new", detect.Signal{Detector: "template", Name: "new/2150", Entity: media}, "media"},
+		{"another template", detect.Signal{Detector: "template", Name: "rate/21500", Entity: media}, ""},
+		{"the template elsewhere", detect.Signal{Detector: "template", Name: "rate/2150", Entity: ent("n.example.com", "matrix", "synapse")}, ""},
+		{"the dev box's CPU", detect.Signal{Detector: "deviation", Name: "node_cpu", Entity: dev}, "dev"},
+		{"another detector's", detect.Signal{Detector: "shift", Name: "node_cpu", Entity: dev}, ""},
+		{"another host's", detect.Signal{Detector: "deviation", Name: "node_cpu", Entity: ent("web.example.com", "", "")}, ""},
+		{"an expired rule's", detect.Signal{Detector: "saturation", Name: "disk", Entity: dev}, ""},
+	} {
+		got := ""
+		if r := rs.Signal(tc.s, t0); r != nil {
+			got = r.Name
+		}
+		if got != tc.want {
+			t.Errorf("%s: rule %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if exp := rs.Expired(t0); len(exp) != 1 || exp[0].Name != "old" {
+		t.Errorf("expired %+v, want old's", exp)
+	}
+	if r := rs.Signal(detect.Signal{Detector: "deviation", Name: "node_cpu", Entity: dev}, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); r != nil {
+		t.Errorf("after its end, %s still matches", r.Name)
+	}
+}
+
+// TestCandidate: a candidate is suppressed only when every signal that can open one matches a rule; the mildest
+// action wins; a join-only signal doesn't count; and a critical candidate needs a rule that says critical.
+func TestCandidate(t *testing.T) {
+	media := ent("n.example.com", "matrix", "media-repo")
+	rs := rules(t, `
+  - { name: media, template: 2150, action: skip_triage, until: 2026-12-31, reason: known }
+  - { name: media-cpu, signal: { name: container_cpu }, action: quiet, until: 2026-12-31, reason: known }
+`)
+	tmpl := detect.Signal{ID: "template/rate/2150/m", Detector: "template", Name: "rate/2150", Entity: media, Start: t0, Score: 9}
+	cpu := detect.Signal{ID: "deviation/container_cpu/m", Detector: "deviation", Name: "container_cpu", Entity: media, Start: t0.Add(time.Minute), Score: 3}
+	mem := detect.Signal{ID: "deviation/container_memory/m", Detector: "deviation", Name: "container_memory", Entity: media, Start: t0.Add(time.Minute)}
+	ml := detect.Signal{ID: "metricml/x/m", Detector: "metricml", Name: "x", Entity: media, Start: t0, JoinOnly: true}
+	for _, tc := range []struct {
+		name string
+		c    correlate.Candidate
+		want *correlate.Suppression
+	}{
+		{"the template alone", correlate.Candidate{Signals: []detect.Signal{tmpl}}, &correlate.Suppression{Rule: "media", Action: "skip_triage", Reason: "known"}},
+		{"with a join-only signal", correlate.Candidate{Signals: []detect.Signal{tmpl, ml}}, &correlate.Suppression{Rule: "media", Action: "skip_triage", Reason: "known"}},
+		{"with another rule's quiet signal", correlate.Candidate{Signals: []detect.Signal{tmpl, cpu}}, &correlate.Suppression{Rule: "media-cpu", Action: "quiet", Reason: "known"}},
+		{"with a signal no rule matches", correlate.Candidate{Signals: []detect.Signal{tmpl, mem}}, nil},
+		{"critical", correlate.Candidate{Signals: []detect.Signal{tmpl}, Critical: true}, nil},
+	} {
+		got := rs.Candidate(tc.c, t0)
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	crit := rules(t, "  - { name: media, template: 2150, action: quiet, until: 2026-12-31, reason: known, critical: true }\n")
+	if got := crit.Candidate(correlate.Candidate{Signals: []detect.Signal{tmpl}, Critical: true}, t0); got == nil {
+		t.Error("a critical candidate under a rule that says critical: not suppressed")
+	}
+	if got := (*suppress.Rules)(nil).Candidate(correlate.Candidate{Signals: []detect.Signal{tmpl}}, t0); got != nil {
+		t.Errorf("no rules: %+v", got)
+	}
+}

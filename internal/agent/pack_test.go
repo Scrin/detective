@@ -204,3 +204,29 @@ func TestLearnedSeries(t *testing.T) {
 		t.Errorf("the join-only signal's item %q doesn't say it's context only", signal.Text)
 	}
 }
+
+// TestKnownNoise checks that a signal a suppression rule matches says so in its item, with the rule's reason, and
+// that the other signals don't.
+func TestKnownNoise(t *testing.T) {
+	t0 := time.Date(2026, 11, 23, 14, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Redact: red, Location: time.UTC, KnownNoise: func(s detect.Signal) (string, bool) {
+		return "harmless fetches of remote media", s.Detector == "template"
+	}}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "n1.example.com"}}
+	tmpl := detect.Signal{ID: "template/rate/2150", Detector: "template", Name: "rate/2150", Entity: host, Start: t0, Summary: "media errors"}
+	dev := detect.Signal{ID: "deviation/x", Detector: "deviation", Name: "x", Entity: host, Start: t0, Summary: "memory rose"}
+	c := correlate.Candidate{ID: "c", Start: t0, Signals: []detect.Signal{dev, tmpl}}
+	for _, it := range b.Build(t.Context(), c, nil, t0.Add(10*time.Minute)).Items {
+		if it.Kind != "signal" {
+			continue
+		}
+		marked := strings.Contains(it.Text, "known noise: people judged this signal not worth attention before; their reason: harmless fetches")
+		if want := strings.Contains(it.Text, "rate/2150") || it.Title == "media errors"; marked != want {
+			t.Errorf("signal %q: marked as known noise %v, want %v:\n%s", it.Title, marked, want, it.Text)
+		}
+	}
+}

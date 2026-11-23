@@ -406,6 +406,31 @@ func TestWebUIAccess(t *testing.T) {
 	}
 }
 
+// TestSuppressRules checks that each suppression rule is reported, with a warning when it ends within a week or has
+// ended, in a section that isn't counted as a connection.
+func TestSuppressRules(t *testing.T) {
+	cfg, err := config.Parse([]byte(`timezone: UTC
+suppress:
+  - { name: far, template: 1, action: quiet, until: 2026-12-31, reason: r }
+  - { name: soon, template: 2, action: skip_triage, until: 2026-11-26, reason: r }
+  - { name: over, template: 3, action: quiet, until: 2026-11-20, reason: r }
+`), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := check.New(cfg, clock.NewManual(time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC))).Run(context.Background())
+	if len(rep.Sections) != 1 || rep.Sections[0].Name != "suppression rules" || !rep.Sections[0].Uncounted {
+		t.Fatalf("sections %+v, want one uncounted for the rules", rep.Sections)
+	}
+	var got []string
+	for _, it := range rep.Sections[0].Steps {
+		got = append(got, it.Name+" "+string(it.Status))
+	}
+	if want := []string{"far ok", "soon warn", "over warn"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("rules %v, want %v", got, want)
+	}
+}
+
 // TestTracing checks the tracing endpoint with an empty export, through its auth.
 func TestTracing(t *testing.T) {
 	e := newEnv(t)

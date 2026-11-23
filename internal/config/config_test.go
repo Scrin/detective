@@ -159,6 +159,14 @@ func TestParseErrors(t *testing.T) {
 		{"too many connections", "store: { url: postgres://db.example.com/detective, max_connections: 500 }\n", "store: max_connections: 500 is out of range"},
 		{"no connections", "store: { url: postgres://db.example.com/detective, max_connections: 0 }\n", "store: max_connections: 0 is out of range"},
 		{"password without a url", "store: { password_file: pw }\n", "password_file is set without url"},
+		{"a rule without an end", "suppress: [{ name: x, template: 1, action: quiet, reason: r }]\n", "x: until is required"},
+		{"a rule without a reason", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31 }]\n", "x: reason is required"},
+		{"a rule with both matches", "suppress: [{ name: x, template: 1, signal: { name: cpu }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: give template or signal, not both"},
+		{"a rule with neither", "suppress: [{ name: x, action: quiet, until: 2026-12-31, reason: r }]\n", "x: give template"},
+		{"a rule's unknown action", "suppress: [{ name: x, template: 1, action: mute, until: 2026-12-31, reason: r }]\n", `x: action "mute"`},
+		{"a rule's bad end", "suppress: [{ name: x, template: 1, action: quiet, until: soon, reason: r }]\n", `x: until "soon"`},
+		{"a rule's bad regexp", "suppress: [{ name: x, template: 1, entity: { host: '=~(' }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: entity.host"},
+		{"two rules of one name", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31, reason: r }, { name: x, template: 2, action: quiet, until: 2026-12-31, reason: r }]\n", "x: the name is used twice"},
 		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

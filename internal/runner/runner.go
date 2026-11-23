@@ -35,6 +35,7 @@ import (
 	"github.com/Scrin/detective/internal/source/loki"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/suppress"
 	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/tracing/otlp"
 	"github.com/Scrin/detective/internal/version"
@@ -59,10 +60,13 @@ const (
 
 // Runner holds the live loop's state.
 type Runner struct {
-	cfg *config.Config
-	log *slog.Logger
-	clk clock.Clock
-	m   *metrics
+	// rules are the configuration's suppression rules; held, the candidates they hold back, by ID, as last seen.
+	rules *suppress.Rules
+	held  map[string]*correlate.Suppression
+	cfg   *config.Config
+	log   *slog.Logger
+	clk   clock.Clock
+	m     *metrics
 
 	st       *store.Store
 	srv      *server.Server
@@ -202,6 +206,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logg
 		cfg: cfg, clk: clock.Real{}, annotated: map[string]annotated{}, logs: newLoggers(log), levels: levels,
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{}, annIDs: map[string]int64{},
 		capped: map[string]int{}, failing: map[string]readFailure{}, unsent: map[string]bool{},
+		rules: suppress.New(cfg.Suppress), held: map[string]*correlate.Suppression{},
 	}
 	r.log = r.logs.runner
 	r.status = Status{Version: version.String(), Started: r.clk.Now(), Phase: "starting", Annotations: "off: no sources.grafana"}
@@ -232,6 +237,7 @@ func (r *Runner) run(ctx context.Context) error {
 	}
 	r.log.Log(ctx, logging.LevelNotice, "starting", attrs...)
 	r.logConfiguration()
+	r.logRules(ctx)
 
 	r.reg = prometheus.NewRegistry()
 	tp, err := r.startTracing(ctx)
@@ -601,11 +607,14 @@ func (r *Runner) setup(ctx context.Context) error {
 			return err
 		}
 		for _, c := range waiting {
-			r.pending[c.ID] = &pendingTriage{due: now, first: c.Start}
 			r.lastSeen[c.ID] = c.Candidate
 			if c.AnnotationID != 0 {
 				r.annIDs[c.ID] = c.AnnotationID
 			}
+			if r.hold(ctx, c.Candidate, r.suppression(c.Candidate)) {
+				continue
+			}
+			r.pending[c.ID] = &pendingTriage{due: now, first: c.Start}
 		}
 		if len(waiting) > 0 {
 			r.logs.triage.Info("triaging candidates an earlier run left waiting", "candidates", len(waiting))
@@ -709,6 +718,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.m.merged.Inc()
 		span.AddEvent("candidate merged", trace.WithAttributes(tracing.Candidate.String(m.ID), attribute.String("detective.into", m.Into)))
 		r.logs.correlate.InfoContext(ctx, "candidate merged", "id", m.ID, "into", m.Into)
+		delete(r.held, m.ID)
 	}
 	for _, c := range opened {
 		r.save(ctx, c)
@@ -718,7 +728,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			attribute.Int("detective.signals", len(c.Signals))))
 		r.logs.correlate.InfoContext(ctx, "candidate opened", "id", c.ID, "title", c.Title, "critical", c.Critical, "signals", len(c.Signals),
 			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
-		if r.work != nil {
+		if skip := r.hold(ctx, c, r.suppression(c)); r.work != nil && !skip {
 			link, _ := tracing.LinkTo(ctx)
 			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, found: link, signals: len(c.Signals)}
 			r.logs.triage.DebugContext(ctx, "triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
@@ -748,6 +758,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
+	r.forget(closed)
 	r.retryAnnotations(ctx)
 	r.m.pendingTriage.Set(float64(len(r.pending)))
 	var oldest time.Duration
@@ -1111,7 +1122,7 @@ func (r *Runner) retryAnnotations(ctx context.Context) {
 }
 
 func (r *Runner) save(ctx context.Context, c correlate.Candidate) {
-	if err := r.st.SaveCandidate(ctx, c, r.annotated[c.ID].id, r.clk.Now()); err != nil {
+	if err := r.st.SaveCandidate(ctx, r.marked(c), r.annotated[c.ID].id, r.clk.Now()); err != nil {
 		r.storeFailed(ctx, "candidate", err, "candidate", c.ID)
 	}
 }
@@ -1132,6 +1143,7 @@ func (r *Runner) writeAnnotation(ctx context.Context, c correlate.Candidate, id 
 	if r.ann == nil {
 		return false
 	}
+	c = r.marked(c)
 	var err error
 	action := "updated"
 	if id == 0 {

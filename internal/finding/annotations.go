@@ -65,7 +65,8 @@ func (a *Annotator) body(c correlate.Candidate, f *Finding) annotation {
 	return b
 }
 
-// Tags are the configured tags, plus candidate, the primary entity and severity:critical when that's justified.
+// Tags are the configured tags, plus candidate, the primary entity, severity:critical when that's justified, and
+// suppressed with the rule's name when a suppression rule holds the candidate back.
 func (a *Annotator) Tags(c correlate.Candidate, f *Finding) []string {
 	tags := append([]string{}, a.tags...)
 	tags = append(tags, "candidate", "entity:"+c.Primary().Entity.String())
@@ -74,6 +75,9 @@ func (a *Annotator) Tags(c correlate.Candidate, f *Finding) []string {
 		tags = append(tags, "severity:"+f.Verdict.Severity, "verdict:"+f.Verdict.Verdict)
 	case c.Critical:
 		tags = append(tags, "severity:critical")
+	}
+	if c.Suppressed != nil {
+		tags = append(tags, "suppressed", "suppressed:"+c.Suppressed.Rule)
 	}
 	return tags
 }

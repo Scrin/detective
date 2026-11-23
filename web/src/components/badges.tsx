@@ -1,4 +1,4 @@
-import type { Confidence, Feedback, Finding, Severity, TriageState, VerdictName } from '../api/types'
+import type { Confidence, Feedback, Finding, Severity, Suppression, TriageState, VerdictName } from '../api/types'
 
 const base =
   'inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-medium whitespace-nowrap ring-1 ring-inset'
@@ -62,12 +62,25 @@ export function NotifyMark({
   notified,
   wouldNotify,
   shadow,
+  suppressed,
 }: {
   notified?: boolean
   wouldNotify: boolean
   shadow: boolean
+  /** The quiet suppression rule that kept the finding from notifying, if any. */
+  suppressed?: Suppression
 }) {
   if (notified) return <span className={`${base} bg-violet-500/20 text-violet-200 ring-violet-400/40`}>notified</span>
+  if (suppressed) {
+    return (
+      <span
+        className={`${base} bg-transparent text-zinc-400 ring-zinc-600`}
+        title={`Quieted by the suppression rule ${suppressed.rule}: ${suppressed.reason}`}
+      >
+        quieted
+      </span>
+    )
+  }
   if (!wouldNotify) return null
   return (
     <span
@@ -83,10 +96,30 @@ const triageTitles: Record<Exclude<TriageState, 'done'>, [string, string]> = {
   waiting: ['waiting for triage', 'Triage comes a few minutes after a candidate starts, and is retried for 6 hours.'],
   missed: ['never triaged', 'Older than 6 hours without a finding: Detective wasn’t running to triage it.'],
   off: ['not triaged', 'Detective has no LLM configured, so candidates aren’t triaged.'],
+  suppressed: ['suppressed', 'A suppression rule holds it back, so it isn’t triaged.'],
 }
 
 /** A candidate's triage: its finding's verdict and severity once it's done, otherwise why there's no finding. */
-export function TriageMark({ triage, finding }: { triage: TriageState; finding?: Finding }) {
+export function TriageMark({
+  triage,
+  finding,
+  suppressed,
+}: {
+  triage: TriageState
+  finding?: Finding
+  /** The suppression rule holding the candidate back, if any, named on a suppressed one. */
+  suppressed?: Suppression
+}) {
+  if (triage === 'suppressed' && suppressed) {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 text-xs text-zinc-400"
+        title={`The suppression rule ${suppressed.rule} holds it back, so it isn’t triaged: ${suppressed.reason}`}
+      >
+        suppressed · <span className="font-mono">{suppressed.rule}</span>
+      </span>
+    )
+  }
   if (triage === 'done' && finding) {
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5">

@@ -40,8 +40,10 @@ export interface Finding {
   feedback?: Feedback
   feedback_note?: string
   feedback_at?: string
-  /** Whether it qualifies for Alertmanager, shadow mode and the daily cap aside. */
+  /** Whether it qualifies for Alertmanager, shadow mode and the daily cap aside; never while suppressed. */
   would_notify: boolean
+  /** The quiet suppression rule that kept it from notifying, if any. */
+  suppressed?: Suppression
   /** Its candidate's detectors and signal names, each once: in the findings list only, while the candidate exists. */
   detectors?: string[]
   signal_names?: string[]
@@ -134,6 +136,8 @@ export interface Candidate {
   recurrence?: string[]
   critical?: boolean
   title: string
+  /** The suppression rule holding it back, if any. */
+  suppressed?: Suppression
 }
 
 export interface Evidence {
@@ -208,9 +212,20 @@ export interface Detail {
 
 /**
  * Whether a candidate was triaged: done (it has a finding), waiting (young enough that triage may still come),
- * missed (older than triage is tried for, without a finding) or off (no LLM configured).
+ * missed (older than triage is tried for, without a finding), off (no LLM configured) or suppressed (a skip_triage
+ * suppression rule holds it back).
  */
-export type TriageState = 'done' | 'waiting' | 'missed' | 'off'
+export type TriageState = 'done' | 'waiting' | 'missed' | 'off' | 'suppressed'
+
+/**
+ * A suppression rule from the configuration holding a candidate back: quiet, judged but never notifying, or
+ * skip_triage, not judged at all. Its name and reason are the configuration's.
+ */
+export interface Suppression {
+  rule: string
+  action: 'quiet' | 'skip_triage'
+  reason: string
+}
 
 /** A candidate as lists show it. */
 export interface CandidateItem {
@@ -231,6 +246,8 @@ export interface CandidateItem {
   triage: TriageState
   /** Set when triage is done. */
   finding?: Finding
+  /** The suppression rule holding it back, if any. */
+  suppressed?: Suppression
 }
 
 export interface CandidateDetail {

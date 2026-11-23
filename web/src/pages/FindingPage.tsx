@@ -90,7 +90,12 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
           <SeverityBadge severity={f.verdict.severity} />
           <VerdictBadge verdict={f.verdict.verdict} />
           <ConfidenceMeter confidence={f.verdict.confidence} />
-          <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={settings.data?.shadow ?? true} />
+          <NotifyMark
+            notified={f.notified}
+            wouldNotify={f.would_notify}
+            shadow={settings.data?.shadow ?? true}
+            suppressed={f.suppressed}
+          />
           <span className="text-zinc-600">·</span>
           <span
             className="text-zinc-400"

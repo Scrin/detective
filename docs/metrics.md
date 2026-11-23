@@ -106,7 +106,8 @@ metrics.
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
-| `detective_notify_decisions_total` | counter | `decision`: `notify`, `changed` (an alert already sent changes), `shadow`, `daily_cap`, `not_anomaly`, `low_confidence`, `below_min_severity` | What the notification gate decided for each judgement. `shadow` per day is what turning shadow mode off would send; `daily_cap` means `max_per_day` held one back |
+| `detective_notify_decisions_total` | counter | `decision`: `notify`, `changed` (an alert already sent changes), `shadow`, `daily_cap`, `not_anomaly`, `low_confidence`, `below_min_severity`, `suppressed` (a `quiet` suppression rule matched) | What the notification gate decided for each judgement. `shadow` per day is what turning shadow mode off would send; `daily_cap` means `max_per_day` held one back |
+| `detective_suppressed_total` | counter | `rule`: the configuration's suppression rules; `action`: `quiet`, `skip_triage` | Candidates a suppression rule held back. A rule that keeps catching candidates is working; one that catches none for weeks can go. A sudden rise for one rule: its match is broader than meant, or the noise grew |
 | `detective_notifications_total` | counter | `result`: `ok`, `error` | Sends to Alertmanager |
 | `detective_alertmanager_posts_total` | counter | `alertmanager`: `alertmanager[0]`, `alertmanager[1]` and so on, in the configuration's order; `result`: `ok`, `error` | Posts to each Alertmanager. A send works when any of them took it; this says which one fails |
 | `detective_notifications_unsent` | gauge | — | Findings whose notification failed and is tried again each evaluation |

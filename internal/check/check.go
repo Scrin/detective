@@ -82,6 +82,9 @@ func (c *Checker) Run(ctx context.Context) *report.Report {
 	if c.cfg.Server.WebUI {
 		rep.Sections = append(rep.Sections, webUI(c.cfg.Server))
 	}
+	if res := c.suppressRules(); res != nil {
+		rep.Sections = append(rep.Sections, res)
+	}
 	return rep
 }
 

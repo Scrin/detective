@@ -55,6 +55,43 @@ describe('CandidatePage', () => {
     expect(query.closest('li')!.querySelector('svg path')).not.toBeNull()
   })
 
+  it('names the suppression rule holding a candidate back, and why', async () => {
+    const d = fixtures.candidate
+    const rule = { rule: 'media-noise', action: 'skip_triage' as const, reason: 'harmless fetches of remote media' }
+    mockApi({
+      candidate: {
+        ...d,
+        triage: 'suppressed',
+        finding: undefined,
+        candidate: { ...d.candidate, suppressed: rule },
+      },
+    })
+    renderAt(`/candidates/${d.short_id}`)
+    // On the triage mark and in the triage panel.
+    expect(await screen.findAllByText('media-noise')).toHaveLength(2)
+    expect(screen.getByText(/keeps it from triage/)).toBeInTheDocument()
+    expect(screen.getByText('harmless fetches of remote media')).toBeInTheDocument()
+    expect(screen.getByText(/If a signal no rule matches joins it/)).toBeInTheDocument()
+  })
+
+  it('marks a finding a quiet rule kept from notifying', async () => {
+    const d = fixtures.candidate
+    const rule = { rule: 'dev-box', action: 'quiet' as const, reason: 'a sandbox' }
+    mockApi({
+      candidate: {
+        ...d,
+        candidate: { ...d.candidate, suppressed: rule },
+        finding: { ...d.finding!, notified: false, would_notify: false, suppressed: rule },
+      },
+    })
+    renderAt(`/candidates/${d.short_id}`)
+    expect(await screen.findByText('quieted')).toHaveAttribute(
+      'title',
+      'Quieted by the suppression rule dev-box: a sandbox',
+    )
+    expect(screen.getByText(/quiets it: it’s judged, but never notifies/)).toBeInTheDocument()
+  })
+
   it('says why a candidate has no finding', async () => {
     const d = fixtures.candidate
     mockApi({ candidate: { ...d, triage: 'waiting', finding: undefined, links: { signals: d.links!.signals } } })

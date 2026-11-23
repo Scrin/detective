@@ -28,6 +28,8 @@ const noFinding: Record<Exclude<TriageState, 'done'>, string> = {
   missed:
     'Never triaged: it’s older than the 6 hours Detective tries for, and has no finding. Detective probably wasn’t running then.',
   off: 'Not triaged: Detective has no LLM configured. The signals below are what detection found.',
+  suppressed:
+    'Not triaged: a suppression rule holds it back. If a signal no rule matches joins it, it’s triaged as usual.',
 }
 
 function CandidateView({ detail }: { detail: CandidateDetail }) {
@@ -53,7 +55,7 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
         <h1 className="text-xl leading-snug font-semibold text-zinc-50">{c.title}</h1>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {c.critical && <SeverityBadge severity="critical" />}
-          <TriageMark triage={detail.triage} finding={detail.finding} />
+          <TriageMark triage={detail.triage} finding={detail.finding} suppressed={c.suppressed} />
           <span className="text-zinc-600">·</span>
           <span
             className="text-zinc-400"
@@ -75,6 +77,15 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-5">
           <Panel title="Triage">
+            {c.suppressed && (
+              <p className="mb-3 rounded-md bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300">
+                The suppression rule <span className="font-mono text-zinc-100">{c.suppressed.rule}</span>{' '}
+                {c.suppressed.action === 'quiet'
+                  ? 'quiets it: it’s judged, but never notifies.'
+                  : 'keeps it from triage.'}{' '}
+                Its reason: <span className="text-zinc-100">{c.suppressed.reason}</span>
+              </p>
+            )}
             {detail.finding ? (
               <FindingCard finding={detail.finding} shadow={settings.data?.shadow ?? true} />
             ) : (
@@ -147,7 +158,7 @@ function FindingCard({ finding: f, shadow }: { finding: Finding; shadow: boolean
     <Link to={`/findings/${f.short_id}`} className="group block">
       <span className="flex flex-wrap items-center gap-1.5">
         <TriageMark triage="done" finding={f} />
-        <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} />
+        <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} suppressed={f.suppressed} />
         {f.feedback && <FeedbackBadge feedback={f.feedback} />}
       </span>
       <span className="mt-1.5 block font-medium text-zinc-100 group-hover:text-white group-hover:underline">

@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
@@ -135,6 +136,8 @@ const (
 	TriageMissed = "missed"
 	// TriageOff: Detective has no LLM configured.
 	TriageOff = "off"
+	// TriageSuppressed: a skip_triage suppression rule holds it back, so it isn't judged.
+	TriageSuppressed = "suppressed"
 )
 
 // CandidateItem is a candidate as lists show it.
@@ -152,9 +155,12 @@ type CandidateItem struct {
 	// Signals counts the signals, and Detectors names their detectors, each once, in the candidate's order.
 	Signals   int      `json:"signals"`
 	Detectors []string `json:"detectors"`
-	// Triage is TriageDone, TriageWaiting, TriageMissed or TriageOff; Finding is set when it's done.
+	// Triage is TriageDone, TriageWaiting, TriageMissed, TriageOff or TriageSuppressed; Finding is set when it's
+	// done.
 	Triage  string `json:"triage"`
 	Finding *Item  `json:"finding,omitempty"`
+	// Suppressed is the suppression rule holding it back, if any.
+	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
 }
 
 // CandidateDetail is a candidate with its signals, changes and recurrence, its finding, and links into Grafana when

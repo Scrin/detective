@@ -291,7 +291,7 @@ function Row({
           <span>
             {c.signals} {c.signals === 1 ? 'signal' : 'signals'}: {c.detectors.join(', ')}
           </span>
-          <TriageMark triage={c.triage} finding={c.finding} />
+          <TriageMark triage={c.triage} finding={c.finding} suppressed={c.suppressed} />
         </div>
       </td>
       <td className="hidden px-3 py-2 align-top md:table-cell">
@@ -303,7 +303,7 @@ function Row({
         </p>
       </td>
       <td className="hidden px-3 py-2 align-top md:table-cell">
-        <TriageMark triage={c.triage} finding={c.finding} />
+        <TriageMark triage={c.triage} finding={c.finding} suppressed={c.suppressed} />
       </td>
     </tr>
   )

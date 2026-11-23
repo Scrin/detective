@@ -102,7 +102,8 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
 		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
-		Missing: func(item string) { r.m.evidenceMissing.WithLabelValues(item).Inc() },
+		Missing:    func(item string) { r.m.evidenceMissing.WithLabelValues(item).Inc() },
+		KnownNoise: r.knownNoise,
 	}
 	w.packed = r.m.packed
 	if r.logsQ != nil {
@@ -159,6 +160,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		}
 	}
 	r.watchGrowth(ctx, now, open)
+	r.releaseHeld(ctx, now, open)
 	r.notifyUntriaged(ctx, now, open)
 	known := map[string]correlate.Candidate{}
 	for _, c := range append(slices.Clone(open), closed...) {
@@ -385,6 +387,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		c = last
 	}
 	f := finding.New(c, t.cs)
+	f.Suppressed = r.quieted(c)
 	r.lastTriage.Verdict, r.lastTriage.Severity = f.Verdict.Verdict, f.Verdict.Severity
 	if t.span.IsValid() && t.span.IsSampled() {
 		f.TraceID = t.span.TraceID().String()
@@ -539,7 +542,7 @@ func (r *Runner) notifyUntriaged(ctx context.Context, now time.Time, open []corr
 			continue
 		}
 		f := finding.Untriaged(c, now.Sub(p.first))
-		f.Judgement, f.JudgedAt, f.Signals = 1, now, finding.SignalIDs(c)
+		f.Judgement, f.JudgedAt, f.Signals, f.Suppressed = 1, now, finding.SignalIDs(c), r.quieted(c)
 		r.summary.wouldNotify++
 		r.notify(ctx, &f, now)
 		if err := r.st.SaveFinding(ctx, f, nil, now); err != nil {

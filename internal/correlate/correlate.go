@@ -58,6 +58,17 @@ type Candidate struct {
 	// Critical means a signal justifies critical severity on its own.
 	Critical bool   `json:"critical,omitempty"`
 	Title    string `json:"title"`
+	// Suppressed is the suppression rule that holds the candidate back, if any. The runner sets it from the
+	// configuration's rules each time it saves the candidate; the correlator leaves it.
+	Suppressed *Suppression `json:"suppressed,omitempty"`
+}
+
+// Suppression is a suppression rule holding a candidate back: its name, its action (quiet or skip_triage) and its
+// reason, as the configuration gives them.
+type Suppression struct {
+	Rule   string `json:"rule"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
 }
 
 // Open reports whether the candidate hasn't ended.

@@ -62,6 +62,8 @@ type Config struct {
 	Tracing *Tracing `yaml:"tracing"`
 	// MetricML learns models of metric series and raises signals when they stop behaving as they have lately.
 	MetricML MetricML `yaml:"metricml"`
+	// Suppress are the suppression rules: candidates people have judged not worth their attention again.
+	Suppress []Suppress `yaml:"suppress"`
 
 	// Location is Timezone, loaded.
 	Location *time.Location `yaml:"-"`
@@ -625,6 +627,7 @@ func (c *Config) Validate() error {
 	if c.Tracing != nil {
 		add("tracing", c.Tracing.validate())
 	}
+	add("suppress", validateSuppress(c.Suppress, c.Location))
 	add("metricml", c.MetricML.validate())
 	if c.MetricML.Enabled && c.Sources.Prometheus == nil {
 		add("metricml", errors.New("metricml needs sources.prometheus, which it reads"))

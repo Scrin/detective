@@ -65,6 +65,7 @@ type metrics struct {
 	verifierLowered  *prometheus.CounterVec
 	judgements       *prometheus.CounterVec
 	notifyDecisions  *prometheus.CounterVec
+	suppressed       *prometheus.CounterVec
 	loggedLines      *prometheus.CounterVec
 	ready            prometheus.Gauge
 	startSeconds     prometheus.Gauge
@@ -182,8 +183,12 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"kind", "prompt", "verdict", "would_notify"}),
 		notifyDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_notify_decisions_total",
-			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence or below_min_severity.",
+			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity or suppressed.",
 		}, []string{"decision"}),
+		suppressed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_suppressed_total",
+			Help: "Candidates a suppression rule held back, by rule and action: quiet (judged, never notifies) or skip_triage (not judged).",
+		}, []string{"rule", "action"}),
 		loggedLines: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_logged_lines_total", Help: "Lines Detective logged, by level and component (none for lines without one).",
 		}, []string{"level", "component"}),
@@ -343,6 +348,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.verifierLowered)
 	f(m.judgements)
 	f(m.notifyDecisions)
+	f(m.suppressed)
 	f(m.loggedLines)
 	f(m.ready)
 	f(m.startSeconds)

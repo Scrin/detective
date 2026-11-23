@@ -425,6 +425,7 @@ func (a *API) candidateItem(c correlate.Candidate, f *finding.Finding, now time.
 			it.Detectors = append(it.Detectors, s.Detector)
 		}
 	}
+	it.Suppressed = c.Suppressed
 	switch {
 	case f != nil:
 		if f.End.IsZero() {
@@ -432,6 +433,8 @@ func (a *API) candidateItem(c correlate.Candidate, f *finding.Finding, now time.
 		}
 		item := a.item(*f)
 		it.Triage, it.Finding = server.TriageDone, &item
+	case c.Suppressed != nil && c.Suppressed.Action == config.SuppressSkipTriage:
+		it.Triage = server.TriageSuppressed
 	case a.Config.LLM == nil:
 		it.Triage = server.TriageOff
 	case now.Sub(c.Start) < finding.TriageWindow:

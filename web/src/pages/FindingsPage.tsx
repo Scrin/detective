@@ -347,7 +347,7 @@ function Row({
         <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
           <SeverityBadge severity={f.verdict.severity} />
           <VerdictBadge verdict={f.verdict.verdict} />
-          <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} />
+          <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} suppressed={f.suppressed} />
           {f.feedback && <FeedbackBadge feedback={f.feedback} />}
         </div>
       </td>
@@ -355,7 +355,7 @@ function Row({
         <ConfidenceMeter confidence={f.verdict.confidence} />
       </td>
       <td className="hidden px-3 py-2 align-top md:table-cell">
-        <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} />
+        <NotifyMark notified={f.notified} wouldNotify={f.would_notify} shadow={shadow} suppressed={f.suppressed} />
       </td>
       <td className="hidden px-3 py-2 align-top md:table-cell">
         {f.feedback ? <FeedbackBadge feedback={f.feedback} /> : <span className="text-xs text-zinc-600">—</span>}
