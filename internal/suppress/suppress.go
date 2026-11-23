@@ -94,9 +94,10 @@ func (r *rule) matches(s detect.Signal) bool {
 		if s.Detector != detect.DetectorTemplate || !strings.HasSuffix(s.Name, r.suffix) {
 			return false
 		}
+	case r.cfg.Signal == nil:
 	case r.cfg.Signal.Detector != "" && r.cfg.Signal.Detector != s.Detector:
 		return false
-	case !r.names[s.Name]:
+	case len(r.names) > 0 && !r.names[s.Name]:
 		return false
 	}
 	if len(r.entity) == 0 {

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
 // Suppress is a suppression rule: the candidates made only of signals it matches stop costing attention. It matches
-// a log template by its ID, or a signal by its detector and name, either on the entities whose labels match Entity.
+// a log template by its ID, or a signal by its detector and name, either on the entities whose labels match Entity;
+// or, with Entity and no template or names, every signal (of Signal's detector, if it gives one) on those entities.
 // Quiet candidates are judged as usual and never notify; SkipTriage ones aren't judged at all. A rule works until its
 // Until, and a critical candidate only when Critical says so.
 type Suppress struct {
@@ -28,7 +30,8 @@ type Suppress struct {
 	End time.Time `yaml:"-"`
 }
 
-// SuppressSignal names the signals a rule matches: the detector's, if it gives one, of any of the names.
+// SuppressSignal names the signals a rule matches: the detector's, if it gives one, of any of the names, or of any
+// name when it gives none.
 type SuppressSignal struct {
 	Detector string   `yaml:"detector"`
 	Name     []string `yaml:"name"`
@@ -92,12 +95,11 @@ func validateSuppress(rules []Suppress, loc *time.Location) error {
 		switch {
 		case r.Template != 0 && r.Signal != nil:
 			bad("give template or signal, not both")
-		case r.Template == 0 && r.Signal == nil:
-			bad("give template, a log template's ID, or signal, a detector and a signal's name")
 		case r.Template < 0:
 			bad("template %d isn't a log template's ID", r.Template)
-		case r.Signal != nil && len(r.Signal.Name) == 0:
-			bad("signal.name is required: the signal's name, or a list of them")
+		case r.Template == 0 && (r.Signal == nil || len(r.Signal.Name) == 0) && len(r.Entity) == 0:
+			bad("give template, a log template's ID; signal.name, a signal's names; or entity, the labels of what the " +
+				"rule covers: a rule that names none of them would hold back everything")
 		}
 		for k, v := range r.Entity {
 			if re, ok := strings.CutPrefix(v, RegexPrefix); ok {
@@ -122,6 +124,33 @@ func validateSuppress(rules []Suppress, loc *time.Location) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Covers says in words what the rule matches, such as "every signal on host=dev1", for `detective check`.
+func (r Suppress) Covers() string {
+	var what string
+	switch {
+	case r.Template != 0:
+		what = fmt.Sprintf("log template %d", r.Template)
+	case r.Signal != nil && len(r.Signal.Name) > 0:
+		what = strings.Join(r.Signal.Name, ", ")
+		if r.Signal.Detector != "" {
+			what = r.Signal.Detector + "'s " + what
+		}
+	case r.Signal != nil && r.Signal.Detector != "":
+		what = "every " + r.Signal.Detector + " signal"
+	default:
+		what = "every signal"
+	}
+	if len(r.Entity) == 0 {
+		return what + ", anywhere"
+	}
+	pairs := make([]string, 0, len(r.Entity))
+	for k, v := range r.Entity {
+		pairs = append(pairs, k+"="+v)
+	}
+	slices.Sort(pairs)
+	return what + " on " + strings.Join(pairs, ", ")
 }
 
 // ruleEnd is when a rule with until ends: the day after a date, in loc, or a time's own instant.

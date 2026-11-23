@@ -163,6 +163,7 @@ func TestParseErrors(t *testing.T) {
 		{"a rule without a reason", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31 }]\n", "x: reason is required"},
 		{"a rule with both matches", "suppress: [{ name: x, template: 1, signal: { name: cpu }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: give template or signal, not both"},
 		{"a rule with neither", "suppress: [{ name: x, action: quiet, until: 2026-12-31, reason: r }]\n", "x: give template"},
+		{"a rule of a whole detector anywhere", "suppress: [{ name: x, signal: { detector: metricml }, action: quiet, until: 2026-12-31, reason: r }]\n", "would hold back everything"},
 		{"a rule's unknown action", "suppress: [{ name: x, template: 1, action: mute, until: 2026-12-31, reason: r }]\n", `x: action "mute"`},
 		{"a rule's bad end", "suppress: [{ name: x, template: 1, action: quiet, until: soon, reason: r }]\n", `x: until "soon"`},
 		{"a rule's bad regexp", "suppress: [{ name: x, template: 1, entity: { host: '=~(' }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: entity.host"},

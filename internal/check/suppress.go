@@ -20,13 +20,13 @@ func (c *Checker) suppressRules() *report.Section {
 	res := &report.Section{Name: "suppression rules", Uncounted: true}
 	for _, r := range c.cfg.Suppress {
 		end := r.End.In(c.cfg.Location).Format("2006-01-02 15:04")
-		it := report.Item{Name: r.Name, Status: report.OK, Detail: fmt.Sprintf("%s until %s: %s", r.Action, end, r.Reason)}
+		it := report.Item{Name: r.Name, Status: report.OK, Detail: fmt.Sprintf("%s %s until %s: %s", r.Action, r.Covers(), end, r.Reason)}
 		switch left := r.End.Sub(now); {
 		case left <= 0:
 			it.Status, it.Detail = report.Warn, fmt.Sprintf("ended %s, so it holds nothing back", end)
 			it.Hint = "renew its until if the noise it held back is still noise, or remove it"
 		case left <= endingWithin:
-			it.Status, it.Detail = report.Warn, fmt.Sprintf("%s, ends %s", r.Action, end)
+			it.Status, it.Detail = report.Warn, fmt.Sprintf("%s %s, ends %s", r.Action, r.Covers(), end)
 			it.Hint = "renew its until if the noise is still noise; otherwise let it end"
 		}
 		res.Add(it)

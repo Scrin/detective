@@ -351,8 +351,8 @@ Grafana and, with `server.external_url`, a `finding_url` to the finding's page, 
 
 ## `suppress`
 
-Suppression rules: problems people have judged not worth their attention again. A rule matches a log template, or
-a signal on the entities its labels pick; a candidate is held back only when every signal in it that can open a
+Suppression rules: problems people have judged not worth their attention again. A rule matches a log template, a
+signal, or every signal on the entities its labels pick, such as a sandbox host; a candidate is held back only when every signal in it that can open a
 candidate matches a rule, so a real problem next to known noise is triaged and notifies as usual. Each rule has an
 end, and a critical candidate is held back only by a rule that says so.
 
@@ -364,8 +364,7 @@ suppress:
     action: skip_triage
     until: '2026-12-31'
     reason: harmless failures to fetch remote media
-  - name: dev-box
-    signal: { detector: deviation, name: [node_cpu, node_memory, node_disk_busy] }
+  - name: dev-box                        # every signal on the dev boxes: catalogue, learned models, logs
     entity: { host: "=~dev\\..+" }
     action: quiet
     until: '2026-12-20'
@@ -375,10 +374,10 @@ suppress:
 | Key | Default | What it does |
 |---|---|---|
 | `suppress[].name` | required | The rule's name: lower case letters, digits, `-` and `_`. It labels `detective_suppressed_total` and the candidates it holds back. |
-| `suppress[].template` | none | A log template's ID, as its signals name it (`template/new/<id>`, `template/rate/<id>`). Give this or `signal`. |
+| `suppress[].template` | none | A log template's ID, as its signals name it (`template/new/<id>`, `template/rate/<id>`). Not with `signal`. Template IDs are each Detective's own: the web UI shows a template signal's ID in its name, such as `rate/2150`. |
 | `suppress[].signal.detector` | any | The detector whose signals the rule matches, such as `deviation` or `metricml`. |
-| `suppress[].signal.name` | required with `signal` | The signal's name, or a list of names: a catalogue or custom signal, or a `metricml` signal's metric family. |
-| `suppress[].entity` | any | Labels the signal's entity or series must have, such as `{ host: web1, container_name: api }`. A value that starts with `=~` is a regular expression, anchored. |
+| `suppress[].signal.name` | any | The signal's name, or a list of names: a catalogue or custom signal, or a `metricml` signal's metric family. Without names, every signal (of `detector`, when it gives one) on `entity`. |
+| `suppress[].entity` | any | Labels the signal's entity or series must have, such as `{ host: web1, container_name: api }`. A value that starts with `=~` is a regular expression, anchored. A rule needs `template`, `signal.name` or `entity`, so none holds back everything everywhere. |
 | `suppress[].action` | required | `quiet`: judged as usual, never notifies, and the finding says which rule quieted it. `skip_triage`: not judged at all, so it costs no LLM; it's stored and annotated as suppressed. |
 | `suppress[].until` | required | The last day the rule works, such as `'2026-12-31'`, in `timezone`; or a time in RFC 3339. Quote the date: a tool that renders the config, such as Helm, may otherwise turn it into midnight UTC of that day, a day early. A month ahead is a good start; renew it on purpose if the noise is still noise. |
 | `suppress[].reason` | required | Why the rule is there. The web UI shows it, and triage sees it on a matching signal in a candidate that isn't held back, as "known noise". |
@@ -387,7 +386,7 @@ suppress:
 A candidate held back by `skip_triage` is triaged after all once a signal no rule matches joins it, or its rule ends.
 Of several rules matching one candidate, `quiet` wins over `skip_triage`. Annotations of held-back candidates carry
 the tags `suppressed` and `suppressed:<name>`. At start the log names each rule that has ended (NOTICE
-`suppression rule ended`), and `detective check` warns about rules ending within a week and those that have ended.
+`suppression rule ended`), and `detective check` lists each rule with what it covers in words, such as "every signal on host=dev1", and warns about rules ending within a week and those that have ended.
 
 ## `metricml`
 

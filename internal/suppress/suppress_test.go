@@ -78,6 +78,54 @@ func TestSignal(t *testing.T) {
 	}
 }
 
+// TestWholeEntity: a rule with entity labels and no template or names matches every signal on what they pick,
+// of any detector, or only of its detector when it gives one; and says so in words.
+func TestWholeEntity(t *testing.T) {
+	rs := rules(t, `
+  - { name: dev-box, entity: { host: dev1 }, action: quiet, until: 2026-12-31, reason: a sandbox }
+  - { name: web-ml, signal: { detector: metricml }, entity: { host: web1 }, action: quiet, until: 2026-12-31, reason: known }
+`)
+	dev := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "dev1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	web := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	for _, tc := range []struct {
+		name string
+		s    detect.Signal
+		want string
+	}{
+		{"the dev box's CPU", detect.Signal{Detector: "deviation", Name: "node_cpu", Entity: dev}, "dev-box"},
+		{"a learned family on it", detect.Signal{Detector: "metricml", Name: "node_disk_written_bytes_total", Entity: dev}, "dev-box"},
+		{"a log template on it", detect.Signal{Detector: "template", Name: "rate/7", Entity: ent("dev1", "", "app")}, "dev-box"},
+		{"web1's learned family", detect.Signal{Detector: "metricml", Name: "node_cpu_seconds_total", Entity: web}, "web-ml"},
+		{"web1's CPU deviation", detect.Signal{Detector: "deviation", Name: "node_cpu", Entity: web}, ""},
+	} {
+		got := ""
+		if r := rs.Signal(tc.s, t0); r != nil {
+			got = r.Name
+		}
+		if got != tc.want {
+			t.Errorf("%s: rule %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	cfg, err := config.Parse([]byte(`timezone: UTC
+suppress:
+  - { name: dev-box, entity: { host: dev1 }, action: quiet, until: 2026-12-31, reason: a sandbox }
+  - { name: web-ml, signal: { detector: metricml }, entity: { host: web1 }, action: quiet, until: 2026-12-31, reason: known }
+  - { name: media, template: 2150, action: quiet, until: 2026-12-31, reason: known }
+  - { name: cpu, signal: { detector: deviation, name: [node_cpu, node_load] }, entity: { host: web1, job: node }, action: quiet, until: 2026-12-31, reason: known }
+`), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{
+		"every signal on host=dev1", "every metricml signal on host=web1", "log template 2150, anywhere",
+		"deviation's node_cpu, node_load on host=web1, job=node",
+	} {
+		if got := cfg.Suppress[i].Covers(); got != want {
+			t.Errorf("%s covers %q, want %q", cfg.Suppress[i].Name, got, want)
+		}
+	}
+}
+
 // TestCandidate: a candidate is suppressed only when every signal that can open one matches a rule; the mildest
 // action wins; a join-only signal doesn't count; and a critical candidate needs a rule that says critical.
 func TestCandidate(t *testing.T) {
