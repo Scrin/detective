@@ -71,6 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		version.SetCommand(c.name)
 		err := c.run(ctx, args[1:], stdout)
 		switch {
 		case err == nil:

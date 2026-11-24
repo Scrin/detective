@@ -308,6 +308,42 @@ func TestSaturation(t *testing.T) {
 	}
 }
 
+// TestFastFill: a disk that fills in about an hour after days flat is caught from the last hour's climb, critical,
+// before it's full; an hour's burst that then levels off far from full isn't taken for a fill a few hours away.
+func TestFastFill(t *testing.T) {
+	fill := day.Add(6 * time.Hour)
+	src := synth{"disk": {
+		{labels: map[string]string{"host": "a", "mountpoint": "/fast"}, f: func(t time.Time) (float64, bool) {
+			if t.Before(fill) {
+				return 0.5, true
+			}
+			return math.Min(0.5+0.4*t.Sub(fill).Hours(), 1), true
+		}},
+		{labels: map[string]string{"host": "a", "mountpoint": "/burst"}, f: func(t time.Time) (float64, bool) {
+			if t.Before(fill) {
+				return 0.5, true
+			}
+			return 0.5 + 0.1*math.Min(t.Sub(fill).Hours(), 1), true
+		}},
+	}}
+	sig := signal("disk", config.DetectorSaturation)
+	sig.Keep = []string{"mountpoint"}
+	sig.Unit = "ratio"
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(12*time.Hour))
+	var fast *detect.Signal
+	for i, s := range res.Opened {
+		switch {
+		case s.Labels["mountpoint"] == "/fast" && fast == nil:
+			fast = &res.Opened[i]
+		case s.Labels["mountpoint"] == "/burst" && strings.Contains(s.Summary, "over the last 1h"):
+			t.Errorf("the hour's burst opened %+v from the last hour's climb", s)
+		}
+	}
+	if fast == nil || fast.Start.After(fill.Add(time.Hour)) || !fast.Critical || !strings.Contains(fast.Summary, "over the last 1h") {
+		t.Errorf("the fast fill's first signal = %+v, want it critical from the last hour's climb, before it's full", fast)
+	}
+}
+
 func TestAbsence(t *testing.T) {
 	gone := day.Add(12 * time.Hour)
 	src := synth{"up": {

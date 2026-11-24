@@ -131,7 +131,7 @@ func newStore(cfg config.Store, command string, tracer pgx.QueryTracer) (*Store,
 		return nil, fmt.Errorf("store.url: %w", err)
 	}
 	params := pc.ConnConfig.RuntimeParams
-	params["application_name"] = version.UserAgent() + " " + command
+	params["application_name"] = version.Product() + " " + command
 	for k, v := range runtimeDefaults {
 		if _, ok := params[k]; !ok {
 			params[k] = v

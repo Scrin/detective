@@ -16,7 +16,9 @@ section with comments; this page describes every key.
   and the rest, in any combination. Without one, a connection has no credentials and verifies TLS against the
   system's CAs. A credential sent over plain `http://` to a host that may be beyond your network (anything but a
   loopback or private address, or a name without dots, such as a Compose service's) gets a warning from
-  `detective check` and a WARN when `run` starts.
+  `detective check` and a WARN when `run` starts. Every request names itself with the User-Agent
+  `detective/<version> <command>`, such as `detective/v1.2.3 backtest`, so the backends' logs tell a backtest's
+  reads from the live loop's.
 
 Only `store.url` and `sources.prometheus` are required to run. Everything else adds something, and the defaults are
 what this page lists.
@@ -296,7 +298,7 @@ template, but Ansible and Helm would take them for their own.
 |---|---|---|
 | `deviation` | the value is far outside its usual range at this time of day | |
 | `shift` | the value moved to a new level and stayed there | |
-| `saturation` | the value is forecast to reach `limit` within `detect.horizon` | `limit` |
+| `saturation` | the value is forecast to reach `limit` within `detect.horizon`, by a line fitted over the last 6 or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught | `limit` |
 | `absence` | a series that reported steadily for a day stops | |
 | `restart` | something restarted 3 times within 30 minutes: a crash loop. A single restart is recorded as a change, which triage sees next to the candidates after it | `restart` |
 | `health` | the value is at least `min_delta`, for counters of errors, drops and failures | |

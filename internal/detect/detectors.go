@@ -117,12 +117,15 @@ type shiftState struct {
 	consistent  bool
 }
 
+// forecastState is the soonest fill a window's line forecasts, and whether that holds a signal (within the window's
+// reach) or only keeps one open (within half as much again).
 type forecastState struct {
-	ok      bool
-	eta     time.Duration
-	current float64
-	perHour float64
-	window  time.Duration
+	ok           bool
+	holds, stays bool
+	eta          time.Duration
+	current      float64
+	perHour      float64
+	window       time.Duration
 }
 
 // step runs every detector of the watch's signal on series s at time t. x is NaN when the series has no value.
@@ -471,9 +474,19 @@ func (w *watch) shift(s *series) (holds, stays bool, update func(*Signal)) {
 	}
 }
 
+// forecastWindows are the spans a forecast fits a line over, and how far ahead each may reach: the last hour's
+// climb only an hour ahead, so a fill in minutes is caught without an hour's burst on a disk or in memory being
+// taken for one a few hours off; 6 and 24 hours, as far as the horizon (0).
+var forecastWindows = []struct{ span, reach time.Duration }{
+	{time.Hour, time.Hour},
+	{6 * time.Hour, 0},
+	{24 * time.Hour, 0},
+}
+
 func (w *watch) forecastAt(s *series, t time.Time) forecastState {
 	best := forecastState{}
-	for _, win := range []time.Duration{6 * time.Hour, 24 * time.Hour} {
+	for _, fw := range forecastWindows {
+		win := fw.span
 		from := t.Add(-win)
 		if s.hist.coverage(from, t) < 0.8 {
 			continue
@@ -488,14 +501,20 @@ func (w *watch) forecastAt(s *series, t time.Time) forecastState {
 			continue
 		}
 		cur := ys[len(ys)-1]
+		reach := w.set.Horizon
+		if fw.reach > 0 {
+			reach = min(reach, fw.reach)
+		}
 		hours := math.Max(0, (w.sig.Limit-cur)/fit.Slope)
-		if hours > 2*w.set.Horizon.Hours() {
-			// Far beyond the horizon; also keeps a near-flat trend from overflowing a Duration.
+		if hours > 1.5*reach.Hours() {
+			// Beyond what this window may forecast; also keeps a near-flat trend from overflowing a Duration.
 			continue
 		}
 		eta := time.Duration(hours * float64(time.Hour))
-		if !best.ok || eta < best.eta {
-			best = forecastState{ok: true, eta: eta, current: cur, perHour: fit.Slope, window: win}
+		f := forecastState{ok: true, holds: eta <= reach, stays: true, eta: eta, current: cur, perHour: fit.Slope, window: win}
+		// A window that holds a signal wins over one that only keeps it open; then the soonest fill.
+		if !best.ok || f.holds && !best.holds || f.holds == best.holds && f.eta < best.eta {
+			best = f
 		}
 	}
 	return best
@@ -507,9 +526,7 @@ func (w *watch) saturation(s *series) (holds, stays bool, update func(*Signal)) 
 	if !f.ok {
 		return false, false, func(*Signal) {}
 	}
-	holds = f.eta <= w.set.Horizon
-	stays = f.eta <= w.set.Horizon*3/2
-	return holds, stays, func(sig *Signal) {
+	return f.holds, f.stays, func(sig *Signal) {
 		score := float64(w.set.Horizon) / math.Max(float64(f.eta), float64(time.Minute))
 		if score <= sig.Score {
 			return

@@ -4,6 +4,7 @@ package version
 import (
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 )
 
 // Set at build time with -ldflags "-X github.com/Scrin/detective/internal/version.Version=v1.2.3 -X ...Revision=abc123".
@@ -37,11 +38,26 @@ func String() string {
 	return v
 }
 
-// UserAgent is sent on every outbound request.
-func UserAgent() string {
+// Product is Detective and its version, as a product token: detective/v1.2.3.
+func Product() string {
 	v := Version
 	if v == "" {
 		v = "dev"
 	}
 	return "detective/" + v
+}
+
+var command atomic.Pointer[string]
+
+// SetCommand records the subcommand this process runs, such as run or backtest, for UserAgent. Call it before the
+// first connection.
+func SetCommand(name string) { command.Store(&name) }
+
+// UserAgent is sent on every outbound request: the product, and the subcommand when one is set, so the logs of what
+// Detective queries tell a backtest's load from the live loop's: detective/v1.2.3 backtest.
+func UserAgent() string {
+	if c := command.Load(); c != nil && *c != "" {
+		return Product() + " " + *c
+	}
+	return Product()
 }
