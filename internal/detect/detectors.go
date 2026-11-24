@@ -41,6 +41,13 @@ type series struct {
 	episode, lastDeviant time.Time
 	settled              bool
 	normal               int
+	// zSum and zN add up how far past the usual range, in σ and signed, the episode's deviations went, each
+	// evaluation, for its average. A settled series whose value goes twice as far past it as that is reported again:
+	// a leak that keeps growing, not a level that stayed. Distance past the usual range rather than the value itself,
+	// so a level that follows a daily pattern, which keeps about the same distance from its usual range through the
+	// day, stays settled; the average rather than the furthest, so a spike as it began doesn't raise the bar.
+	zSum float64
+	zN   int
 
 	// held is the detectors whose threshold the series crossed without holding, so a near miss is logged once.
 	held map[string]bool
@@ -157,6 +164,18 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 		switch det {
 		case config.DetectorDeviation:
 			holds, stays, update = w.deviation(s, x, t)
+			z := 0.0
+			if s.base.ok && !math.IsNaN(x) {
+				z, _ = w.z(s.base, x)
+			}
+			if s.settled && s.zN == 0 {
+				s.zSum, s.zN = z, 1 // settled before distances were kept, as restored from an older snapshot: as far as it is now
+			}
+			if s.settled && w.directionOK(z) && w.grown(s, z) {
+				s.settled, s.normal, s.episode, s.zSum, s.zN = false, 0, time.Time{}, 0, 0
+				res.SeriesEvents = append(res.SeriesEvents, SeriesGrown)
+				w.log.DebugContext(ctx, "deviation grew past its settled level", "series", s.key, "entity", s.entity.String(), "z", z, "at", t.UTC())
+			}
 			if s.settled {
 				if stays {
 					s.normal = 0
@@ -168,9 +187,10 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 			}
 			if c.active != nil {
 				if s.episode.IsZero() || c.active.Start.Sub(s.lastDeviant) > rearmAfter {
-					s.episode = c.active.Start
+					s.episode, s.zSum, s.zN = c.active.Start, 0, 0
 				}
 				s.lastDeviant = t
+				s.zSum, s.zN = s.zSum+z, s.zN+1
 				if t.Sub(s.episode) >= lastingDeviation && !s.settled {
 					res.SeriesEvents = append(res.SeriesEvents, SeriesSettled)
 					w.log.DebugContext(ctx, "deviation settled", "series", s.key, "entity", s.entity.String(), "since", s.episode.UTC(), "at", t.UTC())
@@ -274,7 +294,7 @@ func (w *watch) heldBack(s *series, det string, x float64, at time.Time) (reason
 			return "", ""
 		}
 		if s.settled {
-			return HeldSettled, "it settled at a new level, and re-arms after an hour back in its usual range"
+			return HeldSettled, "it settled at a new level; it's reported again after an hour back in its usual range, or once twice as far past it as it went on average"
 		}
 		if w.lasted(s, x, z, edge, at) {
 			return HeldLasting, "it has kept this level since its last deviation began"
@@ -426,6 +446,16 @@ func (w *watch) deviation(s *series, x float64, at time.Time) (holds, stays bool
 		sig.Summary = w.summary(s, fmt.Sprintf("is %s, %.1fσ %s of %s at this time of day",
 			formatValue(w.sig.Unit, x), math.Abs(z), dir, formatValue(w.sig.Unit, edge)))
 	}
+}
+
+// grown reports whether z, for a settled series, is twice as far past the usual range as the episode it settled in
+// went on average, in the same direction.
+func (w *watch) grown(s *series, z float64) bool {
+	if s.zN == 0 {
+		return false
+	}
+	avg := s.zSum / float64(s.zN)
+	return z*avg > 0 && math.Abs(z) >= 2*math.Abs(avg)
 }
 
 // lasted reports whether x, past the usual range's edge, continues a level the series has kept since its last

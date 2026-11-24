@@ -319,6 +319,44 @@ func TestKeptLevelThatGrowsIsReported(t *testing.T) {
 	}
 }
 
+// TestSettledLeakIsReportedAgain: a step that lasts settles as the series' new level, though it opened with a spike;
+// a leak from there, creeping up for days, is reported again once twice as far past the usual range as the step
+// went on average, the spike hardly counting, and settles again.
+func TestSettledLeakIsReportedAgain(t *testing.T) {
+	step, creep := day.Add(10*time.Hour), day.Add(18*time.Hour)
+	src := synth{"mem": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		switch {
+		case t.Before(step):
+			return 1, true
+		case t.Before(step.Add(40 * time.Minute)):
+			return 4, true
+		case t.Before(creep):
+			return 2, true
+		default:
+			return 2 + 0.05*t.Sub(creep).Hours(), true
+		}
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("mem", config.DetectorDeviation)}, day, day.Add(72*time.Hour))
+	var starts []time.Time
+	for _, sig := range res.Opened {
+		starts = append(starts, sig.Start)
+	}
+	// The step went 1.22 past the usual high of 1 on average over its six hours (3 for 40 minutes, then 1): twice
+	// that is 3.44, 29 hours into the creep. Twice the spike's 3 would be 7, days away.
+	if len(starts) != 2 || starts[0].Sub(step) > 15*time.Minute || starts[1].Before(creep.Add(27*time.Hour)) || starts[1].After(creep.Add(31*time.Hour)) {
+		t.Errorf("deviations started at %v, want the step at %s and the leak again about %s", starts, step, creep.Add(29*time.Hour))
+	}
+	settles := 0
+	for _, e := range res.SeriesEvents {
+		if e == detect.SeriesSettled {
+			settles++
+		}
+	}
+	if !slices.Contains(res.SeriesEvents, detect.SeriesGrown) || settles < 2 {
+		t.Errorf("series events = %v, want it settling, growing past it, and settling again", res.SeriesEvents)
+	}
+}
+
 func TestNightlyJobAcrossDST(t *testing.T) {
 	// A job runs at 03:00 local time every night. After the DST change it's at a different UTC hour, and the
 	// baseline still lines it up because it's measured in local time.

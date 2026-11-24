@@ -279,6 +279,7 @@ const (
 	SeriesGone     = "gone"     // forgotten after the baseline window without data
 	SeriesRearmed  = "rearmed"  // deviation watches again a series that settled at a new level
 	SeriesSettled  = "settled"  // a lasting deviation is taken as the series' new level
+	SeriesGrown    = "grown"    // a settled series went twice as far past its usual range as it had on average: reported again
 )
 
 // SignalStat is one signal's part of an evaluation.

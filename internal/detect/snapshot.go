@@ -64,6 +64,8 @@ type detectorState struct {
 	Episode, LastDeviant time.Time
 	Settled              bool
 	Normal               int
+	ZSum                 float64
+	ZN                   int
 	RestartStart         float64
 	HaveStart            bool
 	Restarts             []time.Time
@@ -220,7 +222,7 @@ func (w *watch) restore(snap Snapshot, now time.Time) string {
 func (s *series) detectorState() *detectorState {
 	d := &detectorState{
 		Conds: map[string]condState{}, LastSeen: s.lastSeen, Episode: s.episode, LastDeviant: s.lastDeviant, Settled: s.settled,
-		Normal: s.normal, RestartStart: s.start, HaveStart: s.haveStart, Restarts: s.restarts,
+		Normal: s.normal, ZSum: s.zSum, ZN: s.zN, RestartStart: s.start, HaveStart: s.haveStart, Restarts: s.restarts,
 	}
 	for name, c := range s.conds {
 		cs := condState{Run: c.run, Since: c.since, Quiet: c.quiet, QuietT: c.quietT}
@@ -235,7 +237,8 @@ func (s *series) detectorState() *detectorState {
 
 // restoreDetectors loads d into s, for the detectors the signal still has.
 func (s *series) restoreDetectors(d detectorState) {
-	s.lastSeen, s.episode, s.lastDeviant, s.settled, s.normal = d.LastSeen, d.Episode, d.LastDeviant, d.Settled, d.Normal
+	s.lastSeen, s.episode, s.lastDeviant, s.settled, s.normal, s.zSum = d.LastSeen, d.Episode, d.LastDeviant, d.Settled, d.Normal, d.ZSum
+	s.zN = d.ZN
 	s.start, s.haveStart, s.restarts = d.RestartStart, d.HaveStart, d.Restarts
 	for name, cs := range d.Conds {
 		c, ok := s.conds[name]
