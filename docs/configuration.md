@@ -406,9 +406,9 @@ YAML. Nothing is added by itself: read the findings behind a suggestion before a
 
 Learned models of metric series: each selected series gets a ring of small models of how it has behaved lately, and
 a series that stops behaving as it has is anomalous. An entity's anomalous series of one metric family make a
-`metricml` signal. It starts as one that only joins other detectors' candidates, as evidence; it opens a candidate of
-its own when its family also meets the `open` conditions, at most `max_candidates_per_day` a day. Experimental, and
-off by default.
+`metricml` signal. It starts as one that only joins other detectors' candidates, as evidence, and draws no other
+signal into them; it opens a candidate of its own when its family also meets the `open` conditions, at most
+`max_candidates_per_day` a day. Experimental, and off by default.
 
 | Key | Default | What it does |
 |---|---|---|

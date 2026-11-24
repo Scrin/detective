@@ -191,6 +191,22 @@ var linkReasons = map[string]string{
 	"the same signal starting together on the same scope or group": LinkWave,
 }
 
+// Refusal says that a signal would have joined an open candidate through its member Through, and why it didn't: one
+// of the Refused constants.
+type Refusal struct {
+	Signal, Candidate, Through, Reason string
+}
+
+// Why a signal didn't join a candidate it links to.
+const (
+	// RefusedJoinOnly: the member only joined the candidate, as evidence, which draws no other signals in.
+	RefusedJoinOnly = "join_only"
+	// RefusedNoScope: the member has no scope, such as a trace service without a host, which names the same workload
+	// on every scope, and the signal's scope is new to the candidate; or the signal has no scope and would merge
+	// candidates on other scopes.
+	RefusedNoScope = "no_scope"
+)
+
 // Attach says that a change was attached to a candidate, for the log.
 type Attach struct {
 	Candidate string
@@ -206,6 +222,7 @@ type Correlator struct {
 	// joined candidates and the changes attached to them.
 	absorbed []absorbed
 	joins    []Join
+	refused  []Refusal
 	attached []Attach
 	// seen holds the start times of earlier candidates by fingerprint, for recurrence.
 	seen map[string][]time.Time
@@ -263,7 +280,7 @@ type absorbed struct{ from, into *Candidate }
 // opened and those that closed, and the earlier candidates that were folded into others, whose signals now show in
 // those. A candidate that opened and was folded within one Update is in neither list.
 func (c *Correlator) Update(res detect.Result, now time.Time) (opened, closed []Candidate, merged []Merge) {
-	c.absorbed, c.joins, c.attached = nil, nil, nil
+	c.absorbed, c.joins, c.refused, c.attached = nil, nil, nil, nil
 	type event struct {
 		at     time.Time
 		order  int
@@ -321,6 +338,9 @@ func (c *Correlator) Update(res detect.Result, now time.Time) (opened, closed []
 
 // Joins returns the signals that joined open candidates during the last Update, and why.
 func (c *Correlator) Joins() []Join { return c.joins }
+
+// Refused returns the links to open candidates refused during the last Update, and why.
+func (c *Correlator) Refused() []Refusal { return c.refused }
 
 // Attached returns the changes attached to candidates during the last Update.
 func (c *Correlator) Attached() []Attach { return c.attached }
@@ -388,14 +408,27 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	}
 	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool { return signalKey(w) == key })
 	var near []*Candidate
-	why, reasons := map[*Candidate]string{}, map[*Candidate]string{}
+	why, reasons, via := map[*Candidate]string{}, map[*Candidate]string{}, map[*Candidate]string{}
 	for _, cand := range c.open {
+		var refused Refusal
 		for _, o := range cand.Signals {
-			if r := c.link(o, s); live(o, s.Start) && r != "" {
-				near = append(near, cand)
-				why[cand], reasons[cand] = r+" as "+o.ID, linkReasons[r]
-				break
+			r := c.link(o, s)
+			if r == "" || !live(o, s.Start) {
+				continue
 			}
+			if no := through(cand, o, s); no != "" {
+				if refused.Reason == "" {
+					refused = Refusal{Signal: s.ID, Candidate: cand.ID, Through: o.ID, Reason: no}
+				}
+				continue
+			}
+			near = append(near, cand)
+			why[cand], reasons[cand], via[cand] = r+" as "+o.ID, linkReasons[r], o.ID
+			refused = Refusal{}
+			break
+		}
+		if refused.Reason != "" {
+			c.refused = append(c.refused, refused)
 		}
 	}
 	if len(near) == 0 {
@@ -413,9 +446,16 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 		c.takeWaiting(cand, s)
 		return cand
 	}
-	// Merge every linked candidate into the oldest.
+	// Merge every linked candidate into the oldest; a signal without a scope merges only candidates on its scopes,
+	// unless it has none yet.
 	into := near[0]
 	for _, other := range near[1:] {
+		if s.Entity.Scope.Value == "" {
+			if in, more := into.scopes(), other.scopes(); len(in) > 0 && !subset(more, in) {
+				c.refused = append(c.refused, Refusal{Signal: s.ID, Candidate: other.ID, Through: via[other], Reason: RefusedNoScope})
+				continue
+			}
+		}
 		into.Signals = append(into.Signals, other.Signals...)
 		for _, ch := range other.Changes {
 			if !slices.ContainsFunc(into.Changes, func(x detect.Change) bool { return sameChange(x, ch) }) {
@@ -444,13 +484,50 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 func (c *Correlator) takeWaiting(cand *Candidate, s detect.Signal) {
 	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool {
 		r := c.link(w, s)
-		if r == "" || !live(w, s.Start) {
+		if r == "" || !live(w, s.Start) || through(cand, s, w) != "" {
 			return false
 		}
 		cand.Signals = append(cand.Signals, w)
 		c.joins = append(c.joins, Join{Signal: w.ID, Candidate: cand.ID, Why: r + " as " + s.ID, Reason: linkReasons[r]})
 		return true
 	})
+}
+
+// through says why s may not join cand through its member o, or "" when it may. A member that only joined is
+// evidence, not a bridge: nothing joins through it but a later occurrence of itself. A member without a scope, such
+// as a trace service without a host, names its workload on every scope: through it, a signal joins only on a scope
+// the candidate's other members have, or when they have none.
+func through(cand *Candidate, o, s detect.Signal) string {
+	if o.JoinOnly && o.ID != s.ID {
+		return RefusedJoinOnly
+	}
+	if o.Entity.Scope.Value == "" && s.Entity.Scope.Value != "" {
+		if in := cand.scopes(); len(in) > 0 && !in[s.Entity.Scope.Value] {
+			return RefusedNoScope
+		}
+	}
+	return ""
+}
+
+// scopes are the scopes of the candidate's members that can open one: those it spans by its own signals, not by
+// the evidence that joined it.
+func (c *Candidate) scopes() map[string]bool {
+	out := map[string]bool{}
+	for _, s := range c.Signals {
+		if !s.JoinOnly && s.Entity.Scope.Value != "" {
+			out[s.Entity.Scope.Value] = true
+		}
+	}
+	return out
+}
+
+func subset(a, b map[string]bool) bool {
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // end records that a signal ended.

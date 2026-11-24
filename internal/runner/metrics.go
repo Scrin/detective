@@ -90,6 +90,7 @@ type metrics struct {
 	signatures         *prometheus.CounterVec
 	lokiHalved         *prometheus.CounterVec
 	links              *prometheus.CounterVec
+	linksRefused       *prometheus.CounterVec
 	candidateSignals   prometheus.Histogram
 	resumed            prometheus.Counter
 	triageWait         *prometheus.HistogramVec
@@ -260,6 +261,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_signal_links_total",
 			Help: "Signals that joined an open candidate, by reason: same_workload, after_restart, host_wide, related_entity, host_level or wave.",
 		}, []string{"reason"}),
+		linksRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_signal_links_refused_total",
+			Help: "Signals that linked to an open candidate only through a member that draws no others in, by reason: join_only (evidence that only joined) or no_scope (a member without a scope, onto a scope new to the candidate).",
+		}, []string{"reason"}),
 		candidateSignals: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name: "detective_candidate_signals", Help: "Signals in each candidate when it ended.", Buckets: []float64{1, 2, 3, 5, 10, 20, 50},
 		}),
@@ -358,7 +363,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.llmInfo)
 	for _, c := range []prometheus.Collector{
 		m.signalsClosed, m.heldBack, m.signalSeries, m.signalSeconds, m.seriesEvents, m.logReads, m.logReadLag, m.logTruncated,
-		m.templatesCreated, m.classified, m.fellBack, m.unclassifiedOldest, m.signatures, m.lokiHalved, m.links, m.candidateSignals,
+		m.templatesCreated, m.classified, m.fellBack, m.unclassifiedOldest, m.signatures, m.lokiHalved, m.links, m.linksRefused, m.candidateSignals,
 		m.resumed, m.triageWait, m.triageSeconds, m.evidenceItems, m.evidenceMissing, m.packBytes, m.redactions, m.rejudgeChanges,
 		m.llmErrors, m.llmPacing, m.amPosts, m.storeBytes, m.storeRows, m.snapshotBytes, m.storeSeconds,
 	} {

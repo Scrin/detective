@@ -2,6 +2,7 @@ package correlate_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -432,5 +433,90 @@ func TestRole(t *testing.T) {
 	c.Update(detect.Result{Opened: []detect.Signal{dev}}, dev.Start)
 	if open := c.Open(); len(open) != 1 || open[0].Role("metricml") != correlate.RoleLed || open[0].Role("deviation") != correlate.RoleJoined {
 		t.Errorf("then another detector's signal joined: roles %q and %q, want led and joined", open[0].Role("metricml"), open[0].Role("deviation"))
+	}
+}
+
+// TestJoinOnlyDoesNotBridge: a signal that only joined a candidate is evidence, not a bridge: a signal linked to the
+// candidate only through it opens a candidate of its own, and the refusal is reported; a later occurrence of the
+// join-only signal itself still joins.
+func TestJoinOnlyDoesNotBridge(t *testing.T) {
+	api, _ := sig("deviation/api", ent("h1", "app", "api"), t0, time.Hour)
+	ml := detect.Signal{ID: "metricml/x/db", Detector: "metricml", Name: "x", Entity: ent("h1", "app", "db"), Start: t0.Add(time.Minute), Summary: "x", JoinOnly: true}
+	// The cache's db: the same workload as the join-only signal, but neither the api's group nor its workload.
+	cache, _ := sig("deviation/cache-db", ent("h1", "", "db"), t0.Add(5*time.Minute), time.Hour)
+
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{api}}, t0)
+	c.Update(detect.Result{Opened: []detect.Signal{ml}}, ml.Start)
+	if j := c.Joins(); len(j) != 1 || j[0].Signal != ml.ID {
+		t.Fatalf("joins %+v, want the join-only signal in the api's candidate, as evidence", j)
+	}
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{cache}}, cache.Start)
+	if len(opened) != 1 || opened[0].Primary().ID != cache.ID {
+		t.Fatalf("opened %+v, want the cache's own candidate", opened)
+	}
+	if r := c.Refused(); len(r) != 1 || r[0].Signal != cache.ID || r[0].Through != ml.ID || r[0].Reason != correlate.RefusedJoinOnly {
+		t.Errorf("refused %+v, want the link through the join-only signal", r)
+	}
+
+	// The join-only signal ends and comes back: it joins its own candidate through its earlier self.
+	ended := ml
+	ended.End = t0.Add(10 * time.Minute)
+	c.Update(detect.Result{Closed: []detect.Signal{ended}}, ended.End)
+	again := ml
+	again.Start = t0.Add(15 * time.Minute)
+	c.Update(detect.Result{Opened: []detect.Signal{again}}, again.Start)
+	if j := c.Joins(); len(j) != 1 || j[0].Signal != ml.ID || !strings.Contains(j[0].Candidate, api.ID) {
+		t.Errorf("joins %+v, want the join-only signal back in the api's candidate", j)
+	}
+}
+
+// TestNoScopeDoesNotBridge: a signal without a scope, such as a trace service without a host, joins a candidate on a
+// scope where its workload runs, but through it no other scope joins; it doesn't merge candidates on different
+// scopes; and while a candidate has no scope, the first one joins through it.
+func TestNoScopeDoesNotBridge(t *testing.T) {
+	svc := inventory.Entity{Workload: inventory.Ref{Label: "service", Value: "nginx"}}
+	nginx1, _ := sig("template/nginx1", ent("h1", "proxy", "nginx"), t0, time.Hour)
+	nginx2, _ := sig("template/nginx2", ent("h2", "proxy", "nginx"), t0.Add(10*time.Minute), time.Hour)
+	span, _ := sig("deviation/span_latency", svc, t0.Add(5*time.Minute), time.Hour)
+
+	// Through the trace service, h2's nginx doesn't join h1's candidate.
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{nginx1}}, t0)
+	c.Update(detect.Result{Opened: []detect.Signal{span}}, span.Start)
+	if j := c.Joins(); len(j) != 1 || j[0].Signal != span.ID || j[0].Reason != correlate.LinkSameWorkload {
+		t.Fatalf("joins %+v, want the trace service in h1's nginx candidate", j)
+	}
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{nginx2}}, nginx2.Start)
+	if len(opened) != 1 || opened[0].Primary().ID != nginx2.ID {
+		t.Fatalf("opened %+v, want h2's nginx in a candidate of its own", opened)
+	}
+	if r := c.Refused(); len(r) != 1 || r[0].Through != span.ID || r[0].Reason != correlate.RefusedNoScope {
+		t.Errorf("refused %+v, want the link through the trace service", r)
+	}
+
+	// With both hosts' candidates open, the trace service joins the older and merges nothing.
+	c = correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{nginx1}}, t0)
+	c.Update(detect.Result{Opened: []detect.Signal{nginx2}}, nginx2.Start)
+	late := span
+	late.Start = nginx2.Start.Add(time.Minute)
+	_, _, merged := c.Update(detect.Result{Opened: []detect.Signal{late}}, late.Start)
+	if open := c.Open(); len(merged) != 0 || len(open) != 2 || len(open[0].Signals) != 2 || len(open[1].Signals) != 1 {
+		t.Errorf("merged %+v, open %+v: want h1's candidate with the trace service, h2's alone", merged, open)
+	}
+	if r := c.Refused(); len(r) != 1 || !strings.Contains(r[0].Candidate, nginx2.ID) || r[0].Reason != correlate.RefusedNoScope {
+		t.Errorf("refused %+v, want the merge of h2's candidate", r)
+	}
+
+	// A candidate the trace service opened takes the first host through it, and only that one.
+	c = correlate.New(time.UTC)
+	first := span
+	first.Start = t0
+	c.Update(detect.Result{Opened: []detect.Signal{first}}, t0)
+	c.Update(detect.Result{Opened: []detect.Signal{nginx1}}, t0.Add(time.Minute))
+	opened, _, _ = c.Update(detect.Result{Opened: []detect.Signal{nginx2}}, nginx2.Start)
+	if open := c.Open(); len(opened) != 1 || len(open) != 2 || len(open[0].Signals) != 2 {
+		t.Errorf("opened %+v, open %+v: want the trace service's candidate with h1's nginx, and h2's on its own", opened, open)
 	}
 }

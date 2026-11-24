@@ -693,6 +693,10 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.m.links.WithLabelValues(cmp.Or(j.Reason, "other")).Inc()
 		r.logs.correlate.DebugContext(cctx, "signal joined candidate", "signal", j.Signal, "candidate", j.Candidate, "why", j.Why)
 	}
+	for _, f := range r.corr.Refused() {
+		r.m.linksRefused.WithLabelValues(f.Reason).Inc()
+		r.logs.correlate.DebugContext(cctx, "signal link refused", "signal", f.Signal, "candidate", f.Candidate, "through", f.Through, "reason", f.Reason)
+	}
 	for _, a := range r.corr.Attached() {
 		r.logs.correlate.DebugContext(cctx, "change attached", "candidate", a.Candidate, "change", a.Change.Kind, "at", a.Change.At.UTC(),
 			"entity", a.Change.Entity.String(), "detail", a.Change.Detail)
