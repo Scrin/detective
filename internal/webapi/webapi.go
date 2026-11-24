@@ -49,12 +49,14 @@ type API struct {
 	metricml atomic.Pointer[mlViews]
 }
 
-// MetricMLViews is what the learned models' live displays read. Only `detective run` with metricml on has them.
+// MetricMLViews is what the learned models' live displays read, and where pushed samples go. Only `detective run`
+// with metricml on has them.
 type MetricMLViews interface {
 	Wall(version int) (metricml.WallView, error)
 	Jury(version, pixel int) (metricml.JuryView, error)
 	Overview() (metricml.OverviewView, error)
 	SeriesDetail(key string) (metricml.SeriesDetailView, error)
+	RemoteWrite(ctx context.Context, body []byte) error
 }
 
 // MetricMLSeries is one modelled series in detail, with the intervals it was anomalous in over the last week.
@@ -182,6 +184,15 @@ func (a *API) SetMetricML(v MetricMLViews) { a.metricml.Store(&mlViews{v: v}) }
 
 // errNoMetricML is what the displays' endpoints say where the models don't run.
 var errNoMetricML = fmt.Errorf("%w: the learned models run in detective run, with metricml.enabled", server.ErrUnavailable)
+
+// RemoteWrite gives a remote_write request to the learned models; see server.API.
+func (a *API) RemoteWrite(ctx context.Context, body []byte) error {
+	h := a.metricml.Load()
+	if h == nil {
+		return fmt.Errorf("%w: pushes go to the learned models, which run in detective run with metricml.enabled and metricml.push.enabled", server.ErrNotFound)
+	}
+	return h.v.RemoteWrite(ctx, body)
+}
 
 // MetricMLWall returns the LED wall; see server.API.
 func (a *API) MetricMLWall(version int) (any, error) {

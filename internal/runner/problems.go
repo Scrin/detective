@@ -34,6 +34,7 @@ const (
 	ProblemMetricMLSlow         = "metricml_slow"
 	ProblemMetricMLWarming      = "metricml_warming"
 	ProblemMetricMLWarmFailed   = "metricml_warm_start_failed"
+	ProblemMetricMLPushSilent   = "metricml_push_silent"
 )
 
 const (

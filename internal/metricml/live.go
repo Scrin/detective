@@ -7,11 +7,14 @@ import (
 
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
 )
 
 // Live runs the models over a metrics store as Detective's loop does: Warm reads history at a start, so the models
-// are ready in minutes, then each Evaluate reads the samples since the last and steps the tiers through them.
+// are ready in minutes, then each Evaluate reads the samples since the last and steps the tiers through them. With
+// Push set, samples are pushed instead, by remote_write: Take reads a request, Feed gives its samples to the models
+// as they come, and StepTo steps the tiers each evaluation; the store is read only by Warm.
 type Live struct {
 	d         *Detector
 	src       Ranger
@@ -19,8 +22,10 @@ type Live struct {
 	step      time.Duration
 	chunk     time.Duration
 	tiers     *Tiers
-	// read is the newest step read.
+	// read is the newest step read, or the tiers stepped to.
 	read time.Time
+	push *pusher
+	now  func() time.Time
 }
 
 // LiveOptions are what a Live reads and how it raises signals.
@@ -32,6 +37,10 @@ type LiveOptions struct {
 	Mapping     inventory.Mapping
 	Types       map[string]string
 	Tiers       *Tiers
+	// Push takes the samples by remote_write rather than reading the store each evaluation; Now is the clock, for the
+	// displays, which with push show the models as they stand.
+	Push *PushOptions
+	Now  func() time.Time
 }
 
 // NewLive returns a Live reading src.
@@ -39,7 +48,76 @@ func NewLive(src Ranger, o LiveOptions) (*Live, error) {
 	if o.Step <= 0 || o.Chunk < o.Step || len(o.Selectors) == 0 || o.Tiers == nil {
 		return nil, fmt.Errorf("metricml: live models need selectors, tiers, a step, and a chunk of at least a step")
 	}
-	return &Live{d: New(o.Config, o.Mapping, o.Types), src: src, selectors: o.Selectors, step: o.Step, chunk: o.Chunk, tiers: o.Tiers}, nil
+	l := &Live{d: New(o.Config, o.Mapping, o.Types), src: src, selectors: o.Selectors, step: o.Step, chunk: o.Chunk, tiers: o.Tiers, now: o.Now}
+	if o.Push != nil {
+		l.push = newPusher(*o.Push, o.Step, o.Types)
+	}
+	if l.now == nil {
+		l.now = time.Now
+	}
+	return l, nil
+}
+
+// Pushing reports whether the samples are pushed, not read.
+func (l *Live) Pushing() bool { return l.push != nil }
+
+// Take reads a remote_write request that came at now into a batch to Feed, and counts what it did with each sample.
+// It doesn't touch the models, so it may run while they're read; it's not safe for concurrent use with itself or
+// LetGo.
+func (l *Live) Take(now time.Time, req remotewrite.Request) ([]query.Series, PushCounts) {
+	return l.push.take(now, req)
+}
+
+// LetGo returns the _sum and _count halves that waited too long for their other half, as Take does with each
+// request, for an evaluation to Feed when no requests come.
+func (l *Live) LetGo(now time.Time) ([]query.Series, PushCounts) {
+	var c PushCounts
+	return merge(l.push.letGo(now, &c)), c
+}
+
+// PushSeries is how many pushed series are taken now.
+func (l *Live) PushSeries() int {
+	if l.push == nil {
+		return 0
+	}
+	return len(l.push.last)
+}
+
+// Feed gives a batch from Take to the models.
+func (l *Live) Feed(batch []query.Series) {
+	if len(batch) > 0 {
+		l.d.Ingest(batch)
+	}
+}
+
+// StepTo steps the tiers to to, a step at a time since the last, on the models as they stand: with push, the
+// samples are fed as they come, and the evaluation only raises the signals. After a long pause it steps at most a
+// chunk, the newest.
+func (l *Live) StepTo(to time.Time) Result {
+	var res Result
+	end := to.Truncate(l.step)
+	if !end.After(l.read) {
+		return res
+	}
+	start := l.read.Add(l.step)
+	if l.read.IsZero() || end.Sub(start) > l.chunk {
+		start = end.Add(-l.chunk + l.step)
+	}
+	for t := start; !t.After(end); t = t.Add(l.step) {
+		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
+		res.Opened = append(res.Opened, opened...)
+		res.Closed = append(res.Closed, closed...)
+	}
+	l.read = end
+	return res
+}
+
+// at is the time the displays show the models at: the newest step read, or with push, now.
+func (l *Live) at() time.Time {
+	if l.push != nil {
+		return l.now()
+	}
+	return l.read
 }
 
 // Warm reads from from to to and feeds it to the models, without signals: each series' samples in one go, since
@@ -129,17 +207,17 @@ func (l *Live) Wall(version int) WallView {
 	for _, s := range l.tiers.Active() {
 		open = append(open, WallSignal{Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
 	}
-	return l.d.Wall(l.read, version, open)
+	return l.d.Wall(l.at(), version, open)
 }
 
 // Overview returns the models at a glance, as of the newest step read: see Detector.Overview.
-func (l *Live) Overview() OverviewView { return l.d.Overview(l.read) }
+func (l *Live) Overview() OverviewView { return l.d.Overview(l.at()) }
 
 // SeriesDetail returns the series with key in detail: see Detector.SeriesDetail.
 func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
 
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks: see Detector.Jury.
-func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.read, version, pixel) }
+func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.at(), version, pixel) }
 
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }

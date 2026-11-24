@@ -61,6 +61,8 @@ func (v liveViews) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
 	return d, nil
 }
 
+func (v liveViews) RemoteWrite(context.Context, []byte) error { return server.ErrNotFound }
+
 func (v liveViews) Jury(version, pixel int) (metricml.JuryView, error) {
 	j, ok := v.l.Jury(version, pixel)
 	if !ok {

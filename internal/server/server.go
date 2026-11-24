@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net"
@@ -69,6 +70,9 @@ type API interface {
 	// version, or one autopilot picks. Both are ErrUnavailable where the models don't run.
 	MetricMLWall(version int) (any, error)
 	MetricMLJury(version, pixel int) (any, error)
+	// RemoteWrite takes a remote_write request's body, snappy-compressed protobuf, for the learned models: ErrNotFound
+	// when they don't take pushes, ErrInvalid for a body that isn't one, ErrTooLarge and ErrBusy.
+	RemoteWrite(ctx context.Context, body []byte) error
 	// MetricMLOverview returns the models at a glance, and MetricMLSeries one series in detail, ErrNotFound when it
 	// isn't modelled; both ErrUnavailable where the models don't run.
 	MetricMLOverview(ctx context.Context) (any, error)
@@ -128,6 +132,9 @@ type Detail struct {
 	Links     *links.Links `json:"links,omitempty"`
 }
 
+// maxRemoteWrite is the largest remote_write body taken, as sent: Prometheus's batches are far smaller.
+const maxRemoteWrite = 10 << 20
+
 // Triage states of a candidate.
 const (
 	// TriageDone: the candidate has a finding, which may say the LLM couldn't be reached.
@@ -178,11 +185,14 @@ type CandidateDetail struct {
 }
 
 // ErrNotFound is what API returns for a finding that doesn't exist; ErrInvalid wraps a request it can't take, and
-// ErrUnavailable what it can't do in this process.
+// ErrUnavailable what it can't do in this process; ErrTooLarge, a request too large to take; ErrBusy, one to send again
+// later.
 var (
 	ErrNotFound    = errors.New("not found")
 	ErrInvalid     = errors.New("invalid request")
 	ErrUnavailable = errors.New("not available")
+	ErrTooLarge    = errors.New("too large")
+	ErrBusy        = errors.New("busy")
 )
 
 // Server serves the endpoints.
@@ -358,6 +368,24 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			v, err := api.MetricMLJury(version, pixel)
 			answer(w, v, err)
 		})))
+		// Prometheus's remote_write, 1.0: snappy-compressed protobuf. 204 when taken; 4xx it doesn't send again, 5xx it does.
+		mux.Handle("POST /api/v1/write", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") != "snappy" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-protobuf") ||
+				strings.Contains(r.Header.Get("Content-Type"), "io.prometheus.write.v2") {
+				http.Error(w, "want remote_write 1.0: Content-Encoding snappy, Content-Type application/x-protobuf", http.StatusUnsupportedMediaType)
+				return
+			}
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRemoteWrite))
+			if err != nil {
+				http.Error(w, fmt.Sprintf("the body is over %d bytes, or broke off: %v", maxRemoteWrite, err), http.StatusRequestEntityTooLarge)
+				return
+			}
+			if err := api.RemoteWrite(r.Context(), body); err != nil {
+				answer(w, nil, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})))
 		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, api.Settings(r.Context()))
 		})))
@@ -450,6 +478,10 @@ func answer(w http.ResponseWriter, v any, err error) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrUnavailable):
 		http.Error(w, err.Error(), http.StatusNotImplemented)
+	case errors.Is(err, ErrTooLarge):
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, ErrBusy):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	default:

@@ -1,0 +1,202 @@
+package metricml
+
+import (
+	"maps"
+	"math"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/metricml/remotewrite"
+)
+
+// rw is a remote_write series with labels as name-value pairs, and samples as value-time pairs.
+func rw(labels []string, samples ...remotewrite.Sample) remotewrite.Series {
+	s := remotewrite.Series{Samples: samples}
+	for i := 0; i+1 < len(labels); i += 2 {
+		s.Labels = append(s.Labels, remotewrite.Label{Name: labels[i], Value: labels[i+1]})
+	}
+	return s
+}
+
+func at(t time.Time, v float64) remotewrite.Sample {
+	return remotewrite.Sample{Value: v, Timestamp: t.UnixMilli()}
+}
+
+func pushOptions(t *testing.T, max int, selectors ...string) PushOptions {
+	t.Helper()
+	o := PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__", MaxSeries: max}
+	for _, s := range selectors {
+		sel, err := ParseSelector(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Selectors = append(o.Selectors, sel)
+	}
+	return o
+}
+
+// TestPushTakes: one replica of each cluster is taken, the replica label left out of the series, the other's
+// samples counted, and it takes over once the first is silent past the failover; only selected series, at most
+// MaxSeries; samples dated to the step at or after them, in order, duplicates and out-of-order ones and stale markers
+// dropped and counted; native histograms and exemplars counted.
+func TestPushTakes(t *testing.T) {
+	p := newPusher(pushOptions(t, 2, `{job="app"}`), time.Minute, nil)
+	now := t0.Add(10 * time.Minute)
+	scraped := now.Add(-53 * time.Second) // 00:09:07, read by a range query at 00:10:00
+	labels := func(host, replica string) []string {
+		return []string{"__name__", "queue_depth", "job", "app", "host", host, "zone", "z1", "__replica__", replica}
+	}
+	batch, c := p.take(now, remotewrite.Request{Series: []remotewrite.Series{
+		rw(labels("h1", "a"), at(scraped, 1)),
+		rw(labels("h1", "b"), at(scraped, 1)),
+		rw([]string{"__name__", "queue_depth", "job", "web", "host", "h1", "zone", "z1", "__replica__", "a"}, at(scraped, 5)),
+		rw(labels("h2", "a"), at(scraped, 2), at(scraped.Add(10*time.Second), 3), at(scraped.Add(-time.Minute), 4)),
+		rw(labels("h3", "a"), at(scraped, 6)),
+		{Labels: rw(labels("h1", "a")).Labels, Histograms: 2, Exemplars: 1},
+	}})
+	want := map[string]int{PushAccepted: 2, PushOtherReplica: 1, PushNotSelected: 1, PushDuplicate: 1, PushOutOfOrder: 1, PushOverCap: 1, PushUnsupported: 3}
+	if !equalCounts(c.Samples, want) || c.Failovers != 0 {
+		t.Errorf("counts %+v, want %+v", c, want)
+	}
+	if len(batch) != 2 || batch[0].Labels["__replica__"] != "" || batch[0].Labels["zone"] != "z1" || len(batch[0].Points) != 1 ||
+		!batch[0].Points[0].T.Equal(now) || batch[1].Labels["host"] != "h2" || batch[1].Points[0].V != 2 {
+		t.Errorf("batch %+v: want h1 and h2 at %s, without the replica label", batch, now)
+	}
+
+	// Replica a goes silent; within the failover b is still refused, then it takes over.
+	_, c = p.take(now.Add(20*time.Second), remotewrite.Request{Series: []remotewrite.Series{rw(labels("h1", "b"), at(scraped.Add(time.Minute), 1))}})
+	if c.Samples[PushOtherReplica] != 1 {
+		t.Errorf("within the failover: %+v", c)
+	}
+	batch, c = p.take(now.Add(time.Minute), remotewrite.Request{Series: []remotewrite.Series{
+		rw(labels("h1", "b"), at(scraped.Add(time.Minute), 1), remotewrite.Sample{Value: math.Float64frombits(remotewrite.StaleNaN), Timestamp: scraped.Add(2 * time.Minute).UnixMilli()}),
+	}})
+	if c.Failovers != 1 || c.Samples[PushAccepted] != 1 || c.Samples[PushStale] != 1 || len(batch) != 1 || !batch[0].Points[0].T.Equal(now.Add(time.Minute)) {
+		t.Errorf("after the failover: %+v, %+v", c, batch)
+	}
+	if got := onStep(now, time.Minute); !got.Equal(now) {
+		t.Errorf("a sample on a step is that step's: %s", got)
+	}
+}
+
+// TestPushPairsHalves: a _sum and its _count of a step, in different requests, go to the models together, as one
+// mean; a half whose other never comes is taken as a counter, as a range query's lone half is; one whose mean has had
+// both before is dropped once it's waited two steps.
+func TestPushPairsHalves(t *testing.T) {
+	l, err := NewLive(world{}, LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: time.Hour, Config: DefaultConfig(), Mapping: compose(),
+		Tiers: NewTiers(DefaultRollup(), DefaultRollup(), 10), Push: &PushOptions{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	series := func(name string) []string { return []string{"__name__", name, "job", "app", "host", "h1"} }
+	now := t0.Add(time.Hour)
+	b, _ := l.Take(now, remotewrite.Request{Series: []remotewrite.Series{rw(series("req_seconds_sum"), at(now, 3)), rw(series("jobs_sum"), at(now, 7))}})
+	if len(b) != 0 {
+		t.Fatalf("a half on its own went ahead: %+v", b)
+	}
+	b, _ = l.Take(now.Add(2*time.Second), remotewrite.Request{Series: []remotewrite.Series{rw(series("req_seconds_count"), at(now, 2))}})
+	l.Feed(b)
+	if len(b) != 2 || l.d.series[`req_seconds,host=h1,job=app`] == nil || l.d.series[`req_seconds,host=h1,job=app`].kind != KindMean {
+		t.Fatalf("batch %+v, series %v: want the halves together, as one mean", b, slices.Collect(maps.Keys(l.d.series)))
+	}
+	// Two steps on: the lone jobs_sum goes as a counter; a req_seconds_sum without its count is dropped.
+	_, _ = l.Take(now.Add(time.Minute), remotewrite.Request{Series: []remotewrite.Series{rw(series("req_seconds_sum"), at(now.Add(time.Minute), 4))}})
+	b, c := l.LetGo(now.Add(3 * time.Minute))
+	l.Feed(b)
+	if len(b) != 1 || b[0].Labels["__name__"] != "jobs_sum" || l.d.series[`jobs_sum,host=h1,job=app`] == nil || c.Samples[PushUnpaired] != 1 {
+		t.Errorf("let go %+v, %+v: want the lone jobs_sum, and the unpaired half counted", b, c)
+	}
+}
+
+// TestPushMatchesPull: after the same warm start, samples pushed at their scrape times, from two replicas of which
+// one is taken and the other takes over midway, give the same signals as the same samples read each evaluation, and
+// the wall shows them between evaluations.
+func TestPushMatchesPull(t *testing.T) {
+	fault := t0.Add(56 * time.Hour)
+	live := func(push *PushOptions) *Live {
+		open := DefaultRollup()
+		open.EscapeAfter, open.EscapeRatio, open.Hold = 30*time.Minute, 2, 5*time.Minute
+		l, err := NewLive(world{fault: fault}, LiveOptions{
+			Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 2 * time.Hour, Config: DefaultConfig(), Mapping: compose(),
+			Tiers: NewTiers(DefaultRollup(), open, 10), Push: push,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Warm(t.Context(), t0, fault.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	pulled, pushed := live(nil), live(&PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"})
+	var pullSignals, pushSignals []detect.Signal
+	lit := false
+	for step := fault.Add(-time.Hour + time.Minute); !step.After(fault.Add(4 * time.Hour)); step = step.Add(time.Minute) {
+		res, err := pulled.Evaluate(t.Context(), step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pullSignals = append(pullSignals, res.Opened...)
+		pullSignals = append(pullSignals, res.Closed...)
+
+		// Scraped 53 seconds before the step that reads it; replica a until two hours in, b after.
+		scraped := step.Add(-53 * time.Second)
+		var req remotewrite.Request
+		for _, h := range []string{"h1", "h2"} {
+			v := daily(h, step)
+			if h == "h1" && !step.Before(fault) && step.Before(fault.Add(2*time.Hour)) {
+				v += 150
+			}
+			for _, r := range []string{"a", "b"} {
+				if r == "a" && step.After(fault.Add(time.Hour)) {
+					continue
+				}
+				// No zone: the warm start's series have none, and the cluster is then "".
+				req.Series = append(req.Series, rw([]string{"__name__", "queue_depth", "host", h, "job", "app", "__replica__", r}, at(scraped, v)))
+			}
+		}
+		b, _ := pushed.Take(scraped.Add(2*time.Second), req)
+		pushed.Feed(b)
+		if step.Equal(fault.Add(10 * time.Minute)) {
+			// Between evaluations, the wall shows the fault as the samples came.
+			w := pushed.d.Wall(scraped.Add(3*time.Second), -1, nil)
+			lit = w.Frame.Pixels[0]&0xf >= StateKMeans
+		}
+		res = pushed.StepTo(step)
+		pushSignals = append(pushSignals, res.Opened...)
+		pushSignals = append(pushSignals, res.Closed...)
+	}
+	if len(pullSignals) == 0 || len(pullSignals) != len(pushSignals) {
+		t.Fatalf("pulled %d signals, pushed %d", len(pullSignals), len(pushSignals))
+	}
+	for i := range pullSignals {
+		a, b := pullSignals[i], pushSignals[i]
+		if a.ID != b.ID || !a.Start.Equal(b.Start) || !a.End.Equal(b.End) || a.JoinOnly != b.JoinOnly {
+			t.Errorf("signal %d: pulled %s %s–%s, pushed %s %s–%s", i, a.ID, a.Start, a.End, b.ID, b.Start, b.End)
+		}
+	}
+	if pt, pu := pulled.Totals(), pushed.Totals(); pt.Series != pu.Series || pt.Models != pu.Models {
+		t.Errorf("totals pulled %+v, pushed %+v", pt, pu)
+	}
+	if !lit {
+		t.Error("the wall didn't show the fault between evaluations")
+	}
+}
+
+func equalCounts(got, want map[string]int) bool {
+	for k, v := range want {
+		if got[k] != v {
+			return false
+		}
+	}
+	for k, v := range got {
+		if want[k] != v {
+			return false
+		}
+	}
+	return true
+}

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +19,9 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/server"
 )
 
 // queueWorld serves one host's queue depth with a daily cycle, and a fault of +150 for two hours from fault.
@@ -97,6 +101,120 @@ func TestMetricMLEvaluate(t *testing.T) {
 	if read(ml.m.ready) != 1 || read(ml.m.series) != 1 || read(ml.m.samples) == 0 {
 		t.Error("the ready, series and samples metrics weren't set")
 	}
+}
+
+// countingWorld is a queueWorld that counts its reads.
+type countingWorld struct {
+	queueWorld
+	reads *atomic.Int32
+}
+
+func (w countingWorld) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	w.reads.Add(1)
+	return w.queueWorld.Range(ctx, q, start, end, step)
+}
+
+// TestMetricMLPush runs the models on pushed samples, as the loop does with metricml.push: a push during the warm
+// start waits for it; then samples pushed at their scrape times give the signals pulling would, the store read only by
+// the warm start; the metrics count the pushes; push taking nothing for five minutes is a problem; and a body that
+// isn't remote_write, or a push to models that don't take them, is refused.
+func TestMetricMLPush(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	fault := t0.Add(56 * time.Hour)
+	mc := config.DefaultMetricML()
+	mc.Open.SustainedFor, mc.Open.SustainedRatio = mc.Join.SustainedFor, 2
+	reads := &atomic.Int32{}
+	now := fault.Add(-time.Hour)
+	clock := func() time.Time { return now }
+	live, err := metricml.NewLive(countingWorld{queueWorld{t0: t0, fault: fault}, reads}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
+		Tiers:   metricml.NewTiers(rollupOf(mc.Join, time.Duration(mc.CloseAfter)), rollupOf(mc.Open, time.Duration(mc.CloseAfter)), mc.MaxCandidatesPerDay),
+		Push:    &metricml.PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"}, Now: clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml := &mlState{
+		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(prometheus.NewRegistry()), log: slog.New(slog.DiscardHandler),
+		now: clock, decoders: make(chan struct{}, pushDecoders), warmStarted: now,
+	}
+	ctx := t.Context()
+	push := func(step time.Time) {
+		t.Helper()
+		day := float64(step.Sub(t0)) / float64(24*time.Hour)
+		v := 100 + 20*math.Sin(2*math.Pi*day) + float64(step.Unix()%7)/3.5 - 1
+		if !step.Before(fault) && step.Before(fault.Add(2*time.Hour)) {
+			v += 150
+		}
+		body := remotewrite.Encode(remotewrite.Request{Series: []remotewrite.Series{{
+			Labels:  []remotewrite.Label{{Name: "__name__", Value: "queue_depth"}, {Name: "host", Value: "h1"}, {Name: "job", Value: "app"}, {Name: "__replica__", Value: "a"}},
+			Samples: []remotewrite.Sample{{Value: v, Timestamp: step.Add(-53 * time.Second).UnixMilli()}},
+		}}})
+		if err := ml.RemoteWrite(ctx, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A push during the warm start is held.
+	push(fault.Add(-time.Hour + time.Minute))
+	if len(ml.held) != 1 {
+		t.Fatalf("held %d batches during the warm start, want the push", len(ml.held))
+	}
+	ml.ready <- warmResult{err: live.Warm(ctx, t0, fault.Add(-time.Hour))}
+	readsAfterWarm := reads.Load()
+
+	var joinOnly, promoted int
+	for step := fault.Add(-time.Hour + time.Minute); !step.After(fault.Add(3 * time.Hour)); step = step.Add(time.Minute) {
+		now = step.Add(-50 * time.Second)
+		if step.After(fault.Add(-time.Hour + time.Minute)) {
+			push(step)
+		}
+		now = step
+		var res detect.Result
+		ml.evaluate(ctx, step.Add(-2*time.Minute), &res)
+		for _, s := range res.Opened {
+			if s.JoinOnly {
+				joinOnly++
+			} else {
+				promoted++
+			}
+		}
+	}
+	if len(ml.held) != 0 || joinOnly != 1 || promoted != 1 {
+		t.Errorf("held %d, %d join-only and %d promoted signals: want the held push fed, then the signal and its promotion", len(ml.held), joinOnly, promoted)
+	}
+	if n := reads.Load(); n != readsAfterWarm {
+		t.Errorf("%d reads of the store after the warm start, want none with push", n-readsAfterWarm)
+	}
+	if read(ml.m.pushSamples.WithLabelValues(metricml.PushAccepted)) < 200 || read(ml.m.pushSeries) != 1 || read(ml.m.pushBytes.WithLabelValues("decoded")) == 0 {
+		t.Error("the push metrics weren't counted")
+	}
+	if ps := ml.problems(now.Add(4*time.Minute), time.Minute); slices.ContainsFunc(ps, func(p Problem) bool { return p.Kind == ProblemMetricMLPushSilent }) {
+		t.Errorf("silent too soon: %+v", ps)
+	}
+	if ps := ml.problems(now.Add(6*time.Minute), time.Minute); !slices.ContainsFunc(ps, func(p Problem) bool { return p.Kind == ProblemMetricMLPushSilent }) {
+		t.Errorf("problems %+v, want push silent after six minutes", ps)
+	}
+	if err := ml.RemoteWrite(ctx, []byte("not remote_write")); !errors.Is(err, server.ErrInvalid) {
+		t.Errorf("a broken body: %v", err)
+	}
+	pulled := &mlState{live: mustLive(t, nil)}
+	if err := pulled.RemoteWrite(ctx, nil); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a push to models that pull: %v", err)
+	}
+}
+
+func mustLive(t *testing.T, push *metricml.PushOptions) *metricml.Live {
+	t.Helper()
+	l, err := metricml.NewLive(queueWorld{}, metricml.LiveOptions{
+		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: metricmlChunk, Config: metricml.DefaultConfig(),
+		Tiers: metricml.NewTiers(rollupOf(config.DefaultMetricML().Join, 0), rollupOf(config.DefaultMetricML().Open, 0), 10), Push: push,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
 
 // TestMetricMLCheckpoints: every 10 minutes of data, the models' changed states are saved; when a save fails, the

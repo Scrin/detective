@@ -415,7 +415,11 @@ signal into them; it opens a candidate of its own when its family also meets the
 | Key | Default | What it does |
 |---|---|---|
 | `metricml.enabled` | `false` | Learn models of the selected series and raise `metricml` signals. Needs `sources.prometheus`. |
-| `metricml.selectors` | none | The series to model, as selectors such as `{job="node-exporter", __name__=~"node_(cpu\|memory\|disk)_.+"}`: no functions or ranges. Histogram buckets are left out; a histogram's or summary's `_sum` and `_count` become their mean. Each is read every evaluation, so keep to a few thousand series a selector. |
+| `metricml.selectors` | none | The series to model, as selectors such as `{job="node-exporter", __name__=~"node_(cpu\|memory\|disk)_.+"}`: no functions or ranges. Histogram buckets are left out; a histogram's or summary's `_sum` and `_count` become their mean. Each is read every evaluation, so keep to a few thousand series a selector; with `push`, they say which pushed series are taken, and what the warm start reads. |
+| `metricml.push.enabled` | `false` | Take the series by Prometheus's `remote_write` on `POST /api/v1/write` (see below), instead of reading the selectors each evaluation. |
+| `metricml.push.cluster_label` | none | The label naming an HA pair, such as an external label for the zone: one replica of each pair is taken. Needs `replica_label`. |
+| `metricml.push.replica_label` | none | The label telling an HA pair's replicas apart, such as `__replica__`. Only one replica of each cluster is taken, and another once it has been silent for 30 seconds; the label is left out of the series, as the metrics store's HA deduplication leaves it out, so they match the series the warm start reads. Without it, every replica's series are taken as series of their own. |
+| `metricml.push.max_series` | `20000` | The most pushed series taken; a series silent for 15 minutes leaves room. Over it, new series are counted (`detective_metricml_push_samples_total{result="over_cap"}`), not taken. `0` means no cap. |
 | `metricml.warm_start` | `54h` | How much history the first start reads, so the models are ready in minutes, not days. The default is what the models remember: 18 models trained every 3 hours on 6 hours each. The models are saved in the store every 10 minutes and at a stop, so a later start reads only the hours since the last save, at least 6, which training needs; it reads all of it again when what's saved is older. Each start reads in one go, a burst of queries on the metrics store. |
 | `metricml.join.share` | `0.3` | The share of a family's scored series on one entity anomalous at once that makes a signal that joins candidates. |
 | `metricml.join.min_anomalous` | `2` | How many of them at least, so one series of a small family, which is a large share of it, must meet the sustained conditions instead. |
@@ -434,8 +438,36 @@ signal into them; it opens a candidate of its own when its family also meets the
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
 | `metricml.keep_intervals` | `30d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI, which shows the last 7 days. Older ones are deleted at start and once a day. On a calm stack a series has about one a day, some 600 bytes with its indexes. At least `6h`, the training window a restart restores them from; `0` keeps them for good. |
 
+### Push with `remote_write`
+
+With `metricml.push.enabled`, Prometheus sends the samples as it scrapes them, so the models need no queries to the
+metrics store but the warm start's, and score each sample as it comes: the LED wall and the jury move with every
+request, every few seconds. Add a `remote_write` to the Prometheus servers that scrape the series, pointing at
+Detective's server with its credential; send only what the selectors want, or a little more, as Detective takes only
+the series they match:
+
+```yaml
+remote_write:
+  - url: https://detective.example.com/api/v1/write
+    authorization: { credentials_file: /etc/prometheus/detective_token }   # server.auth's token
+    write_relabel_configs:
+      - source_labels: [job]
+        regex: node-exporter|docker-stats
+        action: keep
+      - source_labels: [__name__]
+        regex: .+_bucket
+        action: drop
+```
+
+Each sample is dated to the step at or after its scrape, as a range query reads it, so pushed series carry on from
+the history the warm start read. A histogram's or summary's `_sum` waits a few seconds for its `_count` of the same
+scrape, which Prometheus sends separately. Signals still step once an evaluation, at the newest step. Requests are
+`remote_write` 1.0 (Prometheus's default), up to 10 MB as sent; two decode at once, and others wait, then get a 503,
+which Prometheus sends again. A request when push is off gets a 404, which it doesn't. Metric metadata, native
+histograms and exemplars aren't used.
+
 The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
-say when the warm start has run over half an hour, when it failed and the models learn as they go, and when the models
+say when push has taken nothing for 5 minutes, when the warm start has run over half an hour, when it failed and the models learn as they go, and when the models
 take more than half the evaluation interval. The shipped rules alert on the same (`DetectiveMetricMLNotReady`,
 `DetectiveMetricMLWarmStartFailed`, `DetectiveMetricMLSlow`), and on signals held back by the daily cap
 (`DetectiveMetricMLCapHit`).

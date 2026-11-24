@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
+	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/prom"
@@ -72,7 +74,26 @@ type mlState struct {
 	prunedAt time.Time
 	// history is the models' own numbers, a point an evaluation, over the last day, for the Metric ML page.
 	history []metricml.HistoryPoint
+	// With push: now is the clock; decoders, the decodes that may run at once; held, the samples pushed before the
+	// warm start finished, fed once it has (guarded by mu); taken, when a push last had a sample taken.
+	now      func() time.Time
+	decoders chan struct{}
+	held     [][]query.Series
+	heldN    int
+	taken    time.Time
 }
+
+// Limits on pushes: a request's body as sent and decoded; how many decode at once, and how long one waits for its
+// turn before it's told to come back; how many points the warm start's wait may hold.
+const (
+	maxPushBody    = 10 << 20
+	maxPushDecoded = 64 << 20
+	pushDecoders   = 2
+	pushWait       = 10 * time.Second
+	maxHeldPoints  = 1_000_000
+	// pushSilent is how long push may take nothing before it's a problem, once the models have run as long.
+	pushSilent = 5 * time.Minute
+)
 
 // historyFor is how long the models' own numbers are kept for the Metric ML page.
 const historyFor = 24 * time.Hour
@@ -117,8 +138,20 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	cfg.Workers = mc.Workers
 	closeAfter := time.Duration(mc.CloseAfter)
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
+	var push *metricml.PushOptions
+	if mc.Push.Enabled {
+		push = &metricml.PushOptions{ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, MaxSeries: mc.Push.MaxSeries}
+		for _, s := range mc.Selectors {
+			sel, err := metricml.ParseSelector(s)
+			if err != nil {
+				return fmt.Errorf("metricml.selectors: %w; push matches the series it takes against them", err)
+			}
+			push.Selectors = append(push.Selectors, sel)
+		}
+	}
 	live, err := metricml.NewLive(q, metricml.LiveOptions{
 		Selectors: mc.Selectors, Step: step, Chunk: metricmlChunk, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers,
+		Push: push, Now: r.clk.Now,
 	})
 	if err != nil {
 		return err
@@ -126,7 +159,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	ml := &mlState{
 		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(r.reg), log: log, savedAt: now,
 		warmStarted: now, warmFor: time.Duration(mc.WarmStart), capPerDay: mc.MaxCandidatesPerDay,
-		keep: time.Duration(mc.KeepIntervals),
+		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
 	}
 	ml.prune = func(ctx context.Context, before time.Time) (int64, error) {
 		n, err := r.st.DeleteMetricMLIntervals(ctx, before)
@@ -254,13 +287,25 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ctx, span := tracing.Start(ctx, "metricml evaluate")
 	defer span.End()
 	started := time.Now()
-	b, err := ml.live.Read(ctx, to)
-	if err != nil {
-		res.Errors = append(res.Errors, &detect.ReadError{Part: "metricml", Err: err})
-		tracing.Fail(span, err)
+	var mr metricml.Result
+	var pc metricml.PushCounts
+	if ml.live.Pushing() {
+		// The samples came as they were pushed, and push has none of the store's delay: the tiers step to now.
+		ml.mu.Lock()
+		ml.feedHeld()
+		var b []query.Series
+		b, pc = ml.live.LetGo(ml.now())
+		ml.live.Feed(b)
+		mr = ml.live.StepTo(ml.now())
+	} else {
+		b, err := ml.live.Read(ctx, to)
+		if err != nil {
+			res.Errors = append(res.Errors, &detect.ReadError{Part: "metricml", Err: err})
+			tracing.Fail(span, err)
+		}
+		ml.mu.Lock()
+		mr = ml.live.Apply(b)
 	}
-	ml.mu.Lock()
-	mr := ml.live.Apply(b)
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
@@ -270,6 +315,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		saved, ended = ml.live.Checkpoint(ml.saveAll)
 	}
 	ml.mu.Unlock()
+	ml.countPush(pc)
 	if due {
 		ml.checkpoint(ctx, to, through, saved, ended)
 	}
@@ -299,6 +345,96 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 			tier = "open"
 		}
 		ml.log.InfoContext(ctx, "signal", "tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary)
+	}
+}
+
+// RemoteWrite takes the body of a remote_write request: decoded with at most pushDecoders others at once, its
+// samples go to the models as they come, or wait for the warm start to finish. See server.API.
+func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
+	if !ml.live.Pushing() {
+		return fmt.Errorf("%w: the learned models don't take pushes; set metricml.push.enabled", server.ErrNotFound)
+	}
+	ctx, span := tracing.Start(ctx, "metricml push", trace.WithSpanKind(trace.SpanKindInternal))
+	defer span.End()
+	wait := time.NewTimer(pushWait)
+	defer wait.Stop()
+	select {
+	case ml.decoders <- struct{}{}:
+		defer func() { <-ml.decoders }()
+	case <-wait.C:
+		return fmt.Errorf("%w: %d pushes are being decoded; Prometheus sends it again", server.ErrBusy, pushDecoders)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	started := time.Now()
+	ml.m.pushBytes.WithLabelValues("compressed").Add(float64(len(body)))
+	req, n, err := remotewrite.Decode(body, maxPushDecoded)
+	ml.m.pushBytes.WithLabelValues("decoded").Add(float64(n))
+	switch {
+	case errors.Is(err, remotewrite.ErrTooLarge):
+		return fmt.Errorf("%w: %w; lower max_samples_per_send in Prometheus's queue_config", server.ErrTooLarge, err)
+	case err != nil:
+		tracing.Fail(span, err)
+		return fmt.Errorf("%w: %w", server.ErrInvalid, err)
+	}
+	now := ml.now()
+	ml.mu.Lock()
+	batch, c := ml.live.Take(now, req)
+	if ml.on {
+		ml.feedHeld()
+		ml.live.Feed(batch)
+	} else {
+		ml.hold(batch, &c)
+	}
+	if c.Samples[metricml.PushAccepted] > 0 {
+		ml.taken = now
+	}
+	ml.mu.Unlock()
+	ml.countPush(c)
+	ml.m.pushSeconds.Observe(time.Since(started).Seconds())
+	span.SetAttributes(attribute.Int("detective.metricml.series", len(req.Series)), attribute.Int("detective.metricml.accepted", c.Samples[metricml.PushAccepted]))
+	if ml.log.Enabled(ctx, slog.LevelDebug) {
+		ml.log.DebugContext(ctx, "push", "series", len(req.Series), "bytes", len(body), "decoded", n, "samples", c.Samples,
+			"failovers", c.Failovers, "duration", time.Since(started))
+	}
+	if c.Failovers > 0 {
+		ml.log.InfoContext(ctx, "push replica elected", "failovers", c.Failovers)
+	}
+	return nil
+}
+
+// hold keeps a batch pushed while the warm start runs, up to maxHeldPoints, for feedHeld; ml.mu must be held.
+func (ml *mlState) hold(batch []query.Series, c *metricml.PushCounts) {
+	n := 0
+	for _, s := range batch {
+		n += len(s.Points)
+	}
+	if ml.heldN+n > maxHeldPoints {
+		c.Samples[metricml.PushAccepted] -= n
+		c.Samples[metricml.PushOverCap] += n
+		return
+	}
+	ml.held, ml.heldN = append(ml.held, batch), ml.heldN+n
+}
+
+// feedHeld gives the models what was pushed during the warm start, in the order it came; ml.mu must be held.
+func (ml *mlState) feedHeld() {
+	for _, b := range ml.held {
+		ml.live.Feed(b)
+	}
+	ml.held, ml.heldN = nil, 0
+}
+
+// countPush adds a push's counts to the metrics.
+func (ml *mlState) countPush(c metricml.PushCounts) {
+	for result, n := range c.Samples {
+		ml.m.pushSamples.WithLabelValues(result).Add(float64(n))
+	}
+	ml.m.pushFailovers.Add(float64(c.Failovers))
+	if ml.live.Pushing() {
+		ml.mu.RLock()
+		ml.m.pushSeries.Set(float64(ml.live.PushSeries()))
+		ml.mu.RUnlock()
 	}
 }
 
@@ -471,6 +607,19 @@ func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 			})
 		}
 	}
+	if ml.live.Pushing() && ml.on && now.Sub(later(ml.taken, ml.warmStarted)) > pushSilent {
+		since := "the start"
+		if !ml.taken.IsZero() {
+			since = ml.taken.UTC().Format("2 Jan 15:04") + " UTC"
+		}
+		ps = append(ps, Problem{
+			Kind: ProblemMetricMLPushSilent, Since: later(ml.taken, ml.warmStarted), Metric: "detective_metricml_push_samples_total",
+			Text: fmt.Sprintf("Push has taken no samples since %s, so the learned models learn nothing new and raise no "+
+				"signals. Prometheus's remote_write to /api/v1/write may be failing (its prometheus_remote_storage_* metrics "+
+				"say why), or the series it sends match none of metricml.selectors (detective_metricml_push_samples_total "+
+				"counts them as not_selected).", since),
+		})
+	}
 	switch {
 	case !ml.on && now.Sub(ml.warmStarted) > warmingTooLong:
 		ps = append(ps, Problem{
@@ -559,6 +708,10 @@ type mlMetrics struct {
 	samples, saved                                                                   prometheus.Counter
 	bits, trainings, retyped, signals, candidates                                    *prometheus.CounterVec
 	open                                                                             *prometheus.GaugeVec
+	pushSamples, pushBytes                                                           *prometheus.CounterVec
+	pushSeconds                                                                      prometheus.Histogram
+	pushSeries                                                                       prometheus.Gauge
+	pushFailovers                                                                    prometheus.Counter
 }
 
 func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
@@ -600,9 +753,30 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		open: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "detective_metricml_open_signals", Help: "Signals open now, by tier: join or open.",
 		}, []string{"tier"}),
+		pushSamples: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_push_samples_total",
+			Help: "Pushed samples by result: accepted, duplicate, out_of_order, stale_marker, other_replica, not_selected, over_cap, unsupported or unpaired.",
+		}, []string{"result"}),
+		pushSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name: "detective_metricml_remote_write_seconds", Help: "How long a remote_write request took to decode and give to the models.",
+			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5},
+		}),
+		pushSeries: g("detective_metricml_push_series", "Pushed series taken now: those that sent a sample in the last 15 minutes."),
+		pushFailovers: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_metricml_push_failovers_total", Help: "Times another HA replica was taken, the elected one having gone silent.",
+		}),
+		pushBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_remote_write_bytes_total", Help: "Bytes of remote_write requests, by stage: compressed (as sent) or decoded.",
+		}, []string{"stage"}),
 	}
 	reg.MustRegister(m.ready, m.warmFailed, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.samples, m.saved, m.bits,
-		m.trainings, m.retyped, m.signals, m.candidates, m.open)
+		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
+	for _, r := range metricml.PushResults {
+		m.pushSamples.WithLabelValues(r)
+	}
+	for _, s := range []string{"compressed", "decoded"} {
+		m.pushBytes.WithLabelValues(s)
+	}
 	for _, role := range []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined} {
 		m.candidates.WithLabelValues(role)
 	}

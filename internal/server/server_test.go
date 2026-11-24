@@ -32,6 +32,17 @@ type fakeAPI struct {
 	overviews     []server.OverviewQuery
 	limits        []int
 	metricml      bool
+	// pushed are the remote_write bodies taken; pushErr, what RemoteWrite says.
+	pushed  [][]byte
+	pushErr error
+}
+
+func (a *fakeAPI) RemoteWrite(_ context.Context, body []byte) error {
+	if a.pushErr != nil {
+		return a.pushErr
+	}
+	a.pushed = append(a.pushed, body)
+	return nil
 }
 
 // Findings has two pages: the first, and one after the cursor "page2". Another cursor is refused.
@@ -365,6 +376,47 @@ func TestMetricMLDisplays(t *testing.T) {
 	}
 	if r := send(t, c, "GET", base+"/api/metricml/series?key=missing", "", "", nil); r.StatusCode != http.StatusNotFound {
 		t.Errorf("a series not modelled: %d, want 404", r.StatusCode)
+	}
+}
+
+// TestRemoteWrite: POST /api/v1/write takes remote_write 1.0 behind auth: 204 when taken; 415 for another encoding or
+// version; 413 for a body over its limit; and what the API says, as 404, 400, 413 or 503, so Prometheus sends again
+// only what's worth sending again.
+func TestRemoteWrite(t *testing.T) {
+	cfg := config.Server{Auth: &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, t.TempDir(), "token", []byte("s3cret\n"))}}
+	api := &fakeAPI{}
+	url := start(t, cfg, api, nil) + "/api/v1/write"
+	c := &http.Client{}
+	rw := map[string]string{"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf", "X-Prometheus-Remote-Write-Version": "0.1.0"}
+	if r := send(t, c, "POST", url, "", "body", rw); r.StatusCode != http.StatusUnauthorized {
+		t.Errorf("without the token: %d", r.StatusCode)
+	}
+	if r := send(t, c, "POST", url, "s3cret", "body", rw); r.StatusCode != http.StatusNoContent || len(api.pushed) != 1 || string(api.pushed[0]) != "body" {
+		t.Errorf("a push: %d %q, taken %q", r.StatusCode, r.Body, api.pushed)
+	}
+	v2 := map[string]string{"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf;proto=io.prometheus.write.v2.Request"}
+	plain := map[string]string{"Content-Type": "application/x-protobuf"}
+	for name, h := range map[string]map[string]string{"version 2": v2, "not snappy": plain} {
+		if r := send(t, c, "POST", url, "s3cret", "body", h); r.StatusCode != http.StatusUnsupportedMediaType {
+			t.Errorf("%s: %d", name, r.StatusCode)
+		}
+	}
+	if r := send(t, c, "POST", url, "s3cret", strings.Repeat("x", 10<<20+1), rw); r.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("over 10 MB: %d", r.StatusCode)
+	}
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("%w: off", server.ErrNotFound), http.StatusNotFound},
+		{fmt.Errorf("%w: not snappy", server.ErrInvalid), http.StatusBadRequest},
+		{fmt.Errorf("%w: decodes too large", server.ErrTooLarge), http.StatusRequestEntityTooLarge},
+		{fmt.Errorf("%w: decoding others", server.ErrBusy), http.StatusServiceUnavailable},
+	} {
+		api.pushErr = tc.err
+		if r := send(t, c, "POST", url, "s3cret", "body", rw); r.StatusCode != tc.want {
+			t.Errorf("%v: %d, want %d", tc.err, r.StatusCode, tc.want)
+		}
 	}
 }
 
