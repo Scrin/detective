@@ -298,7 +298,7 @@ template, but Ansible and Helm would take them for their own.
 |---|---|---|
 | `deviation` | the value is far outside its usual range at this time of day, and isn't a level the series has kept since its last deviation began: a level reported once isn't reported again at every hour the usual range is narrower. One that lasts six hours is taken as the series' new level, and reported again once twice as far past the usual range as it went on average, such as a leak that keeps growing | |
 | `shift` | the value moved to a new level and stayed there | |
-| `saturation` | the value is forecast to reach `limit` within `detect.horizon`, by a line fitted over the last 6 or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught | `limit` |
+| `saturation` | the value is forecast to reach `limit` within `detect.horizon`, by a line fitted over the last 6 or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught. Its signal stays open while the value is at `limit` (within 1%), though no longer rising; a value already at `limit` and flat opens none, as a volume kept full on purpose isn't filling | `limit` |
 | `absence` | a series that reported steadily for a day stops | |
 | `restart` | something restarted 3 times within 30 minutes: a crash loop. A single restart is recorded as a change, which triage sees next to the candidates after it | `restart` |
 | `health` | the value is at least `min_delta`, for counters of errors, drops and failures | |

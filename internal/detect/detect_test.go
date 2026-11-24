@@ -482,6 +482,34 @@ func TestFastFill(t *testing.T) {
 	}
 }
 
+// TestFullDiskStaysSignalled: a disk that fills in about an hour and stays full keeps one signal open, critical and
+// saying it's full, until it's freed; it isn't ended once full and flat, when no line rises any more. A disk already
+// full and flat opens nothing.
+func TestFullDiskStaysSignalled(t *testing.T) {
+	fill, freed := day.Add(6*time.Hour), day.Add(16*time.Hour)
+	src := synth{"disk": {
+		{labels: map[string]string{"host": "a", "mountpoint": "/fills"}, f: func(t time.Time) (float64, bool) {
+			switch {
+			case t.Before(fill) || !t.Before(freed):
+				return 0.5, true
+			default:
+				return math.Min(0.5+0.4*t.Sub(fill).Hours(), 1), true
+			}
+		}},
+		{labels: map[string]string{"host": "a", "mountpoint": "/archive"}, f: func(time.Time) (float64, bool) { return 0.995, true }},
+	}}
+	sig := signal("disk", config.DetectorSaturation)
+	sig.Keep = []string{"mountpoint"}
+	sig.Unit = "ratio"
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(20*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Labels["mountpoint"] != "/fills" || len(res.Closed) != 1 {
+		t.Fatalf("opened %+v, closed %+v: want one signal for the disk that fills, ended", res.Opened, res.Closed)
+	}
+	if c := res.Closed[0]; c.End.Before(freed) || c.End.After(freed.Add(15*time.Minute)) || !c.Critical || !strings.Contains(c.Summary, "it's full") {
+		t.Errorf("the signal %+v, want it critical, full, and open until the disk was freed at %s", c, freed)
+	}
+}
+
 func TestAbsence(t *testing.T) {
 	gone := day.Add(12 * time.Hour)
 	src := synth{"up": {

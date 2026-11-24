@@ -205,7 +205,7 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 		case config.DetectorShift:
 			holds, stays, update = w.shift(s)
 		case config.DetectorSaturation:
-			holds, stays, update = w.saturation(s)
+			holds, stays, update = w.saturation(s, x)
 		case config.DetectorAbsence:
 			holds, stays, update = w.absence(s, t, present)
 			start = func(time.Time) time.Time { return s.lastSeen.Add(set.Interval) }
@@ -533,6 +533,9 @@ func (w *watch) shift(s *series) (holds, stays bool, update func(*Signal)) {
 	}
 }
 
+// fullMargin is how close to its limit, as a share of it, a value counts as full.
+const fullMargin = 0.01
+
 // forecastWindows are the spans a forecast fits a line over, and how far ahead each may reach: the last hour's
 // climb only an hour ahead, so a fill in minutes is caught without an hour's burst on a disk or in memory being
 // taken for one a few hours off; 6 and 24 hours, as far as the horizon (0).
@@ -579,13 +582,22 @@ func (w *watch) forecastAt(s *series, t time.Time) forecastState {
 	return best
 }
 
-// saturation: at the current trend, the value reaches its limit within the horizon.
-func (w *watch) saturation(s *series) (holds, stays bool, update func(*Signal)) {
+// saturation: at the current trend, the value reaches its limit within the horizon. A signal open stays open while
+// the value is at its limit, within fullMargin of it, though a full value no longer rises: being full is no reason
+// to end. A value at its limit without a trend opens nothing, as a volume kept full on purpose isn't filling.
+func (w *watch) saturation(s *series, x float64) (holds, stays bool, update func(*Signal)) {
 	f := s.forecast
+	full := !math.IsNaN(x) && w.sig.Limit > 0 && x >= w.sig.Limit*(1-fullMargin)
 	if !f.ok {
-		return false, false, func(*Signal) {}
+		if !full {
+			return false, false, func(*Signal) {}
+		}
+		return false, true, func(sig *Signal) {
+			sig.Value, sig.Baseline, sig.Critical = x, w.sig.Limit, true
+			sig.Summary = w.summary(s, fmt.Sprintf("is %s, at its limit of %s: it's full", formatValue(w.sig.Unit, x), formatValue(w.sig.Unit, w.sig.Limit)))
+		}
 	}
-	return f.holds, f.stays, func(sig *Signal) {
+	return f.holds, f.stays || full, func(sig *Signal) {
 		score := float64(w.set.Horizon) / math.Max(float64(f.eta), float64(time.Minute))
 		if score <= sig.Score {
 			return
