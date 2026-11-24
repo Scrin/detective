@@ -169,6 +169,7 @@ func TestParseErrors(t *testing.T) {
 		{"a rule's bad regexp", "suppress: [{ name: x, template: 1, entity: { host: '=~(' }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: entity.host"},
 		{"two rules of one name", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31, reason: r }, { name: x, template: 2, action: quiet, until: 2026-12-31, reason: r }]\n", "x: the name is used twice"},
 		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
+		{"no failover", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], push: { enabled: true, failover: 0s } }\n", "push.failover must be positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := config.Parse([]byte(tc.yaml), ".")

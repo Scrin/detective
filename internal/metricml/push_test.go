@@ -65,12 +65,13 @@ func TestPushTakes(t *testing.T) {
 		t.Errorf("batch %+v: want h1 and h2 at %s, without the replica label", batch, now)
 	}
 
-	// Replica a goes silent; within the failover b is still refused, then it takes over.
-	_, c = p.take(now.Add(20*time.Second), remotewrite.Request{Series: []remotewrite.Series{rw(labels("h1", "b"), at(scraped.Add(time.Minute), 1))}})
+	// Replica a goes silent; a minute on, within the failover (90 s), b is still refused, as a replica scraping once
+	// a minute may be silent for most of one; then it takes over.
+	_, c = p.take(now.Add(time.Minute), remotewrite.Request{Series: []remotewrite.Series{rw(labels("h1", "b"), at(scraped.Add(time.Minute), 1))}})
 	if c.Samples[PushOtherReplica] != 1 {
 		t.Errorf("within the failover: %+v", c)
 	}
-	batch, c = p.take(now.Add(time.Minute), remotewrite.Request{Series: []remotewrite.Series{
+	batch, c = p.take(now.Add(2*time.Minute), remotewrite.Request{Series: []remotewrite.Series{
 		rw(labels("h1", "b"), at(scraped.Add(time.Minute), 1), remotewrite.Sample{Value: math.Float64frombits(remotewrite.StaleNaN), Timestamp: scraped.Add(2 * time.Minute).UnixMilli()}),
 	}})
 	if c.Failovers != 1 || c.Samples[PushAccepted] != 1 || c.Samples[PushStale] != 1 || len(batch) != 1 || !batch[0].Points[0].T.Equal(now.Add(time.Minute)) {
@@ -113,8 +114,8 @@ func TestPushPairsHalves(t *testing.T) {
 }
 
 // TestPushMatchesPull: after the same warm start, samples pushed at their scrape times, from two replicas of which
-// one is taken and the other takes over midway, give the same signals as the same samples read each evaluation, and
-// the wall shows them between evaluations.
+// one is taken and the other takes over midway (losing the step within the failover, as the store's HA deduplication
+// would), give the same signals as the same samples read each evaluation, and the wall shows them between evaluations.
 func TestPushMatchesPull(t *testing.T) {
 	fault := t0.Add(56 * time.Hour)
 	live := func(push *PushOptions) *Live {
@@ -134,7 +135,7 @@ func TestPushMatchesPull(t *testing.T) {
 	}
 	pulled, pushed := live(nil), live(&PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"})
 	var pullSignals, pushSignals []detect.Signal
-	lit := false
+	lit, failovers := false, 0
 	for step := fault.Add(-time.Hour + time.Minute); !step.After(fault.Add(4 * time.Hour)); step = step.Add(time.Minute) {
 		res, err := pulled.Evaluate(t.Context(), step)
 		if err != nil {
@@ -159,7 +160,8 @@ func TestPushMatchesPull(t *testing.T) {
 				req.Series = append(req.Series, rw([]string{"__name__", "queue_depth", "host", h, "job", "app", "__replica__", r}, at(scraped, v)))
 			}
 		}
-		b, _ := pushed.Take(scraped.Add(2*time.Second), req)
+		b, c := pushed.Take(scraped.Add(2*time.Second), req)
+		failovers += c.Failovers
 		pushed.Feed(b)
 		if step.Equal(fault.Add(10 * time.Minute)) {
 			// Between evaluations, the wall shows the fault as the samples came.
@@ -184,6 +186,9 @@ func TestPushMatchesPull(t *testing.T) {
 	}
 	if !lit {
 		t.Error("the wall didn't show the fault between evaluations")
+	}
+	if failovers != 1 {
+		t.Errorf("%d failovers, want 1: b taking over once a is silent past the failover", failovers)
 	}
 }
 

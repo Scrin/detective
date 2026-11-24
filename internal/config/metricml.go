@@ -39,12 +39,14 @@ type MetricML struct {
 
 // MetricMLPush is how the learned models take pushed series: whether they do, the labels telling the replicas of an
 // HA pair apart (the replica's samples are taken from one replica of each cluster, and the replica label left out of
-// the series, as the metrics store's HA deduplication does), and how many series at most.
+// the series, as the metrics store's HA deduplication does), how long the taken replica may be silent before
+// another's are taken, and how many series at most.
 type MetricMLPush struct {
-	Enabled      bool   `yaml:"enabled"`
-	ClusterLabel string `yaml:"cluster_label"`
-	ReplicaLabel string `yaml:"replica_label"`
-	MaxSeries    int    `yaml:"max_series"`
+	Enabled      bool           `yaml:"enabled"`
+	ClusterLabel string         `yaml:"cluster_label"`
+	ReplicaLabel string         `yaml:"replica_label"`
+	Failover     model.Duration `yaml:"failover"`
+	MaxSeries    int            `yaml:"max_series"`
 }
 
 // metricmlTrainWindow is the models' training window: a restart restores the intervals that ended within it, so
@@ -78,7 +80,7 @@ func DefaultMetricML() MetricML {
 		},
 		CloseAfter:          model.Duration(30 * time.Minute),
 		MaxCandidatesPerDay: 10,
-		Push:                MetricMLPush{MaxSeries: 20000},
+		Push:                MetricMLPush{MaxSeries: 20000, Failover: model.Duration(90 * time.Second)},
 		KeepIntervals:       model.Duration(30 * 24 * time.Hour),
 	}
 }
@@ -96,6 +98,9 @@ func (m *MetricML) validate() error {
 		errs = append(errs, errors.New("push.cluster_label needs replica_label: the cluster label only groups the replicas the replica label tells apart"))
 	case m.Push.MaxSeries < 0:
 		errs = append(errs, errors.New("push.max_series must not be negative (0 means no cap)"))
+	}
+	if m.Push.Failover <= 0 {
+		errs = append(errs, errors.New("push.failover must be positive, such as 90s: longer than a replica's longest silence between requests"))
 	}
 	if len(m.Selectors) == 0 {
 		errs = append(errs, errors.New("selectors: at least one is needed, such as '{job=\"node-exporter\"}'"))

@@ -140,7 +140,9 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
 	var push *metricml.PushOptions
 	if mc.Push.Enabled {
-		push = &metricml.PushOptions{ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, MaxSeries: mc.Push.MaxSeries}
+		push = &metricml.PushOptions{
+			ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, Failover: time.Duration(mc.Push.Failover), MaxSeries: mc.Push.MaxSeries,
+		}
 		for _, s := range mc.Selectors {
 			sel, err := metricml.ParseSelector(s)
 			if err != nil {

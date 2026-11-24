@@ -32,7 +32,9 @@ type PushOptions struct {
 	Selectors                  []Selector
 	ClusterLabel, ReplicaLabel string
 	MaxSeries                  int
-	// Failover is how long an elected replica may be silent before another takes over; 0 is 30 s, as Mimir's.
+	// Failover is how long an elected replica may be silent before another takes over; 0 is 90 s. It must be longer
+	// than a replica's longest silence between requests, or the replicas take turns, and a counter's rate jumps at
+	// each turn, as they scrape at different moments.
 	Failover time.Duration
 }
 
@@ -91,7 +93,7 @@ const forget = 15 * time.Minute
 
 func newPusher(o PushOptions, step time.Duration, types map[string]string) *pusher {
 	if o.Failover <= 0 {
-		o.Failover = 30 * time.Second
+		o.Failover = 90 * time.Second
 	}
 	return &pusher{
 		o: o, step: step, types: types, elected: map[string]*replica{}, last: map[string]time.Time{},
