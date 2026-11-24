@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -216,6 +217,105 @@ func TestLastingChangeEndsAfterSixHours(t *testing.T) {
 	}
 	if end := res.Closed[len(res.Closed)-1].End; end.After(settled) {
 		t.Errorf("the last deviation ended at %s, want by %s", end, settled)
+	}
+}
+
+// TestSettledLevelStaysQuiet: a level that stays, after settling, isn't reported again the next morning, though it
+// falls within the usual range at night, when a nightly job used to reach it; once the series is really back, at
+// its old pattern for an hour, the same step is reported when it comes again.
+func TestSettledLevelStaysQuiet(t *testing.T) {
+	step, back, again := day.Add(10*time.Hour), day.Add(36*time.Hour), day.Add(58*time.Hour)
+	old := func(t time.Time) float64 {
+		if t.In(helsinki).Hour() < 4 {
+			return 3 // the nightly job
+		}
+		return 1
+	}
+	src := synth{"level": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if (!t.Before(step) && t.Before(back)) || !t.Before(again) {
+			return 3, true
+		}
+		return old(t), true
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("level", config.DetectorDeviation)}, day, day.Add(72*time.Hour))
+	var starts []time.Time
+	for _, sig := range res.Opened {
+		starts = append(starts, sig.Start)
+	}
+	if len(starts) != 2 || starts[0].Before(step) || starts[0].After(step.Add(30*time.Minute)) ||
+		starts[1].Before(again) || starts[1].After(again.Add(30*time.Minute)) {
+		t.Errorf("deviations started at %v, want once after the step at %s and once after it came again at %s", starts, step, again)
+	}
+	if !slices.Contains(res.SeriesEvents, detect.SeriesSettled) || !slices.Contains(res.SeriesEvents, detect.SeriesRearmed) {
+		t.Errorf("series events = %v, want it settling and, once back, re-armed", res.SeriesEvents)
+	}
+}
+
+// TestKeptLevelIsntReportedEachMorning: a series busy most of the day and quiet in the mornings steps up, which is
+// reported, and then keeps a level that's usual most of the day but not in the quiet mornings. It isn't reported
+// again each morning: it's the level its last deviation began. A series that's quiet every night but doesn't quiet
+// down one night is reported: its level was usual when it began.
+func TestKeptLevelIsntReportedEachMorning(t *testing.T) {
+	step := day.Add(14 * time.Hour)
+	stepped := synth{"mem": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		switch h := t.In(helsinki).Hour(); {
+		case !t.Before(step) && t.Before(step.Add(40*time.Minute)):
+			return 2.3, true
+		case !t.Before(step):
+			return 1.5, true
+		case h >= 8 && h < 12:
+			return 1, true
+		default:
+			return 1.6, true
+		}
+	}}}}
+	res, _ := run(t, stepped, []config.Signal{signal("mem", config.DetectorDeviation)}, day, day.Add(96*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Start.Before(step) || res.Opened[0].Start.After(step.Add(15*time.Minute)) {
+		var starts []time.Time
+		for _, sig := range res.Opened {
+			starts = append(starts, sig.Start)
+		}
+		t.Errorf("deviations started at %v, want only the step at %s", starts, step)
+	}
+	if !slices.ContainsFunc(res.HeldBack, func(n detect.NearMiss) bool { return n.Reason == detect.HeldLasting }) {
+		t.Errorf("held back %+v, want the mornings held back as a kept level", res.HeldBack)
+	}
+
+	awake := day.Add(48 * time.Hour)
+	undipped := synth{"cpu": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		if t.In(helsinki).Hour() < 6 && (t.Before(awake) || !t.Before(awake.Add(6*time.Hour))) {
+			return 0.5, true
+		}
+		return 1.6, true
+	}}}}
+	res, _ = run(t, undipped, []config.Signal{signal("cpu", config.DetectorDeviation)}, day, day.Add(72*time.Hour))
+	if len(res.Opened) != 1 || res.Opened[0].Start.Before(awake) || res.Opened[0].Start.After(awake.Add(30*time.Minute)) {
+		t.Errorf("opened %+v, want the night it didn't quiet down, from %s", res.Opened, awake)
+	}
+}
+
+// TestKeptLevelThatGrowsIsReported: a leak on a series whose usual range is wide most of the day and narrow in its
+// quiet mornings, rising a tenth a day: once it's far enough past the mornings' usual range to be reported, it's
+// reported again the next morning, grown past what was reported, not held back as a kept level.
+func TestKeptLevelThatGrowsIsReported(t *testing.T) {
+	leak := day.Add(20 * time.Hour)
+	src := synth{"mem": {{labels: hostA, f: func(t time.Time) (float64, bool) {
+		switch h := t.In(helsinki).Hour(); {
+		case !t.Before(leak):
+			return 1.2 + 0.1*t.Sub(leak).Hours()/24, true
+		case h >= 8 && h < 12:
+			return 1, true
+		default:
+			return 1.6, true
+		}
+	}}}}
+	res, _ := run(t, src, []config.Signal{signal("mem", config.DetectorDeviation)}, day, day.Add(96*time.Hour))
+	days := map[string]bool{}
+	for _, sig := range res.Opened {
+		days[sig.Start.Format("01-02")] = true
+	}
+	if len(days) < 2 {
+		t.Errorf("deviations started on %v, want the leak reported again on a later morning, grown", slices.Sorted(maps.Keys(days)))
 	}
 }
 

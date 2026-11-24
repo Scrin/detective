@@ -267,6 +267,7 @@ type NearMiss struct{ Detector, Reason string }
 // Why a near miss didn't hold.
 const (
 	HeldSettled      = "settled"       // the series settled at a new level, and deviation re-arms after an hour back
+	HeldLasting      = "lasting"       // deviation: the series has kept this level for the last six hours
 	HeldTooSmall     = "too_small"     // the change is below min_delta or min_relative
 	HeldUsualPattern = "usual_pattern" // shift: the new level is within the usual daily pattern
 	HeldInconsistent = "inconsistent"  // shift: the last half hour wasn't consistently past the old level
@@ -410,13 +411,17 @@ func (e *Engine) KeepActive(keep func(Signal) bool) []Signal {
 	var kept []Signal
 	for _, w := range e.watches {
 		for _, s := range w.series {
-			for _, c := range s.conds {
+			for det, c := range s.conds {
 				switch {
 				case c.active == nil:
 				case keep(*c.active):
 					kept = append(kept, *c.active)
 				default:
 					c.active, c.run, c.quiet = nil, 0, 0
+					if det == config.DetectorDeviation {
+						// Its episode goes with it: a level it began, forgotten, wasn't reported.
+						s.episode, s.lastDeviant = time.Time{}, time.Time{}
+					}
 				}
 			}
 		}

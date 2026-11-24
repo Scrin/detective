@@ -296,7 +296,7 @@ template, but Ansible and Helm would take them for their own.
 
 | Detector | Opens a signal when | Needs |
 |---|---|---|
-| `deviation` | the value is far outside its usual range at this time of day | |
+| `deviation` | the value is far outside its usual range at this time of day, and isn't a level the series has kept since its last deviation began: a level reported once isn't reported again at every hour the usual range is narrower | |
 | `shift` | the value moved to a new level and stayed there | |
 | `saturation` | the value is forecast to reach `limit` within `detect.horizon`, by a line fitted over the last 6 or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught | `limit` |
 | `absence` | a series that reported steadily for a day stops | |

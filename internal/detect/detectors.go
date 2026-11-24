@@ -156,7 +156,7 @@ func (w *watch) step(ctx context.Context, s *series, t time.Time, x float64, res
 		var update func(*Signal)
 		switch det {
 		case config.DetectorDeviation:
-			holds, stays, update = w.deviation(s, x)
+			holds, stays, update = w.deviation(s, x, t)
 			if s.settled {
 				if stays {
 					s.normal = 0
@@ -235,7 +235,7 @@ func (w *watch) nearMiss(ctx context.Context, s *series, det string, t time.Time
 	}
 	reason, why := "", ""
 	if !holds && !active {
-		reason, why = w.heldBack(s, det, x)
+		reason, why = w.heldBack(s, det, x, t)
 	}
 	if reason == "" {
 		delete(s.held, det)
@@ -262,7 +262,7 @@ func (w *watch) nearMiss(ctx context.Context, s *series, det string, t time.Time
 // heldBack says why a series that crossed a detector's threshold doesn't hold, as one of the Held constants and in
 // words, or "" twice when it didn't cross it. It mirrors deviation's and shift's conditions, for metrics and the log
 // only.
-func (w *watch) heldBack(s *series, det string, x float64) (reason, why string) {
+func (w *watch) heldBack(s *series, det string, x float64, at time.Time) (reason, why string) {
 	t := w.set.Threshold
 	switch det {
 	case config.DetectorDeviation:
@@ -275,6 +275,9 @@ func (w *watch) heldBack(s *series, det string, x float64) (reason, why string) 
 		}
 		if s.settled {
 			return HeldSettled, "it settled at a new level, and re-arms after an hour back in its usual range"
+		}
+		if w.lasted(s, x, z, edge, at) {
+			return HeldLasting, "it has kept this level since its last deviation began"
 		}
 		if !w.bigEnough(x, edge, 1) {
 			return HeldTooSmall, fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, edge), w.sig.MinDelta, w.sig.MinRelative)
@@ -401,15 +404,15 @@ func (w *watch) directionOK(z float64) bool {
 	return z != 0
 }
 
-// deviation: the value is far from what's usual at this time of day.
-func (w *watch) deviation(s *series, x float64) (holds, stays bool, update func(*Signal)) {
+// deviation: the value is far from what's usual at this time of day, and not a level kept since the last deviation.
+func (w *watch) deviation(s *series, x float64, at time.Time) (holds, stays bool, update func(*Signal)) {
 	if !s.base.ok || math.IsNaN(x) {
 		return false, false, func(*Signal) {}
 	}
 	z, edge := w.z(s.base, x)
 	t := w.set.Threshold
 	ok := w.directionOK(z)
-	holds = ok && math.Abs(z) >= t && w.bigEnough(x, edge, 1)
+	holds = ok && math.Abs(z) >= t && w.bigEnough(x, edge, 1) && !w.lasted(s, x, z, edge, at)
 	stays = ok && math.Abs(z) >= t/2 && w.bigEnough(x, edge, 0.5)
 	return holds, stays, func(sig *Signal) {
 		if math.Abs(z) <= sig.Score {
@@ -423,6 +426,32 @@ func (w *watch) deviation(s *series, x float64) (holds, stays bool, update func(
 		sig.Summary = w.summary(s, fmt.Sprintf("is %s, %.1fσ %s of %s at this time of day",
 			formatValue(w.sig.Unit, x), math.Abs(z), dir, formatValue(w.sig.Unit, edge)))
 	}
+}
+
+// lasted reports whether x, past the usual range's edge, continues a level the series has kept since its last
+// deviation began: never back since then past the edge it's past now, by as much as keeps a deviation open, and x
+// no further than that deviation went while it was reported, by more than a spread. Deviation compares with the
+// usual range at this time of day, which changes through the day, so a level that stayed would fall within it at
+// some hours and come out of it at others, such as each morning if the old days were quiet then; that level was
+// reported when it began. A level that began within the usual range, such as a busy day's that doesn't drop at night
+// as usual, didn't start with a deviation, so it's reported; and one that grows past what was reported, such as a
+// leak, is reported again.
+func (w *watch) lasted(s *series, x, z, edge float64, at time.Time) bool {
+	if s.episode.IsZero() || s.lastDeviant.Before(s.episode) {
+		return false
+	}
+	to := at.Add(-w.set.HistoryStep)
+	since, reported := s.hist.values(s.episode, to), s.hist.values(s.episode, s.lastDeviant)
+	if len(since) == 0 || len(reported) == 0 || s.hist.coverage(s.episode, to) < 0.8 {
+		return false
+	}
+	t := w.set.Threshold
+	if z > 0 {
+		f := w.floor(s.base.hi)
+		return (slices.Min(since)-edge)/f >= t/2 && x <= slices.Max(reported)+f
+	}
+	f := w.floor(s.base.lo)
+	return (edge-slices.Max(since))/f >= t/2 && x >= slices.Min(reported)-f
 }
 
 func (w *watch) shiftAt(s *series, t time.Time) shiftState {
