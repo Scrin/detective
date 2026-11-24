@@ -148,15 +148,22 @@ func (m *Model) levelRatio(x, margin, relFloor, countK float64, rule Rule) float
 	default:
 		return 0
 	}
+	pad := m.levelPad(lo, hi, margin, relFloor, countK)
+	if pad <= 0 {
+		return ratioCap
+	}
+	return min(beyond/pad, ratioCap)
+}
+
+// levelPad is the tolerance levelRatio allows around the range lo to hi: a value counts as outside the range only
+// this far beyond it.
+func (m *Model) levelPad(lo, hi, margin, relFloor, countK float64) float64 {
 	level := max(math.Abs(lo), math.Abs(hi))
 	pad := max(margin*(hi-lo), relFloor*level)
 	if m.Integer && countK > 0 {
 		pad = max(pad, countK*math.Sqrt(level))
 	}
-	if pad <= 0 {
-		return ratioCap
-	}
-	return min(beyond/pad, ratioCap)
+	return pad
 }
 
 // ratioCap caps the ratios reported, so a value off a constant series reads as very far, not infinite.

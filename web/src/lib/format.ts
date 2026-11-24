@@ -71,6 +71,12 @@ const numbers = new Intl.NumberFormat('en-GB', { maximumSignificantDigits: 3 })
 /** A signal's value, to three significant digits: "0.972", "120", "17,700". */
 export const formatNumber = (v: number) => numbers.format(v)
 
+// en-US's abbreviations, as en-GB's lower-case m reads as metres.
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 })
+
+/** A number in a few characters, for a chart's labels: "638M", "1.23B", "0.0412". */
+export const formatCompact = (v: number) => compact.format(v)
+
 const counts = new Intl.NumberFormat('en-GB')
 
 /** "17,676" */

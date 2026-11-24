@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import type { JuryModel, JuryView } from '../api/types'
-import { formatClock, formatNumber } from '../lib/format'
+import { formatClock, formatCompact, formatNumber } from '../lib/format'
+import { seriesLink } from '../lib/series'
 import { decided, levelCount, shapeCount } from '../lib/verdict'
 import HowModelsDecide from './HowModelsDecide'
 
@@ -19,6 +21,12 @@ const rim = 250
 const barAt = hub + 4 + (rim - hub - 4) / gaugeMax
 
 const tapeColours: Record<string, string> = { c: '#1e293b', k: '#f59e0b', l: '#d946ef', b: '#f43f5e' }
+const tapeLegend: [string, string][] = [
+  ['c', 'calm'],
+  ['k', 'shape'],
+  ['l', 'level'],
+  ['b', 'both'],
+]
 
 function polar(r: number, deg: number): [number, number] {
   const a = (deg * Math.PI) / 180
@@ -191,49 +199,171 @@ function Fan({ view }: { view: JuryView }) {
   )
 }
 
-function Sparkline({ view }: { view: JuryView }) {
+/** The models' ranges merged where they overlap, lowest first, with how many models each holds. */
+export function rangeGroups(models: JuryModel[]): { lo: number; hi: number; n: number }[] {
+  const out: { lo: number; hi: number; n: number }[] = []
+  for (const m of [...models].sort((a, b) => a.lo - b.lo)) {
+    const last = out[out.length - 1]
+    if (last && m.lo <= last.hi) {
+      last.hi = Math.max(last.hi, m.hi)
+      last.n++
+    } else {
+      out.push({ lo: m.lo, hi: m.hi, n: 1 })
+    }
+  }
+  return out
+}
+
+const span = (lo: number, hi: number) => (lo === hi ? formatCompact(lo) : `${formatCompact(lo)}–${formatCompact(hi)}`)
+
+// LevelChart: the series over its training window against every model's usual range, each shaded faintly, so they
+// darken where more models agree, with the margin the level check allows around it fainter still; the trial's start
+// marked; the axis' ends, the value now and, on hover, any sample labelled. The level check asks whether the value is
+// beyond every range's margin, which this shows as a line clear of all the shading.
+function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
+  const [hover, setHover] = useState<number>()
+  const pts = view.values
+  if (pts.length < 2) return null
   const w = 600
-  const h = 64
-  const xs = view.values.map((p) => p.x)
-  if (xs.length < 2) return null
-  const lo = Math.min(...xs, view.band[0])
-  const hi = Math.max(...xs, view.band[1])
-  const span = hi - lo || 1
-  const y = (v: number) => h - 4 - ((v - lo) / span) * (h - 8)
-  const step = w / (xs.length - 1)
-  const d = xs.map((v, i) => `${i ? 'L' : 'M'} ${(i * step).toFixed(1)} ${y(v).toFixed(1)}`).join(' ')
+  const h = 100
+  const xs = pts.map((p) => p.x)
+  const floor = Math.min(...xs, ...view.models.map((m) => m.lo))
+  let lo = Math.min(floor, ...view.models.map((m) => m.tol_lo))
+  let hi = Math.max(...xs, ...view.models.map((m) => m.tol_hi))
+  const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.05 || 1
+  // Padding gives the line room, and the margins are drawn, but a series that can't go negative stays above 0.
+  lo = floor >= 0 ? Math.max(0, lo - pad) : lo - pad
+  hi += pad
+  const t0 = Date.parse(pts[0]!.t)
+  const t1 = Date.parse(pts[pts.length - 1]!.t)
+  const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * w
+  const y = (v: number) => h - ((v - lo) / (hi - lo)) * h
+  const pct = (v: number) => `${((y(v) / h) * 100).toFixed(1)}%`
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'} ${x(Date.parse(p.t)).toFixed(1)} ${y(p.x).toFixed(1)}`).join(' ')
   const unusual = view.verdict.kmeans || view.verdict.level
-  const tone = unusual ? '#f59e0b' : '#60a5fa'
+  const since = view.since ? Date.parse(view.since) : NaN
+  const trial = since >= t0 && since <= t1 ? x(since) : undefined
+  const now = pts[pts.length - 1]!
+  const shown = hover === undefined ? undefined : pts[hover]
+  const groups = rangeGroups(view.models)
   return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      className="h-16 w-full"
-      preserveAspectRatio="none"
-      aria-label="the newest values against the usual range"
-    >
-      <defs>
-        <linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor={tone} stopOpacity={0.25} />
-          <stop offset="1" stopColor={tone} stopOpacity={0} />
-        </linearGradient>
-      </defs>
-      <rect
-        x={0}
-        y={y(view.band[1])}
-        width={w}
-        height={Math.max(1, y(view.band[0]) - y(view.band[1]))}
-        fill="#14b8a6"
-        opacity={0.12}
-      />
-      <path d={`${d} L ${w} ${h} L 0 ${h} Z`} fill="url(#spark-fill)" />
-      <path
-        d={d}
-        fill="none"
-        stroke={unusual ? '#fbbf24' : '#93c5fd'}
-        strokeWidth={1.5}
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
+    <figure className="space-y-1">
+      <div className="flex">
+        <div className="relative w-10 shrink-0 text-right text-[10px] text-slate-500">
+          <span className="absolute top-0 right-1.5">{formatCompact(hi)}</span>
+          <span className="absolute right-1.5 bottom-0">{formatCompact(lo)}</span>
+        </div>
+        <div
+          className="relative min-w-0 flex-1"
+          onMouseMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))
+            const at = t0 + f * (t1 - t0)
+            let best = 0
+            pts.forEach((p, i) => {
+              if (Math.abs(Date.parse(p.t) - at) < Math.abs(Date.parse(pts[best]!.t) - at)) best = i
+            })
+            setHover(best)
+          }}
+          onMouseLeave={() => setHover(undefined)}
+        >
+          <svg
+            viewBox={`0 0 ${w} ${h}`}
+            className="h-24 w-full"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`its values over ${hoursAgo(now.t, pts[0]!.t)}, ${formatCompact(now.x)} now, against ${view.models.length} usual ranges: ${groups.map((g) => span(g.lo, g.hi)).join(', ')}`}
+          >
+            {view.models.map((m, i) => (
+              <g key={i}>
+                <rect
+                  x={0}
+                  y={y(m.tol_hi)}
+                  width={w}
+                  height={Math.max(0.75, y(m.tol_lo) - y(m.tol_hi))}
+                  fill="#14b8a6"
+                  opacity={0.035}
+                />
+                <rect
+                  x={0}
+                  y={y(m.hi)}
+                  width={w}
+                  height={Math.max(0.75, y(m.lo) - y(m.hi))}
+                  fill="#14b8a6"
+                  opacity={0.09}
+                />
+              </g>
+            ))}
+            {trial !== undefined && (
+              <line
+                x1={trial}
+                x2={trial}
+                y1={0}
+                y2={h}
+                stroke="#fb7185"
+                strokeDasharray="3 3"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            <path
+              d={d}
+              fill="none"
+              stroke={unusual ? '#fbbf24' : '#93c5fd'}
+              strokeWidth={1.5}
+              vectorEffect="non-scaling-stroke"
+            />
+            {shown && (
+              <line
+                x1={x(Date.parse(shown.t))}
+                x2={x(Date.parse(shown.t))}
+                y1={0}
+                y2={h}
+                stroke="#cbd5e1"
+                strokeOpacity={0.5}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </svg>
+          {trial !== undefined && (
+            <span
+              className="pointer-events-none absolute top-0 text-[10px] text-rose-300"
+              style={{ left: `calc(${((trial / w) * 100).toFixed(1)}% + 3px)` }}
+            >
+              on trial
+            </span>
+          )}
+          {shown && (
+            <span className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 rounded bg-slate-900/90 px-1.5 font-mono text-[11px] text-slate-100 ring-1 ring-slate-700">
+              {formatClock(shown.t, tz)} · {formatNumber(shown.x)}
+            </span>
+          )}
+        </div>
+        <div className="relative w-16 shrink-0">
+          <span
+            className="absolute left-1.5 -translate-y-1/2 font-mono text-[11px] whitespace-nowrap text-slate-100"
+            style={{ top: pct(now.x) }}
+          >
+            {formatCompact(now.x)} now
+          </span>
+        </div>
+      </div>
+      <div className="mr-16 ml-10 flex justify-between text-[11px] text-slate-500">
+        <span>{formatClock(pts[0]!.t, tz)}</span>
+        <span>{formatClock(now.t, tz)}</span>
+      </div>
+      <figcaption className="text-[11px] text-slate-400">
+        Usual ranges, each model’s shaded, and lighter around it the margin the check allows:{' '}
+        {groups.slice(0, 3).map((g, i) => (
+          <span key={i}>
+            {i > 0 && ', '}
+            <span className="font-mono text-slate-300">{span(g.lo, g.hi)}</span> ({g.n} {g.n === 1 ? 'model' : 'models'}
+            )
+          </span>
+        ))}
+        {groups.length > 3 && ` and ${groups.length - 3} more`}
+        {!view.level_on && '; the level check counts once the models span a day'}.
+      </figcaption>
+    </figure>
   )
 }
 
@@ -275,7 +405,13 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
         </span>
       </div>
       <div>
-        <div className="font-mono text-lg break-all text-slate-50">{view.family}</div>
+        <Link
+          to={seriesLink(view.key)}
+          className="font-mono text-lg break-all text-slate-50 underline decoration-slate-600 underline-offset-4 hover:text-violet-200 hover:decoration-violet-300"
+          title="This series in detail"
+        >
+          {view.family}
+        </Link>
         <div className="flex flex-wrap gap-x-3 text-xs text-slate-400">
           <span>{view.entity}</span>
           <span className="text-slate-500">{view.kind}</span>
@@ -303,9 +439,16 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
         <span>level: {levelCount(v, view.models.length, view.level_on)}</span>
       </div>
       <div>
-        <div className="mb-1 flex justify-between text-[11px] text-slate-500">
+        <div className="mb-1 flex flex-wrap justify-between gap-x-3 text-[11px] text-slate-500">
           <span>its last {view.tape.length} samples, a column each</span>
-          <span>usual range shaded</span>
+          <span className="flex gap-2.5" aria-label="what each column's colour means">
+            {tapeLegend.map(([c, label]) => (
+              <span key={c} className="flex items-center gap-1">
+                <span className="inline-block size-2 rounded-sm" style={{ background: tapeColours[c] }} />
+                {label}
+              </span>
+            ))}
+          </span>
         </div>
         <svg
           viewBox={`0 0 ${Math.max(view.tape.length, 1) * 6} 14`}
@@ -325,7 +468,9 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
             />
           ))}
         </svg>
-        <Sparkline view={view} />
+        <div className="mt-2">
+          <LevelChart view={view} tz={tz} />
+        </div>
       </div>
     </section>
   )

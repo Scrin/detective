@@ -706,6 +706,19 @@ func TestWallAndJury(t *testing.T) {
 	if j, ok := d.Jury(at, w.Frame.Layout, 1); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
 		t.Errorf("pinned on h2: %+v", j)
 	}
+	// Each model's tolerance edges are where its level check starts counting a value as outside its range.
+	cfg := trimmedConfig()
+	s := d.series[labelKey(gauge("h2"), "queue_depth")]
+	j, _ := d.Jury(at, w.Frame.Layout, 1)
+	for i, jm := range j.Models {
+		m := s.models[i]
+		in, out := jm.TolHi-1e-9*max(1, jm.TolHi), jm.TolHi+1e-9*max(1, jm.TolHi)
+		if !(jm.TolLo < jm.Lo && jm.TolHi > jm.Hi) ||
+			m.levelRatio(in, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata) >= 1 ||
+			m.levelRatio(out, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata) < 1 {
+			t.Errorf("model %d: tolerance %v–%v around %v–%v doesn't match the level check", i, jm.TolLo, jm.TolHi, jm.Lo, jm.Hi)
+		}
+	}
 	if j, ok := d.Jury(at, w.Frame.Layout+1, 1); !ok || j.Why != "tour" {
 		t.Errorf("with an old layout and nothing lit: %+v, want a tour", j)
 	}

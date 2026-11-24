@@ -197,7 +197,8 @@ type JuryView struct {
 	// LevelOn is whether the models cover enough time for the level check to count.
 	LevelOn bool        `json:"level_on"`
 	Verdict JuryVerdict `json:"verdict"`
-	// Values are the newest values, oldest first, against Band, the newest model's usual range.
+	// Values are its values over its training window, oldest first, which the models' ranges are drawn against;
+	// Band is the newest model's range.
 	Values []JuryPoint `json:"values"`
 	Band   [2]float64  `json:"band"`
 	// Tape is the newest scored samples' bits, oldest first: c calm, k k-means, l level, b both.
@@ -208,7 +209,8 @@ type JuryView struct {
 }
 
 // JuryModel is one model's vote on the newest sample: its distance against its bar (1 is the bar), or that it
-// abstains, being flat; and how far the value is outside its range, against its tolerance.
+// abstains, being flat; and how far the value is outside its range, against its tolerance. TolLo and TolHi are the
+// range with that tolerance: the level check counts a value as outside the range only at or beyond them.
 type JuryModel struct {
 	From     time.Time `json:"from"`
 	To       time.Time `json:"to"`
@@ -217,6 +219,8 @@ type JuryModel struct {
 	Level    float64   `json:"level"`
 	Lo       float64   `json:"lo"`
 	Hi       float64   `json:"hi"`
+	TolLo    float64   `json:"tol_lo"`
+	TolHi    float64   `json:"tol_hi"`
 }
 
 // JuryVerdict is what the models found together: the bits, and how many voted and agreed.
@@ -235,9 +239,6 @@ type JuryPoint struct {
 	T time.Time `json:"t"`
 	X float64   `json:"x"`
 }
-
-// juryValues is how many of the newest values the jury shows.
-const juryValues = 120
 
 // Jury returns the jury on the series at pixel in the layout version, when that's the current one and the pixel is
 // in it; otherwise the series lit furthest beyond its bar, or with none lit a calm one, a different one each minute.
@@ -293,7 +294,8 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 		vec = newest(s.recent)
 	}
 	for _, m := range s.models {
-		jm := JuryModel{From: m.From, To: m.To, Lo: m.Lo, Hi: m.Hi, Abstains: true}
+		pad := m.levelPad(m.Lo, m.Hi, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK)
+		jm := JuryModel{From: m.From, To: m.To, Lo: m.Lo, Hi: m.Hi, TolLo: m.Lo - pad, TolHi: m.Hi + pad, Abstains: true}
 		if haveVec {
 			r, ok := m.shapeRatio(m.nearest(vec), cfg.BitThreshold, RuleNetdata)
 			jm.Abstains, jm.Ratio = !ok, min(r, ratioCap)
@@ -310,7 +312,7 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 		}
 		v.Models = append(v.Models, jm)
 	}
-	for i := max(0, s.win.len()-juryValues); i < s.win.len(); i++ {
+	for i := range s.win.len() {
 		at, x := s.win.at(i)
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})
 	}

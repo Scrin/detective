@@ -671,8 +671,9 @@ export interface JuryView {
   /** Whether the models span enough time for the level check to count. */
   level_on: boolean
   verdict: { kmeans: boolean; level: boolean; voters: number; agree: number; level_agree: number }
-  /** The newest values, oldest first, against band, the newest model's usual range. */
+  /** Its values over its training window, oldest first, which the models' ranges are drawn against. */
   values: { t: string; x: number }[]
+  /** The newest model's range. */
   band: [number, number]
   /** The newest scored samples' bits, oldest first: c calm, k k-means, l level, b both. */
   tape: string
@@ -689,6 +690,9 @@ export interface JuryModel {
   level: number
   lo: number
   hi: number
+  /** The range with the margin the level check allows: a value counts as outside the range only at or beyond these. */
+  tol_lo: number
+  tol_hi: number
 }
 
 /** The learned models at a glance: totals, series by state and kind, every family, the series anomalous now. */
