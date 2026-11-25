@@ -935,3 +935,54 @@ func TestSizes(t *testing.T) {
 		t.Errorf("a window slot is %d bytes, want 8: 361 of them a series", n)
 	}
 }
+
+// manySeries is a world of n series with a point at every step, recording the ranges read.
+type manySeries struct {
+	n      int
+	ranges *[][2]time.Time
+}
+
+func (w manySeries) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	*w.ranges = append(*w.ranges, [2]time.Time{start, end})
+	out := make([]query.Series, w.n)
+	for i := range out {
+		out[i].Labels = map[string]string{"__name__": "x", "i": strconv.Itoa(i)}
+		for t := start; !t.After(end); t = t.Add(step) {
+			out[i].Points = append(out[i].Points, query.Point{T: t, V: 1})
+		}
+	}
+	return out, nil
+}
+
+// TestReadAheadSlices: history is read in slices that together cover it, each once: the first an hour at most, to
+// count the series; then the chunk for a few series, and fewer steps for many, about sliceBudget points a slice.
+func TestReadAheadSlices(t *testing.T) {
+	for _, tc := range []struct {
+		n         int
+		wantSteps int // the slices' steps after the first
+	}{{n: 10, wantSteps: 360}, {n: 20_000, wantSteps: sliceBudget / 20_000}} {
+		var ranges [][2]time.Time
+		o := ReplayOptions{Selectors: []string{"x"}, From: t0, To: t0.Add(12*time.Hour - time.Minute), Step: time.Minute, Chunk: 6 * time.Hour}
+		for c := range readAhead(t.Context(), manySeries{tc.n, &ranges}, o) {
+			if c.err != nil {
+				t.Fatal(c.err)
+			}
+		}
+		next := o.From
+		for i, r := range ranges {
+			steps := int(r[1].Sub(r[0])/time.Minute) + 1
+			switch {
+			case !r[0].Equal(next):
+				t.Fatalf("%d series: slice %d starts at %s, want %s: no gap, no overlap", tc.n, i, r[0], next)
+			case i == 0 && steps != 60:
+				t.Errorf("%d series: the first slice takes %d steps, want an hour's", tc.n, steps)
+			case i > 0 && r[1].Before(o.To) && steps != tc.wantSteps:
+				t.Errorf("%d series: slice %d takes %d steps, want %d", tc.n, i, steps, tc.wantSteps)
+			}
+			next = r[1].Add(time.Minute)
+		}
+		if !next.Equal(o.To.Add(time.Minute)) {
+			t.Errorf("%d series: the slices end at %s, want %s", tc.n, next, o.To)
+		}
+	}
+}

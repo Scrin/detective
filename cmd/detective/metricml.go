@@ -113,7 +113,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	fromFlag := fs.String("from", "", "start, as 2006-01-02 or RFC 3339 (default: 7 days before -to)")
 	toFlag := fs.String("to", "", "end, as 2006-01-02 or RFC 3339 (default: now)")
 	step := fs.Duration("step", 0, "the step history is read at (default: the detected scrape interval)")
-	chunk := fs.Duration("chunk", 2*time.Hour, "how much history one query reads")
+	chunk := fs.Duration("chunk", 2*time.Hour, "the most history one query reads; with many series, less, so a slice of history holds about 2 million points")
 	warmup := fs.Duration("warmup", 48*time.Hour, "the start left out of the counts and signals, while the models fill their rings")
 	var rollups rollupFlags
 	fs.Var(&rollups, "rollup", "when anomalous series open a signal, as settings that differ from the defaults, such as 'share=0.5 min=3 hold=10m after=30m ratio=8'; "+

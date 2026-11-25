@@ -30,7 +30,8 @@ import (
 	"github.com/Scrin/detective/internal/tracing"
 )
 
-// metricmlChunk is how much history one of the models' queries reads, at the warm start or after a pause.
+// metricmlChunk is the most history one of the models' queries reads, at the warm start or after a pause; the warm
+// start reads less at a time with many series (sliceBudget).
 const metricmlChunk = 6 * time.Hour
 
 // mlState is the learned models in the live loop. The warm start runs in the background from the start, so the

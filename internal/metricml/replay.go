@@ -125,14 +125,25 @@ type chunk struct {
 	err        error
 }
 
-// readAhead reads the chunks in order, one ahead of the one being replayed, so reading overlaps the models' work.
-// It stops after an error, or when ctx is done.
+// sliceBudget is how many points one slice of history may hold, all its series together. The warm start and a replay
+// read history a slice at a time, every series' stretch of it, and read the next while they feed one, so they hold
+// two at most: about 64 MB of points each, whatever the number of series. With few series a slice is the chunk; with
+// many, fewer hours. The first slice is an hour at most, to count the series.
+const sliceBudget = 2_000_000
+
+// firstSlice is the longest the first slice may be, before the series are counted.
+const firstSlice = time.Hour
+
+// readAhead reads the slices in order, one ahead of the one being fed, so reading overlaps the models' work, sizing
+// each after its predecessor's points (nextSlice). It stops after an error, or when ctx is done.
 func readAhead(ctx context.Context, src Ranger, o ReplayOptions) <-chan chunk {
-	out := make(chan chunk, 1)
+	out := make(chan chunk) // unbuffered: the slice read waits for the one before it to be fed, no further ahead
 	go func() {
 		defer close(out)
+		maxSteps := max(int(o.Chunk/o.Step), 1)
+		steps := min(max(int(firstSlice/o.Step), 1), maxSteps)
 		for start := o.From; !start.After(o.To); {
-			c := chunk{start: start, end: start.Add(o.Chunk - o.Step)}
+			c := chunk{start: start, end: start.Add(time.Duration(steps-1) * o.Step)}
 			if c.end.After(o.To) {
 				c.end = o.To
 			}
@@ -153,9 +164,24 @@ func readAhead(ctx context.Context, src Ranger, o ReplayOptions) <-chan chunk {
 				return
 			}
 			start = c.end.Add(o.Step)
+			steps = nextSlice(c, o.Step, maxSteps)
 		}
 	}()
 	return out
+}
+
+// nextSlice is how many steps the slice after c may take: sliceBudget points at the rate c had them, at most
+// maxSteps, at least one.
+func nextSlice(c chunk, step time.Duration, maxSteps int) int {
+	points := 0
+	for _, s := range c.series {
+		points += len(s.Points)
+	}
+	if points == 0 {
+		return maxSteps
+	}
+	perStep := max(points/(int(c.end.Sub(c.start)/step)+1), 1)
+	return min(max(sliceBudget/perStep, 1), maxSteps)
 }
 
 // Event is something known to have happened, such as a finding people labelled or an alert, to see whether the

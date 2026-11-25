@@ -488,16 +488,17 @@ protect them: give Detective a container limit of its own, or set `GOMEMLIMIT`.
 
 So the limit doesn't size Detective; the memory it's given does. Without the learned models Detective needs about
 60–100 MB. Each series the learned models take adds about 8 KB while they run. Their warm start needs more for a
-while: it reads 6 hours of every series at a time, and the next 6 while it feeds those, about 23 KB a series at a
-start that restores the saved models and 37 KB at one without them. Give Detective memory for that peak, and the
-limit holds it there. Measured on synthetic series shaped like a typical stack's; labels and scrape intervals move
-the numbers:
+while: it reads history in slices of about 2 million points, all series together (with many series, less than
+`metricml`'s usual 6 hours at a time), and reads the next while it feeds one, so it holds two slices and their series'
+labels besides the models. Give Detective memory for that peak, and the limit holds it there. Measured on synthetic
+series shaped like a typical stack's; labels and scrape intervals move the numbers:
 
-| Series | Running | Warm start, restoring | Warm start, from nothing | Container limit |
-|---|---|---|---|---|
-| 1,000 | ~110 MB | ~125 MB | ~140 MB | 256 MB |
-| 15,000 | ~220 MB | ~450 MB | ~650 MB | 768 MB |
-| 100,000 | ~0.9 GB | ~2.4 GB | ~3.8 GB | 4.5 GB |
+| Series | Running | Warm start | Container limit |
+|---|---|---|---|
+| 1,000 | ~70 MB | ~110 MB | 256 MB |
+| 15,000 | ~180 MB | ~400 MB | 512 MB |
+| 50,000 | ~450 MB | ~900 MB | 1.25 GB |
+| 100,000 | ~0.85 GB | ~1.5 GB | 2 GB |
 
 The Status page says when the heap left after a collection (`go_gc_heap_live_bytes`) passes 80% of the limit, and the
 shipped rule `DetectiveMemoryNearlyFull` alerts on it: take fewer series (`metricml.push.max_series`,
