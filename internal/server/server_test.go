@@ -40,11 +40,12 @@ type fakeAPI struct {
 	streamErr error
 }
 
-func (a *fakeAPI) MetricMLStream(ctx context.Context, version, pinLayout, pixel int, out server.EventWriter) error {
+func (a *fakeAPI) MetricMLStream(ctx context.Context, version int, pin server.JuryPin, out server.EventWriter) error {
 	if a.streamErr != nil {
 		return a.streamErr
 	}
-	if err := out.Event("wall", map[string]int{"layout": version, "pin_layout": pinLayout, "pixel": pixel}); err != nil {
+	ev := map[string]any{"layout": version, "pin_key": pin.Key, "pin_layout": pin.Layout, "pixel": pin.Pixel}
+	if err := out.Event("wall", ev); err != nil {
 		return err
 	}
 	<-ctx.Done()
@@ -150,11 +151,11 @@ func (f *fakeAPI) MetricMLSeries(_ context.Context, key string) (any, error) {
 	return map[string]string{"key": key}, nil
 }
 
-func (f *fakeAPI) MetricMLJury(version, pixel int) (any, error) {
+func (f *fakeAPI) MetricMLJury(pin server.JuryPin) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}
-	return map[string]int{"layout": version, "pixel": pixel}, nil
+	return map[string]any{"key": pin.Key, "layout": pin.Layout, "pixel": pin.Pixel}, nil
 }
 
 func start(t *testing.T, cfg config.Server, api server.API, ui http.Handler) string {
@@ -371,6 +372,7 @@ func TestMetricMLDisplays(t *testing.T) {
 		"/api/metricml/wall?layout=7":            `"layout": 7`,
 		"/api/metricml/jury?layout=7&pixel=1234": `"pixel": 1234`,
 		"/api/metricml/jury":                     `"pixel": -1`,
+		"/api/metricml/jury?key=load%2Chost%3Da": `"key": "load,host=a"`,
 	} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, want) {
 			t.Errorf("%s: %d %s, want %s", path, r.StatusCode, r.Body, want)
@@ -656,7 +658,7 @@ func TestStream(t *testing.T) {
 	}
 	api.streamErr = nil
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"?layout=3&pin_layout=2&pixel=7", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"?layout=3&pin_key=k&pin_layout=2&pixel=7", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +683,7 @@ func TestStream(t *testing.T) {
 		}
 		event = append(event, strings.TrimSpace(line))
 	}
-	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"layout":3,"pin_layout":2,"pixel":7}` {
+	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"layout":3,"pin_key":"k","pin_layout":2,"pixel":7}` {
 		t.Errorf("the first event: %q", event)
 	}
 	if open := gauge(t, reg, "detective_http_streams"); open != 1 {

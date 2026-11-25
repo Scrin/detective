@@ -1,7 +1,7 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { applyPixels } from '../lib/wall'
-import type { JuryView, PixelsEvent, WallFrame, WallLayout, WallView } from './types'
+import type { JuryPin, JuryView, PixelsEvent, WallFrame, WallLayout, WallView } from './types'
 
 /** The wall as the query cache keeps it: the frame, and the layout, which comes only when it changes. */
 export interface WallData {
@@ -41,9 +41,10 @@ export const streamRetry = 120_000
 
 /** The stream's address: the layout the wall has, so the first frame comes without it when it's the same, and the
  * jury's pin. */
-export function streamURL(layout: number | undefined, pin?: { layout: number; pixel: number }): string {
+export function streamURL(layout: number | undefined, pin?: JuryPin): string {
   const q = new URLSearchParams()
   if (layout !== undefined) q.set('layout', String(layout))
+  if (pin?.key) q.set('pin_key', pin.key)
   if (pin) {
     q.set('pin_layout', String(pin.layout))
     q.set('pixel', String(pin.pixel))
@@ -55,11 +56,16 @@ export function streamURL(layout: number | undefined, pin?: { layout: number; pi
 /** Keeps the wall and the jury as the models change, from the server's event stream, into the query cache useWall and
  * useJury read, which stop polling while it flows. Without EventSource, after an error before the stream's first
  * event, after three in a row, or when it says nothing for streamQuiet, they're polled again, and the stream is tried
- * again after streamRetry. */
-export function useDisplayStream(pin?: { layout: number; pixel: number }) {
+ * again after streamRetry. A new pin opens the stream again; its key, learnt later, doesn't, as the stream follows the
+ * series by its key by itself, but goes with it when the stream opens again. */
+export function useDisplayStream(pin?: JuryPin) {
   const client = useQueryClient()
   const pinLayout = pin?.layout
   const pixel = pin?.pixel
+  const pinKey = useRef(pin?.key)
+  useEffect(() => {
+    pinKey.current = pin?.key
+  })
   useEffect(() => {
     if (typeof EventSource === 'undefined') return
     const juryKey = ['jury', pinLayout, pixel]
@@ -85,7 +91,8 @@ export function useDisplayStream(pin?: { layout: number; pixel: number }) {
     const data = <T>(e: Event) => JSON.parse((e as MessageEvent<string>).data) as T
 
     function open() {
-      const pin = pinLayout === undefined || pixel === undefined ? undefined : { layout: pinLayout, pixel }
+      const pin =
+        pinLayout === undefined || pixel === undefined ? undefined : { layout: pinLayout, pixel, key: pinKey.current }
       const known = client.getQueryData<WallData>(['wall'])?.layout?.version
       es = new EventSource(streamURL(known, pin))
       heard = false

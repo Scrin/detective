@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFindings, useJury, useWall } from '../api/queries'
 import { useDisplayStream } from '../api/stream'
-import type { WallFrame, WallLayout, WallSignal } from '../api/types'
+import type { JuryPin, WallFrame, WallLayout, WallSignal } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
 import { ErrorBox, Loading } from '../components/ui'
@@ -11,7 +11,7 @@ import { logPick, pickedFor, type Pick } from '../lib/caselog'
 import { formatClock } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
 import { useCountUp } from '../lib/motion'
-import { decodePixels, newSignals, scoreRates, signalNews, wallGroups, type ScoredAt } from '../lib/wall'
+import { decodePixels, newSignals, pinWithKey, scoreRates, signalNews, wallGroups, type ScoredAt } from '../lib/wall'
 
 // The learned models' live displays, full screen for a TV or a spare tab: the LED wall of every modelled series,
 // with a banner when a signal opens; the jury on one of them; the autopilot's recent picks; and the findings of the
@@ -210,13 +210,11 @@ const foundTone: Record<Pick['found'], string> = {
 function CaseLog({
   cases,
   current,
-  version,
   tz,
   onPick,
 }: {
   cases: Pick[]
   current?: string
-  version: number
   tz: string
   onPick: (p: Pick) => void
 }) {
@@ -226,28 +224,24 @@ function CaseLog({
         <p className="text-xs text-slate-500">The series the autopilot puts before the jury show here.</p>
       ) : (
         <ol className="space-y-0.5">
-          {cases.map((c) => {
-            const gone = c.layout !== version
-            return (
-              <li key={`${c.key}@${c.at}`} className="motion-fade">
-                <button
-                  type="button"
-                  disabled={gone}
-                  onClick={() => onPick(c)}
-                  title={gone ? 'The wall has changed since; this series is elsewhere on it now' : 'Pin this series'}
-                  className={`flex w-full items-baseline gap-3 rounded px-1.5 py-1 text-left text-xs enabled:hover:bg-slate-800/60 disabled:opacity-50 ${c.key === current ? 'bg-slate-800/50 ring-1 ring-violet-400/30' : ''}`}
-                >
-                  <span className="font-mono text-slate-500">{formatClock(c.at, tz)}</span>
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-mono text-slate-200">{c.family}</span>
-                    <span className="text-slate-500"> on {c.entity}</span>
-                  </span>
-                  <span className={foundTone[c.found]}>{c.found}</span>
-                  <span className="w-16 text-right text-slate-500">{pickedFor[c.why]}</span>
-                </button>
-              </li>
-            )
-          })}
+          {cases.map((c) => (
+            <li key={`${c.key}@${c.at}`} className="motion-fade">
+              <button
+                type="button"
+                onClick={() => onPick(c)}
+                title="Pin this series"
+                className={`flex w-full items-baseline gap-3 rounded px-1.5 py-1 text-left text-xs hover:bg-slate-800/60 ${c.key === current ? 'bg-slate-800/50 ring-1 ring-violet-400/30' : ''}`}
+              >
+                <span className="font-mono text-slate-500">{formatClock(c.at, tz)}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-mono text-slate-200">{c.family}</span>
+                  <span className="text-slate-500"> on {c.entity}</span>
+                </span>
+                <span className={foundTone[c.found]}>{c.found}</span>
+                <span className="w-16 text-right text-slate-500">{pickedFor[c.why]}</span>
+              </button>
+            </li>
+          ))}
         </ol>
       )}
     </Stage>
@@ -296,10 +290,13 @@ function useWallHeight() {
 export default function ShowcasePage() {
   useTitle('Showcase')
   const tz = useTimezone()
-  const [pin, setPin] = useState<{ layout: number; pixel: number }>()
+  const [pin, setPin] = useState<JuryPin>()
   useDisplayStream(pin)
   const wall = useWall()
   const jury = useJury(pin)
+  // Once the jury answers a pin by its pixel, the pin follows the series by its key, so a new layout doesn't drop it.
+  const keyed = pinWithKey(pin, jury.data, jury.isPlaceholderData)
+  if (keyed) setPin(keyed)
   const layout = wall.data?.layout
   const frame = wall.data?.frame
   const wallHeight = useWallHeight()
@@ -364,9 +361,8 @@ export default function ShowcasePage() {
             <CaseLog
               cases={cases}
               current={jury.data?.key}
-              version={layout.version}
               tz={tz}
-              onPick={(c) => setPin({ layout: c.layout, pixel: c.pixel })}
+              onPick={(c) => setPin({ layout: c.layout, pixel: c.pixel, key: c.key })}
             />
             <AnomaliesNow tz={tz} />
           </div>

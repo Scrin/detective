@@ -57,7 +57,7 @@ type API struct {
 // with metricml on has them.
 type MetricMLViews interface {
 	Wall(version int) (metricml.WallView, error)
-	Jury(version, pixel int) (metricml.JuryView, error)
+	Jury(pin metricml.Pin) (metricml.JuryView, error)
 	Overview() (metricml.OverviewView, error)
 	SeriesDetail(key string) (metricml.SeriesDetailView, error)
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -213,12 +213,12 @@ func (a *API) MetricMLWall(version int) (any, error) {
 }
 
 // MetricMLJury returns the jury; see server.API.
-func (a *API) MetricMLJury(version, pixel int) (any, error) {
+func (a *API) MetricMLJury(pin server.JuryPin) (any, error) {
 	h := a.metricml.Load()
 	if h == nil {
 		return nil, errNoMetricML
 	}
-	return h.v.Jury(version, pixel)
+	return h.v.Jury(metricml.Pin(pin))
 }
 
 // Settings is what the web UI needs to know about the configuration.

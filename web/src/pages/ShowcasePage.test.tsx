@@ -33,7 +33,7 @@ describe('ShowcasePage', () => {
     expect(calls.some((c) => c.url === '/api/metricml/wall')).toBe(true)
   })
 
-  it("logs the autopilot's picks, and pins one picked from the log", async () => {
+  it("logs the autopilot's picks, and pins one picked from the log by its key", async () => {
     const calls = mockApi()
     renderAt('/showcase')
     const log = await screen.findByRole('region', { name: 'Case log' })
@@ -42,9 +42,12 @@ describe('ShowcasePage', () => {
     expect(pick).toHaveTextContent('newly lit')
     fireEvent.click(pick)
     await waitFor(() =>
-      expect(calls.map((c) => c.url)).toContain(
-        `/api/metricml/jury?layout=${fixtures.jury.layout}&pixel=${fixtures.jury.pixel}`,
-      ),
+      expect(
+        calls.some((c) => {
+          const q = new URL(c.url, 'http://localhost').searchParams
+          return c.url.startsWith('/api/metricml/jury?') && q.get('key') === fixtures.jury.key
+        }),
+      ).toBe(true),
     )
   })
 

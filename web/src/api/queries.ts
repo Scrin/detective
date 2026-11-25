@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useStreamState, type WallData } from './stream'
 import { useRef } from 'react'
 import { api } from './client'
-import type { Feedback, LogLevels, WallLayout } from './types'
+import type { Feedback, JuryPin, LogLevels, WallLayout } from './types'
 
 /** How far back a list reaches. */
 export type Range = '24h' | '7d' | '30d'
@@ -86,9 +86,10 @@ export const useMetricMLSeries = (key: string) =>
     retry: false,
   })
 
-export function useJury(pin?: { layout: number; pixel: number }) {
+export function useJury(pin?: JuryPin) {
   const streamed = useStreamState().jury
   return useQuery({
+    // The pin is the series clicked; its key, once known, follows the same series, so it isn't part of the query's.
     queryKey: ['jury', pin?.layout, pin?.pixel],
     queryFn: () => api.jury(pin),
     refetchInterval: streamed ? false : displayEvery,

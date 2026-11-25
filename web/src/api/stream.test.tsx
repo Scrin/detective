@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodePixels, encodePixels } from '../lib/wall'
-import { streamQuiet, streamRetry, useDisplayStream, useStreamState, type WallData } from './stream'
+import { streamQuiet, streamRetry, streamURL, useDisplayStream, useStreamState, type WallData } from './stream'
+import type { JuryPin } from './types'
 
 /** An EventSource the test drives: it records what's opened, and sends what the test says. */
 class FakeEventSource {
@@ -50,7 +51,7 @@ function setup() {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
   const hook = renderHook(
-    ({ pin }: { pin?: { layout: number; pixel: number } }) => {
+    ({ pin }: { pin?: JuryPin }) => {
       useDisplayStream(pin)
       return useStreamState()
     },
@@ -122,6 +123,13 @@ describe('useDisplayStream', () => {
     hook.rerender({ pin: { layout: 1, pixel: 7 } })
     expect(FakeEventSource.opened[0]!.closed).toBe(true)
     expect(last().url).toBe('/api/metricml/stream?pin_layout=1&pixel=7')
+    // The key, once known, doesn't open it again, but goes with it the next time it opens.
+    const opened = FakeEventSource.opened.length
+    hook.rerender({ pin: { layout: 1, pixel: 7, key: 'load,host=a' } })
+    expect(FakeEventSource.opened).toHaveLength(opened)
+    expect(streamURL(3, { layout: 1, pixel: 7, key: 'load,host=a' })).toBe(
+      '/api/metricml/stream?layout=3&pin_key=load%2Chost%3Da&pin_layout=1&pixel=7',
+    )
   })
 
   it('leaves the displays polled without EventSource', () => {

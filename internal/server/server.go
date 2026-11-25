@@ -66,10 +66,10 @@ type API interface {
 	SetLogLevels(l LogLevels, via string) (LogState, error)
 	ResetLogLevels(via string) (LogState, error)
 	// MetricMLWall returns the learned models' LED wall: a frame of every series, and the layout when the caller's
-	// version isn't the current one. MetricMLJury returns one series' models at work: the one at pixel in layout
-	// version, or one autopilot picks. Both are ErrUnavailable where the models don't run.
+	// version isn't the current one. MetricMLJury returns one series' models at work: the one pinned, or one autopilot
+	// picks. Both are ErrUnavailable where the models don't run.
 	MetricMLWall(version int) (any, error)
-	MetricMLJury(version, pixel int) (any, error)
+	MetricMLJury(pin JuryPin) (any, error)
 	// RemoteWrite takes a remote_write request's body, snappy-compressed protobuf, for the learned models: ErrNotFound
 	// when they don't take pushes, ErrInvalid for a body that isn't one, ErrTooLarge and ErrBusy.
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -78,9 +78,18 @@ type API interface {
 	MetricMLOverview(ctx context.Context) (any, error)
 	MetricMLSeries(ctx context.Context, key string) (any, error)
 	// MetricMLStream sends the LED wall and the jury to out as the models change, until ctx is done: the wall's frame,
-	// with its layout when version isn't the current one, then its changes; the jury at pixel in pinLayout, or the
-	// one autopilot picks. An error before anything is sent answers as MetricMLWall's would.
-	MetricMLStream(ctx context.Context, version, pinLayout, pixel int, out EventWriter) error
+	// with its layout when version isn't the current one, then its changes; the jury on the series pinned, followed by
+	// its key once it's known, or the one autopilot picks. An error before anything is sent answers as MetricMLWall's
+	// would.
+	MetricMLStream(ctx context.Context, version int, pin JuryPin, out EventWriter) error
+}
+
+// JuryPin is the series a viewer put before the jury: by its series key, which holds when new series lay the wall
+// out again, or, until the viewer knows the key, by its pixel in a layout. Key is empty, and Layout and Pixel -1, when
+// they aren't given.
+type JuryPin struct {
+	Key           string
+	Layout, Pixel int
 }
 
 // EventWriter sends a stream's events: a name, and data, written as JSON.
@@ -376,15 +385,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml/jury", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			version, ok := intParam(w, r, "layout")
+			pin, ok := juryPin(w, r, "key", "layout")
 			if !ok {
 				return
 			}
-			pixel, ok := intParam(w, r, "pixel")
-			if !ok {
-				return
-			}
-			v, err := api.MetricMLJury(version, pixel)
+			v, err := api.MetricMLJury(pin)
 			answer(w, v, err)
 		})))
 		// The live displays as an event stream, until the client goes or the server shuts down. It may last hours, so it
@@ -394,11 +399,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			if !ok {
 				return
 			}
-			pinLayout, ok := intParam(w, r, "pin_layout")
-			if !ok {
-				return
-			}
-			pixel, ok := intParam(w, r, "pixel")
+			pin, ok := juryPin(w, r, "pin_key", "pin_layout")
 			if !ok {
 				return
 			}
@@ -414,7 +415,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			s.streams.Inc()
 			defer s.streams.Dec()
 			ew := &eventWriter{w: w, rc: http.NewResponseController(w)}
-			if err := api.MetricMLStream(ctx, version, pinLayout, pixel, ew); err != nil && !ew.started {
+			if err := api.MetricMLStream(ctx, version, pin, ew); err != nil && !ew.started {
 				answer(w, nil, err)
 			}
 		})))
@@ -722,6 +723,18 @@ func limitParam(w http.ResponseWriter, r *http.Request) (int, bool) {
 }
 
 // intParam reads the query parameter name as a whole number; -1 when it's missing.
+// juryPin reads the jury's pin from the query: the series key, and the layout and pixel, under the names given for
+// the first two; false when it answered a bad one.
+func juryPin(w http.ResponseWriter, r *http.Request, key, layout string) (JuryPin, bool) {
+	pin := JuryPin{Key: r.URL.Query().Get(key)}
+	var ok bool
+	if pin.Layout, ok = intParam(w, r, layout); !ok {
+		return pin, false
+	}
+	pin.Pixel, ok = intParam(w, r, "pixel")
+	return pin, ok
+}
+
 func intParam(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
 	v := r.URL.Query().Get(name)
 	if v == "" {

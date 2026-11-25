@@ -8,6 +8,7 @@ import type {
   LogState,
   Overview,
   Settings,
+  JuryPin,
   JuryView,
   MetricMLOverview,
   MetricMLSeries,
@@ -74,9 +75,17 @@ export const api = {
   metricmlSeries: (key: string) => get<MetricMLSeries>(`/api/metricml/series?key=${encodeURIComponent(key)}`),
   /** The wall's frame, with its layout when layout (a version) isn't the current one. */
   wall: (layout?: number) => get<WallView>(`/api/metricml/wall${layout === undefined ? '' : `?layout=${layout}`}`),
-  /** The jury on the series at pixel in layout, or the one autopilot picks without them. */
-  jury: (pin?: { layout: number; pixel: number }) =>
-    get<JuryView>(`/api/metricml/jury${pin ? `?layout=${pin.layout}&pixel=${pin.pixel}` : ''}`),
+  /** The jury on the series pinned, by its key when it's known, or the one autopilot picks without a pin. */
+  jury: (pin?: JuryPin) => {
+    const q = new URLSearchParams()
+    if (pin?.key) q.set('key', pin.key)
+    if (pin) {
+      q.set('layout', String(pin.layout))
+      q.set('pixel', String(pin.pixel))
+    }
+    const s = q.toString()
+    return get<JuryView>(`/api/metricml/jury${s ? `?${s}` : ''}`)
+  },
   setLog: async (levels: LogLevels) =>
     (
       await request('/api/log', {

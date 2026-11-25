@@ -35,13 +35,14 @@ type PixelsEvent struct {
 
 // MetricMLStream sends the live displays as the models change; see server.API. Its events: wall, a whole WallView
 // (first, at a new layout, or when over a quarter of the pixels changed); pixels, a PixelsEvent; jury, a JuryView
-// when it changed; nojury, why there's none; ping.
-func (a *API) MetricMLStream(ctx context.Context, version, pinLayout, pixel int, out server.EventWriter) error {
+// when it changed; nojury, why there's none; ping. A series pinned by its pixel is followed by its key from the first
+// answer on, so it stays before the jury when new series lay the wall out again.
+func (a *API) MetricMLStream(ctx context.Context, version int, pin server.JuryPin, out server.EventWriter) error {
 	h := a.metricml.Load()
 	if h == nil {
 		return errNoMetricML
 	}
-	st := &stream{v: h.v, out: out, version: version, pinLayout: pinLayout, pixel: pixel}
+	st := &stream{v: h.v, out: out, version: version, pin: metricml.Pin(pin)}
 	changes := h.v.Changes()
 	w, err := h.v.Wall(st.version)
 	if err != nil {
@@ -90,17 +91,17 @@ func (a *API) MetricMLStream(ctx context.Context, version, pinLayout, pixel int,
 }
 
 // stream is what one client has been sent: the layout it has, the frame as it stands with the changes sent, and the
-// jury, or why there's none.
+// jury, or why there's none; and the series it pinned.
 type stream struct {
-	v                MetricMLViews
-	out              server.EventWriter
-	version          int
-	pinLayout, pixel int
-	pixels           []byte
-	signals          []metricml.WallSignal
-	ticker           metricml.WallTicker
-	juryJSON         []byte
-	noJury           string
+	v        MetricMLViews
+	out      server.EventWriter
+	version  int
+	pin      metricml.Pin
+	pixels   []byte
+	signals  []metricml.WallSignal
+	ticker   metricml.WallTicker
+	juryJSON []byte
+	noJury   string
 }
 
 // wall sends w as a whole frame, or its changes, or nothing when nothing changed. Errors are the client's.
@@ -133,13 +134,16 @@ func (st *stream) wall(w metricml.WallView) error {
 
 // jury sends the jury when it changed, or why there's none when that changed. Errors are the client's.
 func (st *stream) jury() error {
-	j, err := st.v.Jury(st.pinLayout, st.pixel)
+	j, err := st.v.Jury(st.pin)
 	if err != nil {
 		if err.Error() == st.noJury {
 			return nil
 		}
 		st.noJury, st.juryJSON = err.Error(), nil
 		return st.out.Event("nojury", st.noJury)
+	}
+	if j.Why == "pinned" && st.pin.Key == "" {
+		st.pin.Key = j.Key
 	}
 	b, err := json.Marshal(j)
 	if err != nil {

@@ -1,4 +1,4 @@
-import type { PixelsEvent, WallFrame, WallLayout, WallSignal } from '../api/types'
+import type { JuryPin, JuryView, PixelsEvent, WallFrame, WallLayout, WallSignal } from '../api/types'
 
 // The LED wall's geometry and colours, apart from the canvas that draws them, so they can be tested.
 
@@ -404,6 +404,19 @@ export function signalNews(
     .filter(Boolean)
     .join(', ')
   return { title: s.entity ? `${s.family} on ${s.entity}` : s.family, detail, open: s.open }
+}
+
+/** The pin with its series' key, once the jury has answered it pinned on the series at its pixel, so it follows that
+ * series when new series lay the wall out again; undefined when there's nothing to add: no pin, a key already, or an
+ * answer that isn't to this pin, such as the last pin's, kept on show while this one's comes. */
+export function pinWithKey(
+  pin: JuryPin | undefined,
+  view: JuryView | undefined,
+  placeholder: boolean,
+): JuryPin | undefined {
+  if (!pin || pin.key || !view || placeholder || view.why !== 'pinned') return undefined
+  if (view.layout !== pin.layout || view.pixel !== pin.pixel) return undefined
+  return { ...pin, key: view.key }
 }
 
 /** A count of samples scored at a time, in milliseconds. */

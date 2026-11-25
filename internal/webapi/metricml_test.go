@@ -65,8 +65,8 @@ func (v liveViews) RemoteWrite(context.Context, []byte) error { return server.Er
 
 func (v liveViews) Changes() <-chan struct{} { return nil }
 
-func (v liveViews) Jury(version, pixel int) (metricml.JuryView, error) {
-	j, ok := v.l.Jury(version, pixel)
+func (v liveViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
+	j, ok := v.l.Jury(pin)
 	if !ok {
 		return j, errors.New("nothing scored")
 	}
@@ -118,7 +118,7 @@ func TestMetricMLViews(t *testing.T) {
 	if again, _ := api.MetricMLWall(w.Frame.Layout); again.(metricml.WallView).Layout != nil {
 		t.Error("the layout again, though the caller has it")
 	}
-	jury, err := api.MetricMLJury(-1, -1)
+	jury, err := api.MetricMLJury(server.JuryPin{Layout: -1, Pixel: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -738,13 +739,13 @@ func TestWallAndJury(t *testing.T) {
 	if got := w.Frame.Pixels; len(got) != 3 || got[0] != StateCalm || got[1] != StateCalm || got[2] != StateWarming {
 		t.Errorf("pixels %v: want the two calm, the new one warming", got)
 	}
-	if j, ok := d.Jury(at, w.Frame.Layout, 1); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
+	if j, ok := d.Jury(at, Pin{Layout: w.Frame.Layout, Pixel: 1}); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
 		t.Errorf("pinned on h2: %+v", j)
 	}
 	// Each model's tolerance edges are where its level check starts counting a value as outside its range.
 	cfg := trimmedConfig()
 	s := d.series[labelKey(gauge("h2"), "queue_depth")]
-	j, _ := d.Jury(at, w.Frame.Layout, 1)
+	j, _ := d.Jury(at, Pin{Layout: w.Frame.Layout, Pixel: 1})
 	for i, jm := range j.Models {
 		m := s.models[i]
 		in, out := jm.TolHi-1e-9*max(1, jm.TolHi), jm.TolHi+1e-9*max(1, jm.TolHi)
@@ -754,7 +755,7 @@ func TestWallAndJury(t *testing.T) {
 			t.Errorf("model %d: tolerance %v–%v around %v–%v doesn't match the level check", i, jm.TolLo, jm.TolHi, jm.Lo, jm.Hi)
 		}
 	}
-	if j, ok := d.Jury(at, w.Frame.Layout+1, 1); !ok || j.Why != "tour" {
+	if j, ok := d.Jury(at, Pin{Layout: w.Frame.Layout + 1, Pixel: 1}); !ok || j.Why != "tour" {
 		t.Errorf("with an old layout and nothing lit: %+v, want a tour", j)
 	}
 	// h1 spikes: lit, and the hottest.
@@ -763,9 +764,52 @@ func TestWallAndJury(t *testing.T) {
 	if w := d.Wall(at, w.Frame.Layout, nil); w.Layout != nil || w.Frame.Pixels[0]&0xf < StateKMeans || w.Frame.Pixels[0]>>4 == 0 || w.Frame.Ticker.Lit != 1 {
 		t.Errorf("after the spike: %+v, want h1 lit far beyond its bar, and no layout again", w)
 	}
-	if j, ok := d.Jury(at, -1, -1); !ok || j.Why != "newest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
+	if j, ok := d.Jury(at, NoPin); !ok || j.Why != "newest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
 		t.Errorf("autopilot: %s %s, want h1, the series the newest sample lit, its tape ending lit", j.Why, j.Key)
 	}
+
+	// A new series lays the wall out again, moving h2 along: a pin by its pixel in the layout before still finds it,
+	// as a click can come before the new layout reaches the viewer; two layouts on, it doesn't. One by its key follows
+	// it however often the wall is laid out again, even with an old layout and pixel beside it.
+	pinned := func(pin Pin, pixel int) {
+		t.Helper()
+		j, ok := d.Jury(at, pin)
+		if !ok || j.Why != "pinned" || j.Key != s.key || j.Layout == w.Frame.Layout || j.Pixel != pixel {
+			t.Errorf("%+v: %s on %s, pixel %d of layout %d; want pinned on h2, its pixel %d in the new layout",
+				pin, j.Why, j.Key, j.Pixel, j.Layout, pixel)
+		}
+	}
+	old := w.Frame.Layout
+	run(d, gauge("h0"), at.Add(-10*time.Minute), at, func(at time.Time) float64 { return daily("h0", at) }, nil)
+	pinned(Pin{Layout: old, Pixel: 1}, 2)
+	pinned(Pin{Key: s.key, Layout: -1, Pixel: -1}, 2)
+	run(d, gauge("h00"), at.Add(-10*time.Minute), at, func(at time.Time) float64 { return daily("h00", at) }, nil)
+	if j, _ := d.Jury(at, Pin{Layout: old, Pixel: 1}); j.Why == "pinned" {
+		t.Errorf("by its pixel two layouts ago: pinned on %s", j.Labels["host"])
+	}
+	pinned(Pin{Key: s.key, Layout: old, Pixel: 1}, 3)
+	if j, _ := d.Jury(at, Pin{Key: "no such series", Layout: -1, Pixel: -1}); j.Why == "pinned" {
+		t.Errorf("by a key no series has: pinned on %s", j.Key)
+	}
+}
+
+// TestWallViewersAtOnce: viewers read the wall and the jury at once, under the models' read lock, while new series
+// lay it out again; the race detector checks the layout they share.
+func TestWallViewersAtOnce(t *testing.T) {
+	d := New(trimmedConfig(), compose(), nil)
+	end := t0.Add(2 * time.Hour)
+	run(d, gauge("h1"), t0, end, func(at time.Time) float64 { return daily("h1", at) }, nil)
+	run(d, gauge("h2"), t0, end, func(at time.Time) float64 { return daily("h2", at) }, nil)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if w := d.Wall(end, -1, nil); w.Layout == nil || len(w.Frame.Pixels) != 2 {
+				t.Errorf("wall %+v, want both series", w)
+			}
+			d.Jury(end, NoPin)
+		})
+	}
+	wg.Wait()
 }
 
 // TestRestore: a checkpoint saves the series that changed and the intervals that ended; a detector restored from it
@@ -1008,7 +1052,7 @@ func TestAutopilot(t *testing.T) {
 	}
 	pick := func(after time.Duration) JuryView {
 		t.Helper()
-		j, ok := d.Jury(at.Add(after), -1, -1)
+		j, ok := d.Jury(at.Add(after), NoPin)
 		if !ok {
 			t.Fatal("no jury")
 		}

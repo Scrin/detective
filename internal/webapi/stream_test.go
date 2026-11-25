@@ -22,6 +22,7 @@ type streamViews struct {
 	pixels  []byte
 	jury    string // the jury's key; "" for none
 	scored  int
+	pins    []metricml.Pin // the pins the jury was asked for
 	changed chan struct{}
 }
 
@@ -37,13 +38,19 @@ func (v *streamViews) Wall(version int) (metricml.WallView, error) {
 	return w, nil
 }
 
-func (v *streamViews) Jury(int, int) (metricml.JuryView, error) {
+// Jury pins the one series there is by its key, or by any pixel in the current layout; else it tours.
+func (v *streamViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.pins = append(v.pins, pin)
 	if v.jury == "" {
 		return metricml.JuryView{}, fmt.Errorf("%w: no series has been scored yet", server.ErrUnavailable)
 	}
-	return metricml.JuryView{Key: v.jury, Layout: v.layout}, nil
+	why := "tour"
+	if pin.Key == v.jury || pin.Key == "" && pin.Layout == v.layout && pin.Pixel >= 0 {
+		why = "pinned"
+	}
+	return metricml.JuryView{Key: v.jury, Layout: v.layout, Why: why}, nil
 }
 
 func (v *streamViews) Overview() (metricml.OverviewView, error) { return metricml.OverviewView{}, nil }
@@ -104,7 +111,7 @@ func (e events) next(t *testing.T) event {
 func TestMetricMLStream(t *testing.T) {
 	defer webapi.SetStreamPace(10*time.Millisecond, time.Hour, 200*time.Millisecond)()
 	api := &webapi.API{}
-	if err := api.MetricMLStream(t.Context(), -1, -1, -1, make(events, 1)); !errors.Is(err, server.ErrUnavailable) {
+	if err := api.MetricMLStream(t.Context(), -1, noPin, make(events, 1)); !errors.Is(err, server.ErrUnavailable) {
 		t.Errorf("without the models: %v", err)
 	}
 	v := &streamViews{layout: 1, pixels: make([]byte, 100), jury: "a", changed: make(chan struct{})}
@@ -112,7 +119,7 @@ func TestMetricMLStream(t *testing.T) {
 	out := make(events, 16)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error)
-	go func() { done <- api.MetricMLStream(ctx, -1, -1, -1, out) }()
+	go func() { done <- api.MetricMLStream(ctx, -1, noPin, out) }()
 
 	if ev := out.next(t); ev.name != "wall" || !strings.Contains(ev.data, `"layout":{"version":1`) {
 		t.Fatalf("first: %s %.80s, want the whole frame with its layout", ev.name, ev.data)
@@ -150,5 +157,43 @@ func TestMetricMLStream(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("ended: %v", err)
+	}
+}
+
+var noPin = server.JuryPin{Layout: -1, Pixel: -1}
+
+// TestMetricMLStreamFollowsPin: a series pinned by its pixel stays before the jury when a new series lays the wall out
+// again, as the stream follows it by the key the first answer gave.
+func TestMetricMLStreamFollowsPin(t *testing.T) {
+	defer webapi.SetStreamPace(10*time.Millisecond, time.Hour, time.Hour)()
+	v := &streamViews{layout: 1, pixels: make([]byte, 10), jury: "a", changed: make(chan struct{})}
+	api := &webapi.API{}
+	api.SetMetricML(v)
+	out := make(events, 16)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- api.MetricMLStream(ctx, 1, server.JuryPin{Layout: 1, Pixel: 3}, out) }()
+	if ev := out.next(t); ev.name != "wall" {
+		t.Fatalf("first: %s, want the wall", ev.name)
+	}
+	if ev := out.next(t); ev.name != "jury" || !strings.Contains(ev.data, `"why":"pinned"`) {
+		t.Fatalf("then: %s %s, want the jury pinned", ev.name, ev.data)
+	}
+	v.change(func() { v.layout, v.pixels = 2, make([]byte, 11) })
+	if ev := out.next(t); ev.name != "wall" || !strings.Contains(ev.data, `"layout":{"version":2`) {
+		t.Fatalf("a new layout: %s %.80s", ev.name, ev.data)
+	}
+	if ev := out.next(t); ev.name != "jury" || !strings.Contains(ev.data, `"why":"pinned"`) ||
+		!strings.Contains(ev.data, `"layout":2`) {
+		t.Fatalf("after it: %s %s, want the jury still pinned, in the new layout", ev.name, ev.data)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("ended: %v", err)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if last := v.pins[len(v.pins)-1]; last.Key != "a" {
+		t.Errorf("asked last for %+v, want the series by its key", last)
 	}
 }

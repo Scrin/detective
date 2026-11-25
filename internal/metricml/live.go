@@ -217,7 +217,7 @@ func (l *Live) Overview() OverviewView { return l.d.Overview(l.at()) }
 func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
 
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks: see Detector.Jury.
-func (l *Live) Jury(version, pixel int) (JuryView, bool) { return l.d.Jury(l.at(), version, pixel) }
+func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.at(), pin) }
 
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }

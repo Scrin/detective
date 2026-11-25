@@ -722,13 +722,13 @@ func (ml *mlState) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
 }
 
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks.
-func (ml *mlState) Jury(version, pixel int) (metricml.JuryView, error) {
+func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
 	if !ml.on {
 		return metricml.JuryView{}, errWarming
 	}
-	j, ok := ml.live.Jury(version, pixel)
+	j, ok := ml.live.Jury(pin)
 	if !ok {
 		return j, fmt.Errorf("%w: no series has been scored yet", server.ErrUnavailable)
 	}

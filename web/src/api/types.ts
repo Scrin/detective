@@ -664,6 +664,14 @@ export interface WallSignal {
   open: boolean
 }
 
+/** The series a viewer put before the jury: by its pixel in a layout, as clicked, and by its key once the jury has
+ * answered, which holds when new series lay the wall out again. */
+export interface JuryPin {
+  layout: number
+  pixel: number
+  key?: string
+}
+
 /** One series' models at work on its newest sample. */
 export interface JuryView {
   pixel: number

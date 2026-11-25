@@ -83,14 +83,37 @@ type WallView struct {
 	Frame  WallFrame   `json:"frame"`
 }
 
-// wallOrder is the cached layout and the series in its order.
+// wallOrder is the cached layout and the series in its order; and the series in the layout before, by its version,
+// so a pin a viewer made before the new layout reached it still finds its series.
 type wallOrder struct {
-	layout WallLayout
-	series []*series
+	layout      WallLayout
+	series      []*series
+	prevVersion int
+	prev        []*series
 }
 
-// layoutNow returns the layout, laid out again when series were added since.
+// wallJob is the job a series is laid out under.
+func wallJob(s *series) string { return cmp.Or(s.labels.get("job"), "(no job)") }
+
+// wallCompare is the wall's order: by job, family and key.
+func wallCompare(a, b *series) int {
+	return cmp.Or(cmp.Compare(wallJob(a), wallJob(b)), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
+}
+
+// pixelOf is s's pixel in o; -1 when o was laid out before s was made.
+func (o *wallOrder) pixelOf(s *series) int {
+	i, ok := slices.BinarySearchFunc(o.series, s, wallCompare)
+	if !ok || o.series[i] != s {
+		return -1
+	}
+	return i
+}
+
+// layoutNow returns the layout, laid out again when series were added since. Viewers call it at once, under the
+// models' read lock, so the layout it keeps has a lock of its own.
 func (d *Detector) layoutNow() *wallOrder {
+	d.wallMu.Lock()
+	defer d.wallMu.Unlock()
 	if d.wall != nil && d.wall.layout.Version == d.generation {
 		return d.wall
 	}
@@ -98,11 +121,11 @@ func (d *Detector) layoutNow() *wallOrder {
 	for _, s := range d.series {
 		all = append(all, s)
 	}
-	job := func(s *series) string { return cmp.Or(s.labels.get("job"), "(no job)") }
-	slices.SortFunc(all, func(a, b *series) int {
-		return cmp.Or(cmp.Compare(job(a), job(b)), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
-	})
-	o := &wallOrder{layout: WallLayout{Version: d.generation}, series: all}
+	slices.SortFunc(all, wallCompare)
+	o := &wallOrder{layout: WallLayout{Version: d.generation}, series: all, prevVersion: -1}
+	if d.wall != nil {
+		o.prevVersion, o.prev = d.wall.layout.Version, d.wall.series
+	}
 	entities := map[string]int{}
 	for _, s := range all {
 		e := s.entity.Value().String()
@@ -113,8 +136,8 @@ func (d *Detector) layoutNow() *wallOrder {
 			o.layout.Entities = append(o.layout.Entities, e)
 		}
 		jobs := &o.layout.Jobs
-		if n := len(*jobs); n == 0 || (*jobs)[n-1].Name != job(s) {
-			*jobs = append(*jobs, WallJob{Name: job(s)})
+		if n := len(*jobs); n == 0 || (*jobs)[n-1].Name != wallJob(s) {
+			*jobs = append(*jobs, WallJob{Name: wallJob(s)})
 		}
 		j := &(*jobs)[len(*jobs)-1]
 		if n := len(j.Families); n == 0 || j.Families[n-1].Name != s.family {
@@ -244,11 +267,32 @@ type JuryPoint struct {
 	X float64   `json:"x"`
 }
 
-// Jury returns the jury on the series at pixel in the layout version, when that's the current one and the pixel is
-// in it; otherwise the one the autopilot picks (autopilotPick). ok is false when no series has been scored yet.
-func (d *Detector) Jury(t time.Time, version, pixel int) (JuryView, bool) {
+// Pin is the series a viewer put before the jury: by its key, which holds when new series lay the wall out again, or,
+// until the viewer knows its key, by its pixel in a layout. NoPin is none.
+type Pin struct {
+	Key           string
+	Layout, Pixel int
+}
+
+// NoPin leaves the jury to the autopilot.
+var NoPin = Pin{Layout: -1, Pixel: -1}
+
+// Jury returns the jury on the series pinned: the one with the pin's key, wherever the layout has it now; without a
+// key, or one no series has, the one at its pixel when its layout is the current one or the one before, as a click
+// may come before a new layout reached the viewer. Otherwise, the one the autopilot picks (autopilotPick). ok is false
+// when no series has been scored yet.
+func (d *Detector) Jury(t time.Time, pin Pin) (JuryView, bool) {
 	o := d.layoutNow()
-	if version == o.layout.Version && pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
+	pixel := -1
+	switch s := d.series[pin.Key]; {
+	case pin.Key != "" && s != nil:
+		pixel = o.pixelOf(s)
+	case pin.Layout == o.layout.Version:
+		pixel = pin.Pixel
+	case pin.Layout == o.prevVersion && pin.Pixel >= 0 && pin.Pixel < len(o.prev):
+		pixel = o.pixelOf(o.prev[pin.Pixel])
+	}
+	if pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
 		return d.cfg.jury(o.series[pixel], pixel, o.layout.Version, "pinned"), true
 	}
 	pick, why := d.autopilotPick(t, o)

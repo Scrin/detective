@@ -81,8 +81,9 @@ type Detector struct {
 	series  map[string]*series
 	shards  [][]*series
 	// generation counts the series made, so the wall's layout is laid out again only when there are new ones; wall
-	// is the layout, as of a generation.
+	// is the layout, as of a generation, under wallMu.
 	generation int
+	wallMu     sync.Mutex
 	wall       *wallOrder
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time

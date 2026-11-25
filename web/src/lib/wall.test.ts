@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WallLayout } from '../api/types'
+import { fixtures } from '../test/render'
 import {
   applyPixels,
   decodePixels,
@@ -10,6 +11,7 @@ import {
   lit,
   pixelAt,
   newSignals,
+  pinWithKey,
   placeWall,
   scoreRates,
   shelves,
@@ -235,5 +237,19 @@ describe('scoreRates', () => {
     expect(scoreRates([at(0, 0), at(30, 300)], 30_000).rate).toBeCloseTo(600)
     expect(scoreRates([at(0, 0), at(10, 100)], 10_000).rate).toBeUndefined()
     expect(scoreRates([at(0, 0)], 0).rate).toBeUndefined()
+  })
+})
+
+describe('pinWithKey', () => {
+  const view = { ...fixtures.jury, why: 'pinned' as const, layout: 4, pixel: 9 }
+  it('takes the key of the series the jury answered the pin with, so the pin follows it to a new layout', () => {
+    expect(pinWithKey({ layout: 4, pixel: 9 }, view, false)).toEqual({ layout: 4, pixel: 9, key: view.key })
+  })
+  it("adds nothing to a pin with a key, to no pin, or from an answer that isn't to this pin", () => {
+    expect(pinWithKey({ layout: 4, pixel: 9, key: 'k' }, view, false)).toBeUndefined()
+    expect(pinWithKey(undefined, view, false)).toBeUndefined()
+    expect(pinWithKey({ layout: 4, pixel: 9 }, view, true)).toBeUndefined()
+    expect(pinWithKey({ layout: 4, pixel: 8 }, view, false)).toBeUndefined()
+    expect(pinWithKey({ layout: 4, pixel: 9 }, { ...view, why: 'tour' }, false)).toBeUndefined()
   })
 })
