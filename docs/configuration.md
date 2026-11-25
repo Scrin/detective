@@ -466,8 +466,9 @@ scrape, which Prometheus sends separately. Signals still step once an evaluation
 cluster, one replica's samples are taken; once it has been silent for longer than `metricml.push.failover`, the next
 replica to send is taken instead, and what that one sent in the meantime is lost, as in the metrics store's HA
 deduplication. Requests are `remote_write` 1.0 (Prometheus's default), up to 10 MB as sent; two decode at once, and
-others wait, then get a 503, which Prometheus sends again. A request when push is off gets a 404, which it doesn't.
-Metric metadata, native histograms and exemplars aren't used.
+others wait, then get a 503, which Prometheus sends again; so does a request while Detective starts, before the models
+are set up. A request when push is off gets a 404, which Prometheus doesn't send again. Metric metadata, native
+histograms and exemplars aren't used.
 
 The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
 say when push has taken nothing for 5 minutes, when the warm start has run over half an hour, when it failed and the models learn as they go, and when the models

@@ -96,6 +96,14 @@ func TestMetricMLViews(t *testing.T) {
 	if _, err := api.MetricMLWall(-1); !errors.Is(err, server.ErrUnavailable) {
 		t.Errorf("without the models: %v, want unavailable", err)
 	}
+	// A push before the models are set up: not found where they don't take pushes, which Prometheus drops; busy where
+	// they're starting, which it sends again.
+	if err := api.RemoteWrite(t.Context(), nil); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a push without pushes: %v, want not found", err)
+	}
+	if err := (&webapi.API{Pushes: true}).RemoteWrite(t.Context(), nil); !errors.Is(err, server.ErrBusy) {
+		t.Errorf("a push while the models start: %v, want busy", err)
+	}
 	api.SetMetricML(liveViews{l})
 	wall, err := api.MetricMLWall(-1)
 	if err != nil {

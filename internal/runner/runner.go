@@ -333,6 +333,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	r.api = &webapi.API{
 		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels, Links: r.links,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
+		Pushes:     cfg.MetricML.Enabled && cfg.MetricML.Push.Enabled,
 	}
 	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, r.api, webui.Handler(), r.logs.server)
 	if err != nil {

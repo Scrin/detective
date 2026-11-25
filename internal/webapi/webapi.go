@@ -44,6 +44,10 @@ type API struct {
 	// Links, when set, builds the links into Grafana in a finding's detail.
 	Links *links.Resolver
 
+	// Pushes is set by detective run when its learned models take pushes: until it has set them up, a push is answered
+	// as busy (503), which Prometheus sends again, rather than not found (404), which it drops.
+	Pushes bool
+
 	overviews overviewCache
 	// metricml is the learned models' displays, once the runner has set them up.
 	metricml atomic.Pointer[mlViews]
@@ -188,7 +192,10 @@ var errNoMetricML = fmt.Errorf("%w: the learned models run in detective run, wit
 // RemoteWrite gives a remote_write request to the learned models; see server.API.
 func (a *API) RemoteWrite(ctx context.Context, body []byte) error {
 	h := a.metricml.Load()
-	if h == nil {
+	switch {
+	case h == nil && a.Pushes:
+		return fmt.Errorf("%w: the learned models are starting; Prometheus sends it again", server.ErrBusy)
+	case h == nil:
 		return fmt.Errorf("%w: pushes go to the learned models, which run in detective run with metricml.enabled and metricml.push.enabled", server.ErrNotFound)
 	}
 	return h.v.RemoteWrite(ctx, body)
