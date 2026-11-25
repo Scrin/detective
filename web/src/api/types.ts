@@ -667,8 +667,9 @@ export interface WallSignal {
 export interface JuryView {
   pixel: number
   layout: number
-  /** How it was chosen: pinned, hottest (lit furthest beyond its bar), or tour (a calm one, in turn). */
-  why: 'pinned' | 'hottest' | 'tour'
+  /** How it was chosen: pinned; newest, the autopilot's pick of the series the newest samples lit; hottest, its pick
+   * of all the lit series, when the one it showed went calm; or tour (a calm one, in turn). */
+  why: 'pinned' | 'newest' | 'hottest' | 'tour'
   key: string
   /** The series' labels from the metrics store: data from the stack, shown as text only. */
   labels: Record<string, string>

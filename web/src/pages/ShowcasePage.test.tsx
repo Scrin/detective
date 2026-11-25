@@ -7,13 +7,13 @@ describe('ShowcasePage', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the wall, the jury on the hottest series, and the ticker', async () => {
+  it('shows the wall, the jury on the newest unusual series, and the ticker', async () => {
     const calls = mockApi()
     renderAt('/showcase')
     expect(await screen.findByRole('img', { name: 'LED wall: 4 series, 1 lit now' })).toBeInTheDocument()
     const jury = screen.getByRole('region', { name: 'Jury' })
     expect(jury).toHaveTextContent(fixtures.jury.family)
-    expect(jury).toHaveTextContent('autopilot, the hottest lit series')
+    expect(jury).toHaveTextContent('autopilot, the newest unusual series')
     expect(jury).toHaveTextContent('shape and level')
     expect(jury).toHaveTextContent(
       `shape: ${fixtures.jury.verdict.agree} of ${fixtures.jury.verdict.voters} past their bar`,

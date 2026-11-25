@@ -369,6 +369,7 @@ function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
 
 const whyText: Record<JuryView['why'], string> = {
   pinned: 'pinned',
+  newest: 'autopilot, the newest unusual series',
   hottest: 'autopilot, the hottest lit series',
   tour: 'autopilot, touring calm series',
 }

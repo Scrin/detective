@@ -166,6 +166,8 @@ type series struct {
 	family string
 	labels labels
 	kind   Kind
+	// fed is the detector's feed that last gave it a sample, for the jury's autopilot to find the newest.
+	fed    uint32
 	entity unique.Handle[inventory.Entity]
 	// group is its entity and family, the key Groups gathers series by; shard, the detector's shard it's in.
 	group unique.Handle[string]

@@ -721,7 +721,7 @@ func TestWindow(t *testing.T) {
 }
 
 // TestWallAndJury: the wall lays series out by job, family and key, and shows each one's state; the jury follows a
-// pinned pixel, else the hottest lit series, else tours the calm ones.
+// pinned pixel, else the series the newest samples lit, else tours the calm ones.
 func TestWallAndJury(t *testing.T) {
 	d := New(trimmedConfig(), compose(), nil)
 	end := t0.Add(60 * time.Hour)
@@ -763,8 +763,8 @@ func TestWallAndJury(t *testing.T) {
 	if w := d.Wall(at, w.Frame.Layout, nil); w.Layout != nil || w.Frame.Pixels[0]&0xf < StateKMeans || w.Frame.Pixels[0]>>4 == 0 || w.Frame.Ticker.Lit != 1 {
 		t.Errorf("after the spike: %+v, want h1 lit far beyond its bar, and no layout again", w)
 	}
-	if j, ok := d.Jury(at, -1, -1); !ok || j.Why != "hottest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
-		t.Errorf("autopilot: %+v, want the hottest, h1, its tape ending lit", j)
+	if j, ok := d.Jury(at, -1, -1); !ok || j.Why != "newest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
+		t.Errorf("autopilot: %s %s, want h1, the series the newest sample lit, its tape ending lit", j.Why, j.Key)
 	}
 }
 
@@ -984,5 +984,62 @@ func TestReadAheadSlices(t *testing.T) {
 		if !next.Equal(o.To.Add(time.Minute)) {
 			t.Errorf("%d series: the slices end at %s, want %s", tc.n, next, o.To)
 		}
+	}
+}
+
+// TestAutopilot: with nobody pinning a series, the jury moves at most every autopilotDwell to the most interesting of
+// the series the samples fed since it last looked lit: one that has just lit before one lit for hours with a ratio
+// pinned at its cap; meanwhile, and with nothing new lit, it stays on the series it shows while that's lit; when that
+// goes calm, the hottest lit series it hasn't shown lately; with none lit, a calm one.
+func TestAutopilot(t *testing.T) {
+	d := New(DefaultConfig(), compose(), nil)
+	at := t0.Add(50 * time.Hour)
+	mk := func(host string, fed uint32, ratio float64, newlyLit bool) *series {
+		s := d.lookup(gauge(host), "queue_depth", KindGauge, []query.Point{{T: at}})
+		s.step, s.fed, s.taped = time.Minute, fed, 2
+		s.last = verdict{t: instantOf(at), x: 1, scored: true, ruling: ruling{level: ratio > 0, lvRatio: ratio}}
+		switch {
+		case ratio > 0 && newlyLit:
+			s.tapeLV = 0b01
+		case ratio > 0:
+			s.tapeLV = 0b11
+		}
+		return s
+	}
+	pick := func(after time.Duration) JuryView {
+		t.Helper()
+		j, ok := d.Jury(at.Add(after), -1, -1)
+		if !ok {
+			t.Fatal("no jury")
+		}
+		return j
+	}
+	mk("h1", 1, ratioCap, false) // lit for hours, a range of zero width
+	mk("h2", 1, 1.5, true)
+	mk("h3", 1, 0, false)
+	d.feeds = 1
+	if j := pick(0); j.Labels["host"] != "h2" || j.Why != "newest" {
+		t.Fatalf("first: %s %s, want h2, just lit, over h1's capped ratio", j.Labels["host"], j.Why)
+	}
+	h4 := mk("h4", 2, 2, true)
+	d.feeds = 2
+	if j := pick(2 * time.Second); j.Labels["host"] != "h2" {
+		t.Errorf("within the dwell: %s, want h2 still", j.Labels["host"])
+	}
+	if j := pick(6 * time.Second); j.Labels["host"] != "h4" || j.Why != "newest" {
+		t.Errorf("past the dwell: %s %s, want h4, the newest lit", j.Labels["host"], j.Why)
+	}
+	if j := pick(12 * time.Second); j.Labels["host"] != "h4" {
+		t.Errorf("nothing new: %s, want h4 while it's lit", j.Labels["host"])
+	}
+	h4.last.level, h4.tapeLV = false, 0b10
+	if j := pick(18 * time.Second); j.Labels["host"] != "h1" || j.Why != "hottest" {
+		t.Errorf("h4 calm: %s %s, want h1, the lit one not shown lately", j.Labels["host"], j.Why)
+	}
+	for _, s := range d.series {
+		s.last.level = false
+	}
+	if j := pick(24 * time.Second); j.Why != "tour" {
+		t.Errorf("none lit: %s %s, want a tour", j.Labels["host"], j.Why)
 	}
 }

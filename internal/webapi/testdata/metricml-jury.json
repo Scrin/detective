@@ -1,7 +1,7 @@
 {
   "pixel": 0,
   "layout": 4,
-  "why": "hottest",
+  "why": "newest",
   "key": "queue_depth,host=h1.example.com,job=app",
   "labels": {
     "__name__": "queue_depth",

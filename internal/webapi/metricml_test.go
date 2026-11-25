@@ -122,8 +122,8 @@ func TestMetricMLViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j := jury.(metricml.JuryView); j.Why != "hottest" || j.Labels["host"] != "h1.example.com" || len(j.Models) < 10 || !j.Verdict.Level {
-		t.Fatalf("jury %+v: want the hottest, h1's queue, with most of a ring, its level bit set", j)
+	if j := jury.(metricml.JuryView); j.Why != "newest" || j.Labels["host"] != "h1.example.com" || len(j.Models) < 10 || !j.Verdict.Level {
+		t.Fatalf("jury %+v: want h1's queue, the series the newest samples lit, with most of a ring, its level bit set", j)
 	}
 	golden(t, "metricml-wall.json", wall)
 	golden(t, "metricml-jury.json", jury)

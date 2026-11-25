@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math/bits"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -178,8 +179,9 @@ func (s *series) pixel(t time.Time) byte {
 
 // JuryView is one series' models at work on its newest sample.
 type JuryView struct {
-	// Pixel is the series' place on the wall in Layout, for the wall to mark it; Why, how it was chosen: pinned,
-	// hottest (the series lit furthest beyond its bar) or tour (a calm one, in turn, when none is lit).
+	// Pixel is the series' place on the wall in Layout, for the wall to mark it; Why, how it was chosen: pinned;
+	// newest (the autopilot's pick of the series the newest samples lit); hottest (its pick of all the lit series,
+	// when the one it showed went calm); or tour (a calm one, in turn, when none is lit).
 	Pixel  int    `json:"pixel"`
 	Layout int    `json:"layout"`
 	Why    string `json:"why"`
@@ -241,37 +243,128 @@ type JuryPoint struct {
 }
 
 // Jury returns the jury on the series at pixel in the layout version, when that's the current one and the pixel is
-// in it; otherwise the series lit furthest beyond its bar, or with none lit a calm one, a different one each minute.
-// ok is false when no series has been scored yet.
+// in it; otherwise the one the autopilot picks (autopilotPick). ok is false when no series has been scored yet.
 func (d *Detector) Jury(t time.Time, version, pixel int) (JuryView, bool) {
 	o := d.layoutNow()
-	pick, why := -1, "pinned"
 	if version == o.layout.Version && pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
-		pick = pixel
+		return d.cfg.jury(o.series[pixel], pixel, o.layout.Version, "pinned"), true
 	}
+	pick, why := d.autopilotPick(t, o)
 	if pick < 0 {
-		why = "hottest"
-		best := 0.0
-		var calm []int
-		for i, s := range o.series {
-			if !s.last.scored || !s.fresh(t) {
-				continue
-			}
-			if r := max(s.last.kmRatio, s.last.lvRatio); (s.last.kmeans || s.last.level) && r > best {
-				pick, best = i, r
-			}
-			if !s.constant {
-				calm = append(calm, i)
-			}
-		}
-		if pick < 0 {
-			if len(calm) == 0 {
-				return JuryView{}, false
-			}
-			why, pick = "tour", calm[int(t.Unix()/60)%len(calm)]
-		}
+		return JuryView{}, false
 	}
 	return d.cfg.jury(o.series[pick], pick, o.layout.Version, why), true
+}
+
+// autopilotDwell is the least the jury's autopilot stays on a series before it moves on, so it doesn't flicker between
+// the series every push lights; autopilotRecent, how many of those it showed last it doesn't go back to while there are
+// others.
+const (
+	autopilotDwell  = 5 * time.Second
+	autopilotRecent = 8
+)
+
+// autopilot is the jury's pick when nobody pinned a series, one for every viewer: the series shown, why, since when,
+// the feed it last looked through, and the last few shown. Viewers read the models at once, so it has a lock of its
+// own.
+type autopilot struct {
+	mu    sync.Mutex
+	key   string
+	why   string
+	at    time.Time
+	feeds uint32
+	shown []string
+}
+
+// interest is how much a lit series is worth showing, for the autopilot: not one it showed lately, then one that has
+// just lit (its sample before was calm) rather than one lit a while, then how far beyond its bar, counted up to three
+// times it as the wall's heat is, so a ratio pinned at its cap by a range of zero width isn't worth more than any
+// other far beyond its bar; then the newest fed.
+type interest struct {
+	recent, newlyLit bool
+	ratio            float64
+	fed              uint32
+}
+
+func interestOf(s *series, shown []string) interest {
+	bits := s.tapeKM | s.tapeLV
+	return interest{
+		recent: slices.Contains(shown, s.key), newlyLit: bits&1 == 1 && (s.taped < 2 || bits&2 == 0),
+		ratio: min(max(s.last.kmRatio, s.last.lvRatio), 3), fed: s.fed,
+	}
+}
+
+func (a interest) better(b interest) bool {
+	switch {
+	case a.recent != b.recent:
+		return !a.recent
+	case a.newlyLit != b.newlyLit:
+		return a.newlyLit
+	case a.ratio != b.ratio:
+		return a.ratio > b.ratio
+	}
+	return a.fed > b.fed
+}
+
+// autopilotPick picks the series the jury shows when nobody pinned one, and says why: newest, hottest or tour. At most
+// every autopilotDwell it moves on to the most interesting of the series lit by the samples fed since it last looked;
+// meanwhile, and when none was lit, it stays on the series it shows while that's still lit. When it isn't, it moves
+// to the most interesting lit series of all; with none lit, to a calm one, a different one each minute.
+func (d *Detector) autopilotPick(t time.Time, o *wallOrder) (int, string) {
+	ap := &d.autopilot
+	ap.mu.Lock()
+	defer ap.mu.Unlock()
+	due := t.Sub(ap.at) >= autopilotDwell
+	cur, curLit, newest, hottest := -1, false, -1, -1
+	var newestI, hottestI interest
+	var calm []int
+	for i, s := range o.series {
+		if !s.last.scored || !s.fresh(t) {
+			continue
+		}
+		if !s.constant {
+			calm = append(calm, i)
+		}
+		lit := s.last.kmeans || s.last.level
+		if s.key == ap.key {
+			cur, curLit = i, lit
+		}
+		if !lit {
+			continue
+		}
+		in := interestOf(s, ap.shown)
+		if hottest < 0 || in.better(hottestI) {
+			hottest, hottestI = i, in
+		}
+		if s.fed > ap.feeds && (newest < 0 || in.better(newestI)) {
+			newest, newestI = i, in
+		}
+	}
+	move := func(i int, why string) (int, string) {
+		if key := o.series[i].key; key != ap.key {
+			ap.key, ap.at = key, t
+			ap.shown = append(ap.shown, key)
+			if len(ap.shown) > autopilotRecent {
+				ap.shown = ap.shown[len(ap.shown)-autopilotRecent:]
+			}
+		}
+		ap.why = why
+		return i, why
+	}
+	if due {
+		ap.feeds = d.feeds
+	}
+	switch {
+	case due && newest >= 0:
+		return move(newest, "newest")
+	case cur >= 0 && (curLit || !due):
+		return cur, ap.why
+	case hottest >= 0:
+		return move(hottest, "hottest")
+	case len(calm) > 0:
+		return move(calm[int(t.Unix()/60)%len(calm)], "tour")
+	}
+	return -1, ""
 }
 
 func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {

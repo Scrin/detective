@@ -86,6 +86,10 @@ type Detector struct {
 	wall       *wallOrder
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time
+	// feeds counts the feeds, each series' fed the one that last gave it a sample; autopilot is the jury's pick when
+	// nobody pinned one.
+	feeds     uint32
+	autopilot autopilot
 	skipped   int
 }
 
@@ -136,6 +140,9 @@ type feed struct {
 
 // until feeds the points up to and including t.
 func (f *feed) until(d *Detector, t time.Time) {
+	if f.next < len(f.points) && !f.points[f.next].T.After(t) {
+		f.s.fed = d.feeds
+	}
 	for f.next < len(f.points) && !f.points[f.next].T.After(t) {
 		p := f.points[f.next]
 		f.next++
@@ -154,6 +161,7 @@ func (f *feed) until(d *Detector, t time.Time) {
 
 // feedUntil feeds a prepared batch's points up to and including t, each shard at once.
 func (d *Detector) feedUntil(feeds [][]*feed, t time.Time) {
+	d.feeds++
 	d.each(func(i int) {
 		for _, f := range feeds[i] {
 			f.until(d, t)
