@@ -74,6 +74,13 @@ describe('CandidatePage', () => {
     expect(screen.getByText(/If a signal no rule matches joins it/)).toBeInTheDocument()
   })
 
+  it('says a sealed candidate takes no new signals', async () => {
+    const d = fixtures.candidate
+    mockApi({ candidate: { ...d, candidate: { ...d.candidate, sealed: true } } })
+    renderAt(`/candidates/${d.short_id}`)
+    expect(await screen.findByText(/Sealed: its finding has had all the judgements it gets/)).toBeInTheDocument()
+  })
+
   it('marks a finding a quiet rule kept from notifying', async () => {
     const d = fixtures.candidate
     const rule = { rule: 'dev-box', action: 'quiet' as const, reason: 'a sandbox' }

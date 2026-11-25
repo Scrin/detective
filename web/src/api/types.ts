@@ -138,6 +138,9 @@ export interface Candidate {
   title: string
   /** The suppression rule holding it back, if any. */
   suppressed?: Suppression
+  /** Set when its finding has had all the judgements it gets: from then on only its own signals join it, and
+   * anything else that links to it opens a candidate of its own. */
+  sealed?: boolean
 }
 
 export interface Evidence {

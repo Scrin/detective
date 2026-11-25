@@ -33,6 +33,7 @@ type metrics struct {
 	changes          *prometheus.CounterVec
 	candidates       *prometheus.CounterVec
 	merged           prometheus.Counter
+	sealed           prometheus.Counter
 	candidatesOpen   prometheus.Gauge
 	errors           prometheus.Counter
 	logLines         *prometheus.CounterVec
@@ -124,6 +125,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_candidates_opened_total", Help: "Candidates that opened, by whether they recurred: true when earlier ones happened at the same time of day.",
 		}, []string{"recurring"}),
 		merged:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_merged_total", Help: "Candidates folded into an older one when a signal linked them."}),
+		sealed:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_candidates_sealed_total", Help: "Candidates sealed as their findings had all the judgements they get: signals that link to them open candidates of their own."}),
 		candidatesOpen: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_candidates_open", Help: "Candidates open now."}),
 		errors:         prometheus.NewCounter(prometheus.CounterOpts{Name: "detective_evaluation_errors_total", Help: "Query and read errors during evaluation."}),
 		logLines:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_lines_read_total", Help: "Log lines read, by scope."}, []string{"scope"}),
@@ -155,7 +157,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		pendingTriage: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
 		triageOldest: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "detective_triage_oldest_pending_seconds",
-			Help: "How long the candidate that has waited longest for triage has waited, at the last evaluation; 0 when none waits.",
+			Help: "How long the candidate that has waited longest for triage has waited past the time its triage was meant to start, at the last evaluation; 0 when none waits.",
 		}),
 		unsent: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_notifications_unsent", Help: "Findings whose notification failed and is tried again each evaluation."}),
 		toolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -322,6 +324,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.changes)
 	f(m.candidates)
 	f(m.merged)
+	f(m.sealed)
 	f(m.candidatesOpen)
 	f(m.errors)
 	f(m.logLines)

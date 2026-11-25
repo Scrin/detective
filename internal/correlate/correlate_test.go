@@ -520,3 +520,77 @@ func TestNoScopeDoesNotBridge(t *testing.T) {
 		t.Errorf("opened %+v, open %+v: want the trace service's candidate with h1's nginx, and h2's on its own", opened, open)
 	}
 }
+
+// TestSealed: a sealed candidate takes no new signals: one that links to it opens a candidate of its own, and the
+// refusal is reported, while a later occurrence of one of its own signals still joins it, merging nothing else it
+// links to. The seal shows in its snapshots, so it's saved, and comes back with Resume.
+func TestSealed(t *testing.T) {
+	api, _ := sig("deviation/api", ent("h1", "app", "api"), t0, time.Hour)
+	db, _ := sig("deviation/db", ent("h1", "app", "db"), t0.Add(5*time.Minute), time.Hour)
+	c := correlate.New(time.UTC)
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{api}}, t0)
+	id := opened[0].ID
+	if !c.Seal(id) || c.Seal(id) || c.Seal("no such candidate") {
+		t.Fatal("Seal: want true once for the open candidate, then false")
+	}
+	if open := c.Open(); len(open) != 1 || !open[0].Sealed {
+		t.Fatalf("open %+v, want the candidate sealed", open)
+	}
+	opened, _, _ = c.Update(detect.Result{Opened: []detect.Signal{db}}, db.Start)
+	if len(opened) != 1 || opened[0].Primary().ID != db.ID {
+		t.Fatalf("opened %+v, want the db in a candidate of its own", opened)
+	}
+	if r := c.Refused(); len(r) != 1 || r[0].Candidate != id || r[0].Reason != correlate.RefusedSealed {
+		t.Errorf("refused %+v, want the link to the sealed candidate", r)
+	}
+
+	// The api's signal ends and comes back: it joins its sealed candidate, and the db's, which it also links to,
+	// stays apart.
+	ended := api
+	ended.End = t0.Add(10 * time.Minute)
+	c.Update(detect.Result{Closed: []detect.Signal{ended}}, ended.End)
+	again := api
+	again.Start = t0.Add(15 * time.Minute)
+	_, _, merged := c.Update(detect.Result{Opened: []detect.Signal{again}}, again.Start)
+	if j := c.Joins(); len(merged) != 0 || len(j) != 1 || j[0].Candidate != id {
+		t.Fatalf("joins %+v, merged %+v: want the api back in its sealed candidate, merging nothing", j, merged)
+	}
+	open := c.Open()
+	if len(open) != 2 || len(open[0].Signals) != 2 || len(open[1].Signals) != 1 {
+		t.Fatalf("open %+v, want the sealed candidate with the api twice, and the db's alone", open)
+	}
+
+	r := correlate.New(time.UTC)
+	r.Resume(open, again.Start, nil)
+	if got := r.Open(); !got[0].Sealed || got[1].Sealed {
+		t.Errorf("resumed %+v, want the seal kept", got)
+	}
+}
+
+// TestNoScopeStartsTogether: a signal without a scope, such as a trace service without a host, names its workload on
+// every scope, so it links to the same workload on a scope only when they start together, not for as long as that
+// one's candidate is open; the same workload on one scope, or without one on both, links all along.
+func TestNoScopeStartsTogether(t *testing.T) {
+	svc := inventory.Entity{Workload: inventory.Ref{Label: "service", Value: "nginx"}}
+	nginx, _ := sig("template/nginx", ent("h1", "proxy", "nginx"), t0, 3*time.Hour)
+	late, _ := sig("deviation/span_latency", svc, t0.Add(2*time.Hour), time.Hour)
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Opened: []detect.Signal{nginx}}, t0)
+	opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{late}}, late.Start)
+	if len(opened) != 1 || opened[0].Primary().ID != late.ID || len(c.Joins()) != 0 {
+		t.Fatalf("opened %+v, joins %+v: want the trace service's own candidate, two hours after h1's nginx", opened, c.Joins())
+	}
+
+	// On the same scope, the same workload joins hours later; apart from the trace service's start, it merges nothing.
+	again, _ := sig("deviation/nginx_cpu", ent("h1", "proxy", "nginx"), t0.Add(165*time.Minute), time.Hour)
+	c.Update(detect.Result{Opened: []detect.Signal{again}}, again.Start)
+	if j := c.Joins(); len(j) != 1 || j[0].Signal != again.ID || j[0].Reason != correlate.LinkSameWorkload || !strings.Contains(j[0].Candidate, nginx.ID) {
+		t.Errorf("joins %+v, want h1's nginx CPU in its nginx candidate, the same workload", j)
+	}
+	// Without a scope on both, too.
+	more, _ := sig("deviation/span_errors", svc, t0.Add(4*time.Hour), time.Hour)
+	c.Update(detect.Result{Opened: []detect.Signal{more}}, more.Start)
+	if j := c.Joins(); len(j) != 1 || j[0].Signal != more.ID || !strings.Contains(j[0].Candidate, late.ID) {
+		t.Errorf("joins %+v, want the trace service's errors in its latency candidate", j)
+	}
+}

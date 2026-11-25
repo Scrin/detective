@@ -617,7 +617,7 @@ func (r *Runner) setup(ctx context.Context) error {
 			if r.hold(ctx, c.Candidate, r.suppression(c.Candidate)) {
 				continue
 			}
-			r.pending[c.ID] = &pendingTriage{due: now, first: c.Start}
+			r.pending[c.ID] = &pendingTriage{due: now, first: c.Start, wanted: c.Start.Add(settleFor)}
 		}
 		if len(waiting) > 0 {
 			r.logs.triage.Info("triaging candidates an earlier run left waiting", "candidates", len(waiting))
@@ -737,7 +737,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
 		if skip := r.hold(ctx, c, r.suppression(c)); r.work != nil && !skip {
 			link, _ := tracing.LinkTo(ctx)
-			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, found: link, signals: len(c.Signals)}
+			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, wanted: to.Add(settleFor), found: link, signals: len(c.Signals)}
 			r.logs.triage.DebugContext(ctx, "triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
 		}
 	}
@@ -770,7 +770,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	r.m.pendingTriage.Set(float64(len(r.pending)))
 	var oldest time.Duration
 	for _, p := range r.pending {
-		oldest = max(oldest, to.Sub(p.first))
+		oldest = max(oldest, p.late(to))
 	}
 	r.m.triageOldest.Set(oldest.Seconds())
 	r.m.unsent.Set(float64(len(r.unsent)))
@@ -1001,6 +1001,9 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	// to no candidate now, and opens again as new.
 	going := r.engine.KeepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })
 	r.corr.Resume(cands, evaluated, going)
+	for id, f := range r.findings {
+		r.seal(ctx, id, f.Judgements())
+	}
 	r.m.resumed.Add(float64(len(cands)))
 	if len(open) > 0 || len(going) > 0 {
 		r.logs.correlate.InfoContext(ctx, "candidates resumed", "candidates", len(open), "with_findings", withFindings,

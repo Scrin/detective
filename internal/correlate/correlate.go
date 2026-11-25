@@ -31,7 +31,9 @@ const (
 	WaveWindow = 5 * time.Minute
 	// JoinWindow is how close in start time signals on neighbouring entities must be to join one candidate. Signals
 	// of the same workload join for as long as the candidate is open; neighbours only when they start together, so
-	// a long outage doesn't swallow everything else that happens on its host.
+	// a long outage doesn't swallow everything else that happens on its host. A workload without a scope, such as a
+	// trace service without a host, names that workload on every scope, so with the workload on a scope it's a
+	// neighbour, not the same workload: they join only when they start together.
 	JoinWindow = 30 * time.Minute
 	// HostWindow is how close in start time two signals related only through their host must be to join: one on an
 	// entity without a workload, such as the host's node_exporter or a scrape check, and one of another group on the
@@ -61,6 +63,10 @@ type Candidate struct {
 	// Suppressed is the suppression rule that holds the candidate back, if any. The runner sets it from the
 	// configuration's rules each time it saves the candidate; the correlator leaves it.
 	Suppressed *Suppression `json:"suppressed,omitempty"`
+	// Sealed means the candidate takes no new signals, as it has had all the judgements it gets and a signal that
+	// joined would never be judged: anything that links to it opens a candidate of its own or joins another. Later
+	// occurrences of its own signals still join, such as one that flaps or comes back after a restart. Seal sets it.
+	Sealed bool `json:"sealed,omitempty"`
 }
 
 // Suppression is a suppression rule holding a candidate back: its name, its action (quiet or skip_triage) and its
@@ -205,6 +211,8 @@ const (
 	// on every scope, and the signal's scope is new to the candidate; or the signal has no scope and would merge
 	// candidates on other scopes.
 	RefusedNoScope = "no_scope"
+	// RefusedSealed: the candidate is sealed, and the signal isn't one of its own.
+	RefusedSealed = "sealed"
 )
 
 // Attach says that a change was attached to a candidate, for the log.
@@ -367,6 +375,18 @@ func (c *Correlator) Refresh(active []detect.Signal) {
 	}
 }
 
+// Seal stops the open candidate id taking new signals; see Candidate.Sealed. It reports whether the candidate was
+// open and not sealed already.
+func (c *Correlator) Seal(id string) bool {
+	for _, cand := range c.open {
+		if cand.ID == id && !cand.Sealed {
+			cand.Sealed = true
+			return true
+		}
+	}
+	return false
+}
+
 // Open returns snapshots of the open candidates.
 func (c *Correlator) Open() []Candidate {
 	out := make([]Candidate, 0, len(c.open))
@@ -447,8 +467,12 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 		return cand
 	}
 	// Merge every linked candidate into the oldest; a signal without a scope merges only candidates on its scopes,
-	// unless it has none yet.
+	// unless it has none yet. A sealed candidate takes back its own signal and merges nothing: what else the signal
+	// links to stays apart.
 	into := near[0]
+	if i := slices.IndexFunc(near, func(x *Candidate) bool { return x.Sealed }); i >= 0 {
+		into, near = near[i], near[i:i+1]
+	}
 	for _, other := range near[1:] {
 		if s.Entity.Scope.Value == "" {
 			if in, more := into.scopes(), other.scopes(); len(in) > 0 && !subset(more, in) {
@@ -474,7 +498,7 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	}
 	c.joins = append(c.joins, Join{Signal: s.ID, Candidate: into.ID, Why: why[into], Reason: reasons[into]})
 	c.attachChanges(into, s.Entity, into.Start.Add(-ChangeWindow))
-	if !s.JoinOnly {
+	if !s.JoinOnly && !into.Sealed {
 		c.takeWaiting(into, s)
 	}
 	return nil
@@ -493,11 +517,15 @@ func (c *Correlator) takeWaiting(cand *Candidate, s detect.Signal) {
 	})
 }
 
-// through says why s may not join cand through its member o, or "" when it may. A member that only joined is
-// evidence, not a bridge: nothing joins through it but a later occurrence of itself. A member without a scope, such
-// as a trace service without a host, names its workload on every scope: through it, a signal joins only on a scope
-// the candidate's other members have, or when they have none.
+// through says why s may not join cand through its member o, or "" when it may. A sealed candidate takes only later
+// occurrences of its own signals. A member that only joined is evidence, not a bridge: nothing joins through it but a
+// later occurrence of itself. A member without a scope, such as a trace service without a host, names its workload
+// on every scope: through it, a signal joins only on a scope the candidate's other members have, or when they have
+// none.
 func through(cand *Candidate, o, s detect.Signal) string {
+	if cand.Sealed && o.ID != s.ID {
+		return RefusedSealed
+	}
 	if o.JoinOnly && o.ID != s.ID {
 		return RefusedJoinOnly
 	}
@@ -691,12 +719,16 @@ func (c *Correlator) link(o, s detect.Signal) string {
 	return link(o, s)
 }
 
-// link says why signal s belongs with o, or "" when it doesn't.
+// link says why signal s belongs with o, or "" when it doesn't. The same workload links for as long as the
+// candidate is open; a workload without a scope and the same one on a scope, only when they start together, as the
+// one without a scope names it on every scope.
 func link(o, s detect.Signal) string {
-	if sameWorkload(o.Entity, s.Entity) {
+	d := s.Start.Sub(o.Start)
+	together := d <= JoinWindow && d >= -JoinWindow
+	if sameWorkload(o.Entity, s.Entity) && (o.Entity.Scope.Value == s.Entity.Scope.Value || together) {
 		return "the same workload"
 	}
-	if d := s.Start.Sub(o.Start); d > JoinWindow || d < -JoinWindow {
+	if !together {
 		return ""
 	}
 	if (o.HostWide || s.HostWide) && o.Entity.Scope.Value != "" && o.Entity.Scope.Value == s.Entity.Scope.Value {

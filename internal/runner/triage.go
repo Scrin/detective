@@ -42,9 +42,11 @@ const (
 
 // pendingTriage is a candidate waiting for triage, or for judging again after signals joined it.
 type pendingTriage struct {
-	// first is when the candidate opened, or when it grew for a judgement again.
-	due, first time.Time
-	inflight   bool
+	// first is when the candidate opened, or when it grew for a judgement again. wanted is when its triage was meant
+	// to start, after the waits planned for its signals to settle and between judgements: due, before any retry put
+	// it back. How long a triage waits for the LLM counts from wanted.
+	due, first, wanted time.Time
+	inflight           bool
 	// attempts counts triages started, for the log.
 	attempts int
 	// found links the triage's trace to the evaluation that opened the candidate.
@@ -53,6 +55,18 @@ type pendingTriage struct {
 	signals int
 	// again is set when the candidate has a finding already, and is judged again.
 	again bool
+}
+
+// late is how long the triage has waited past the time it was meant to start; 0 before then.
+func (p *pendingTriage) late(now time.Time) time.Duration { return max(0, now.Sub(p.wanted)) }
+
+// seal stops candidate id taking new signals once its finding has had all its judgements, as a signal that joined
+// would never be judged; see correlate.Candidate.Sealed.
+func (r *Runner) seal(ctx context.Context, id string, judgements int) {
+	if judgements >= maxJudgements && r.corr.Seal(id) {
+		r.m.sealed.Inc()
+		r.logs.triage.InfoContext(ctx, "candidate sealed", "candidate", id, "judgements", judgements)
+	}
 }
 
 // startWorker sets up the LLM's work: template classification when there are log scopes, and triage.
@@ -235,6 +249,7 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 			continue
 		}
 		if f.Judgements() >= maxJudgements {
+			r.seal(ctx, c.ID, f.Judgements())
 			if r.capped[c.ID] != len(added) {
 				r.capped[c.ID] = len(added)
 				r.m.rejudgements.WithLabelValues("capped").Inc()
@@ -251,7 +266,7 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 			due = next
 		}
 		link, _ := tracing.LinkTo(ctx)
-		r.pending[c.ID] = &pendingTriage{due: due, first: now, found: link, signals: len(c.Signals), again: true}
+		r.pending[c.ID] = &pendingTriage{due: due, first: now, wanted: due, found: link, signals: len(c.Signals), again: true}
 		r.logs.triage.DebugContext(ctx, "rejudgement queued", "candidate", c.ID, "finding", f.Short(), "signals_added", len(added),
 			"critical", critical, "due", due.UTC())
 	}
@@ -267,7 +282,7 @@ func (r *Runner) settle(p *pendingTriage, c correlate.Candidate, f *finding.Find
 	p.signals = len(c.Signals)
 	switch {
 	case p.again && f != nil && criticalAmong(c, addedSignals(c, f.Signals)):
-		p.due = now
+		p.due, p.wanted = now, now
 		return
 	case !p.again && c.Critical:
 		return
@@ -277,7 +292,7 @@ func (r *Runner) settle(p *pendingTriage, c correlate.Candidate, f *finding.Find
 		want = limit
 	}
 	if want.After(p.due) {
-		p.due = want
+		p.due, p.wanted = want, want
 	}
 }
 
@@ -426,6 +441,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if err != nil {
 		r.storeFailed(ctx, "finding", err, "finding", f.Short())
 	}
+	r.seal(ctx, id, f.Judgement)
 	// A finding that notifies, or would outside shadow mode, is the significant kind.
 	level := slog.LevelInfo
 	if notifiable {

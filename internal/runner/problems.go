@@ -91,17 +91,16 @@ func (r *Runner) problems(now time.Time) []Problem {
 			Text: fmt.Sprintf("LLM requests for %s fail (%s): %s. Run detective probe to check the endpoint.", f.what, f.class, f.err),
 		})
 	}
-	var oldest time.Time
+	// Waiting counts from when a triage was meant to start, not the planned waits before it.
+	var late time.Duration
 	for _, p := range r.pending {
-		if oldest.IsZero() || p.first.Before(oldest) {
-			oldest = p.first
-		}
+		late = max(late, p.late(now))
 	}
-	if !oldest.IsZero() && now.Sub(oldest) > triageBehind {
+	if late > triageBehind {
 		add(Problem{
-			Kind: ProblemTriageBehind, Since: oldest, Metric: "detective_triage_oldest_pending_seconds",
-			Text: fmt.Sprintf("A candidate has waited %s for triage: the LLM is down, slow or rate-limited. Candidates get "+
-				"findings without it after 6 hours.", minutes(now.Sub(oldest))),
+			Kind: ProblemTriageBehind, Since: now.Add(-late), Metric: "detective_triage_oldest_pending_seconds",
+			Text: fmt.Sprintf("A candidate has waited %s past its time for triage: the LLM is down, slow or rate-limited. "+
+				"Candidates get findings without it after 6 hours.", minutes(late)),
 		})
 	}
 	if n := len(r.unsent); n > 0 {

@@ -86,6 +86,13 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
                 Its reason: <span className="text-zinc-100">{c.suppressed.reason}</span>
               </p>
             )}
+            {c.sealed && (
+              <p className="mb-3 rounded-md bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300">
+                Sealed: its finding has had all the judgements it gets, so a signal that would join it now opens a
+                candidate of its own, which is judged. Only its own signals still come back to it, such as after a
+                restart.
+              </p>
+            )}
             {detail.finding ? (
               <FindingCard finding={detail.finding} shadow={settings.data?.shadow ?? true} />
             ) : (

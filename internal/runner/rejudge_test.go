@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -62,7 +63,7 @@ func TestRejudge(t *testing.T) {
 		cfg: &cfg, log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(t0), st: st, m: newMetrics(prometheus.NewRegistry()),
 		work: newWorker(), notifier: finding.NewNotifier([]*alertmanager.Client{alertmanager.New(ep)}, cfg.Notify.Alertmanager),
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
-		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{},
+		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{}, corr: correlate.New(time.UTC),
 	}
 	r.notifier.Posted = r.m.posted
 
@@ -103,8 +104,11 @@ func TestRejudge(t *testing.T) {
 		return f
 	}
 
+	// The correlator holds the candidate, which the last judgement seals.
+	r.corr.Resume([]correlate.Candidate{c}, t0, c.Signals)
+
 	// The first triage: harmless.
-	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, signals: len(c.Signals)}
+	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, wanted: t0.Add(settleFor), signals: len(c.Signals)}
 	job := step(3 * time.Minute)
 	if job == nil || job.again != nil {
 		t.Fatalf("first triage: %+v", job)
@@ -125,6 +129,10 @@ func TestRejudge(t *testing.T) {
 	grow(sig("disk", 10*time.Minute, false))
 	if job := step(10 * time.Minute); job != nil || r.pending[c.ID] == nil || !r.pending[c.ID].due.Equal(t0.Add(4*time.Minute+rejudgeEvery)) {
 		t.Fatalf("growth: job %+v, pending %+v", job, r.pending[c.ID])
+	}
+	// Its wait for the spacing is planned: it's late only after.
+	if p := r.pending[c.ID]; p.late(t0.Add(30*time.Minute)) != 0 || p.late(t0.Add(40*time.Minute)) != 6*time.Minute {
+		t.Errorf("late: %v at 30 minutes, %v at 40; want 0 and 6 minutes", p.late(t0.Add(30*time.Minute)), p.late(t0.Add(40*time.Minute)))
 	}
 	grow(sig("cpu", 20*time.Minute, false))
 	if job := step(20 * time.Minute); job != nil {
@@ -173,6 +181,10 @@ func TestRejudge(t *testing.T) {
 	}
 	if a := r.notifier.Alert(ctx, *r.findings[c.ID], t0.Add(47*time.Minute)); a.Labels["severity"] != "critical" {
 		t.Errorf("the alert sent again: %+v", a)
+	}
+	// The fourth judgement was the last: it sealed the candidate, so new signals go to candidates of their own.
+	if open := r.corr.Open(); len(open) != 1 || !open[0].Sealed || counter(t, r.m.sealed) != 1 {
+		t.Errorf("after the last judgement: open %+v, sealed %v; want the candidate sealed, once", open, counter(t, r.m.sealed))
 	}
 
 	// The fourth judgement was the last: growth after it is held back, once.
@@ -248,5 +260,44 @@ func TestSettle(t *testing.T) {
 	r.settle(q, c, nil, t0.Add(2*time.Minute))
 	if !q.due.Equal(t0.Add(settleFor)) {
 		t.Errorf("a critical candidate waited: due %v", q.due)
+	}
+}
+
+// TestTriageLateAfterRetry: a triage that fails is tried again later, but it goes on counting as late from when it
+// was first meant to start, so an LLM that keeps failing shows as triage falling behind.
+func TestTriageLateAfterRetry(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := config.Default()
+	t0 := time.Date(2026, 11, 25, 19, 0, 0, 0, time.UTC)
+	r := &Runner{
+		cfg: &cfg, log: slog.New(slog.DiscardHandler), logs: newLoggers(nil), clk: clock.NewManual(t0), st: st, m: newMetrics(prometheus.NewRegistry()),
+		work: newWorker(), pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
+		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{}, corr: correlate.New(time.UTC),
+	}
+	c := correlate.Candidate{
+		ID: "c@1", Fingerprint: "c", Start: t0, LastActive: t0, Title: "memory rose",
+		Signals: []detect.Signal{{ID: "memory", Detector: "deviation", Name: "memory", Start: t0, Summary: "memory rose"}},
+	}
+	if err := st.SaveCandidate(ctx, c, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	r.pending[c.ID] = &pendingTriage{due: t0.Add(settleFor), first: t0, wanted: t0.Add(settleFor), signals: 1}
+	r.triage(ctx, t0.Add(settleFor), []correlate.Candidate{c}, nil)
+	var job triageJob
+	select {
+	case job = <-r.work.triage:
+	default:
+		t.Fatal("no triage handed to the worker")
+	}
+	r.work.triaged <- triaged{candidate: job.candidate, judgement: job.judgement, err: errors.New("context deadline exceeded")}
+	r.triage(ctx, t0.Add(10*time.Minute), []correlate.Candidate{c}, nil)
+	p := r.pending[c.ID]
+	if p == nil || !p.due.Equal(t0.Add(10*time.Minute+retryTriage)) || p.late(t0.Add(15*time.Minute)) != 12*time.Minute {
+		t.Fatalf("after a failure: %+v; want a retry in %s, late since the time it was due", p, retryTriage)
 	}
 }

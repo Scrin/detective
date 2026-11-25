@@ -40,8 +40,9 @@ func TestProblems(t *testing.T) {
 	r.failing["logs of scope web"] = readFailure{since: t0.Add(-5 * time.Minute), err: "client error: 401"}
 	r.llmResult("triage", &conn.HTTPError{StatusCode: 429}, t0.Add(-40*time.Minute))
 	r.llmResult("triage", &conn.HTTPError{StatusCode: 503}, t0.Add(-10*time.Minute))
-	r.pending["c@1"] = &pendingTriage{first: t0.Add(-45 * time.Minute)}
-	r.pending["c@2"] = &pendingTriage{first: t0.Add(-5 * time.Minute)}
+	// Late by 45 minutes, after a planned wait of 25 between judgements; another queued an hour ago, not due yet.
+	r.pending["c@1"] = &pendingTriage{first: t0.Add(-70 * time.Minute), wanted: t0.Add(-45 * time.Minute)}
+	r.pending["c@2"] = &pendingTriage{first: t0.Add(-60 * time.Minute), wanted: t0.Add(5 * time.Minute)}
 	r.unsent["c@3"], r.unsentSince = true, t0.Add(-2*time.Minute)
 	r.unwritten = map[string]*unwrittenAnnotation{"c@4": {since: t0.Add(-3 * time.Minute)}, "c@5": {since: t0.Add(-time.Minute)}}
 	r.annotationsOff = t0.Add(-time.Hour)
@@ -71,8 +72,8 @@ func TestProblems(t *testing.T) {
 	if p := got[2]; !p.Since.Equal(t0.Add(-40*time.Minute)) || !strings.Contains(p.Text, "(server)") {
 		t.Errorf("LLM failing since its first failure, with the last one's class: %+v", p)
 	}
-	if p := got[3]; !p.Since.Equal(t0.Add(-45*time.Minute)) || !strings.Contains(p.Text, "waited 45 minutes") {
-		t.Errorf("triage behind, from the oldest candidate: %+v", p)
+	if p := got[3]; !p.Since.Equal(t0.Add(-45*time.Minute)) || !strings.Contains(p.Text, "waited 45 minutes past its time") {
+		t.Errorf("triage behind, from when the latest candidate was due, not its planned wait: %+v", p)
 	}
 	if p := got[5]; !p.Since.Equal(t0.Add(-3*time.Minute)) || !strings.Contains(p.Text, "2 annotations") {
 		t.Errorf("annotations unwritten, since the oldest failure: %+v", p)
