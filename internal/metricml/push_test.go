@@ -205,3 +205,31 @@ func equalCounts(got, want map[string]int) bool {
 	}
 	return true
 }
+
+// TestPushIdentity: a series is known by its labels whatever order they come in; one no selector matches stays
+// refused without counting against MaxSeries; a series silent past forget is forgotten, freeing its place.
+func TestPushIdentity(t *testing.T) {
+	p := newPusher(pushOptions(t, 1, `{job="app"}`), time.Minute, nil)
+	now := t0.Add(time.Hour)
+	sorted := []string{"__name__", "queue_depth", "host", "h1", "job", "app"}
+	shuffled := []string{"job", "app", "host", "h1", "__name__", "queue_depth"}
+	other := []string{"__name__", "queue_depth", "host", "h1", "job", "web"}
+	_, c := p.take(now, remotewrite.Request{Series: []remotewrite.Series{rw(sorted, at(now, 1)), rw(other, at(now, 1))}})
+	if c.Samples[PushAccepted] != 1 || c.Samples[PushNotSelected] != 1 || p.taken != 1 {
+		t.Fatalf("counts %+v, %d taken: want h1 of app taken, web's refused and not counted", c, p.taken)
+	}
+	batch, c := p.take(now.Add(10*time.Second), remotewrite.Request{Series: []remotewrite.Series{
+		rw(shuffled, at(now, 2), at(now.Add(time.Minute), 3)), rw(other, at(now.Add(time.Minute), 1)),
+	}})
+	if c.Samples[PushDuplicate] != 1 || c.Samples[PushAccepted] != 1 || c.Samples[PushNotSelected] != 1 || c.Samples[PushOverCap] != 0 ||
+		len(batch) != 1 || batch[0].Points[0].V != 3 {
+		t.Fatalf("labels in another order: %+v, batch %+v; want the same series, its step again a duplicate", c, batch)
+	}
+	// Silent past forget, it's forgotten: another series takes its place under the cap of 1.
+	later := now.Add(forget + 2*time.Minute)
+	h2 := []string{"__name__", "queue_depth", "host", "h2", "job", "app"}
+	_, c = p.take(later, remotewrite.Request{Series: []remotewrite.Series{rw(h2, at(later, 1))}})
+	if c.Samples[PushAccepted] != 1 || p.taken != 1 {
+		t.Errorf("after forget: %+v, %d taken; want h2 in h1's place", c, p.taken)
+	}
+}

@@ -1,8 +1,11 @@
 package metricml
 
 import (
+	"cmp"
+	"hash/maphash"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
@@ -57,20 +60,37 @@ func (c *PushCounts) add(result string, n int) {
 // pusher turns remote_write requests into batches for the models: each sample dated to the step at or after it, as a
 // range query reads it, so pushed values line up with those the warm start read; one replica of each cluster; the
 // selected series only, at most MaxSeries; each series' steps in order; and a histogram's or summary's _sum and _count
-// of a step put together, as the models' mean needs both and Prometheus sends them on different shards.
+// of a step put together, as the models' mean needs both and Prometheus sends them on different shards. It knows a
+// series by a hash of its labels, read straight from the request, and builds a labels map only for samples it takes.
 type pusher struct {
 	o     PushOptions
 	step  time.Duration
 	types map[string]string
+	seeds [2]maphash.Seed
 	// elected is each cluster's replica and when it was last heard.
 	elected map[string]*replica
-	// last is each series' newest step taken, by identity; series silent past forget are forgotten.
-	last map[string]time.Time
+	// series is each pushed series' state, by identity; taken, how many of them are selected. Series silent past forget
+	// are forgotten.
+	series map[identity]pushedState
+	taken  int
 	// halves are the _sum and _count samples waiting for the other half of their step, by mean and step; paired, the
 	// means both halves of which have come, whose lone halves are dropped rather than taken as counters.
 	halves map[halfKey]*half
-	paired map[string]bool
-	swept  time.Time
+	paired map[identity]bool
+	// halvesFrom is when the oldest waiting half came, at the latest: letGo looks through the halves only once one may
+	// have waited long enough.
+	halvesFrom time.Time
+	swept      time.Time
+}
+
+// identity is a series' labels, without the replica label, hashed with two seeds: 128 bits, so two series sharing one
+// is beyond reckoning at any number of series.
+type identity [2]uint64
+
+// pushedState is a pushed series' newest step taken, or, for a series no selector matches, when it was last seen.
+type pushedState struct {
+	last     instant
+	selected bool
 }
 
 type replica struct {
@@ -79,13 +99,19 @@ type replica struct {
 }
 
 type halfKey struct {
-	mean string
-	t    time.Time
+	mean identity
+	t    instant
 }
 
 type half struct {
-	sum, count *query.Series
+	sum, count *entry
 	came       time.Time
+}
+
+// entry is a series of a batch and its identity.
+type entry struct {
+	s  query.Series
+	id identity
 }
 
 // forget is how long a series may be silent before the pusher forgets it, freeing its place under MaxSeries.
@@ -96,41 +122,48 @@ func newPusher(o PushOptions, step time.Duration, types map[string]string) *push
 		o.Failover = 90 * time.Second
 	}
 	return &pusher{
-		o: o, step: step, types: types, elected: map[string]*replica{}, last: map[string]time.Time{},
-		halves: map[halfKey]*half{}, paired: map[string]bool{},
+		o: o, step: step, types: types, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()},
+		elected: map[string]*replica{}, series: map[identity]pushedState{}, halves: map[halfKey]*half{}, paired: map[identity]bool{},
 	}
 }
 
-// take reads a request that came at now into a batch for the models, each series' points in time order.
+// take reads a request that came at now into a batch for the models, each series' points in time order. The series
+// silent past forget are forgotten first, so a new one may take a forgotten one's place.
 func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, PushCounts) {
 	var c PushCounts
-	var batch []query.Series
+	var batch []entry
+	p.sweep(now)
 	for _, rs := range req.Series {
 		c.add(PushUnsupported, rs.Histograms+rs.Exemplars)
 		if len(rs.Samples) == 0 {
 			continue
 		}
-		labels := make(map[string]string, len(rs.Labels))
-		for _, l := range rs.Labels {
-			labels[l.Name] = l.Value
-		}
-		if !p.fromElected(now, labels, &c) {
+		if !p.fromElected(now, rs.Labels, &c) {
 			c.add(PushOtherReplica, len(rs.Samples))
 			continue
 		}
-		if p.o.ReplicaLabel != "" {
-			delete(labels, p.o.ReplicaLabel)
-		}
-		if !p.selected(labels) {
+		ls := p.sorted(rs.Labels)
+		id := p.identify(ls, "")
+		st, known := p.series[id]
+		var labels map[string]string
+		switch {
+		case known && !st.selected:
+			p.series[id] = pushedState{last: instantOf(now)}
 			c.add(PushNotSelected, len(rs.Samples))
 			continue
+		case !known:
+			labels = p.labels(ls)
+			if !p.selected(labels) {
+				p.series[id] = pushedState{last: instantOf(now)}
+				c.add(PushNotSelected, len(rs.Samples))
+				continue
+			}
+			if p.o.MaxSeries > 0 && p.taken >= p.o.MaxSeries {
+				c.add(PushOverCap, len(rs.Samples))
+				continue
+			}
 		}
-		key := labelKey(labels, labels["__name__"])
-		last, known := p.last[key]
-		if !known && p.o.MaxSeries > 0 && len(p.last) >= p.o.MaxSeries {
-			c.add(PushOverCap, len(rs.Samples))
-			continue
-		}
+		last := st.last
 		var points []query.Point
 		for _, s := range rs.Samples {
 			if remotewrite.IsStale(s.Value) {
@@ -138,71 +171,147 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 				continue
 			}
 			t := onStep(time.UnixMilli(s.Timestamp), p.step)
+			ti := instantOf(t)
 			switch {
-			case known && t.Equal(last):
+			case known && ti == last:
 				c.add(PushDuplicate, 1)
 				continue
-			case known && t.Before(last):
+			case known && ti < last:
 				c.add(PushOutOfOrder, 1)
 				continue
 			}
 			points = append(points, query.Point{T: t, V: s.Value})
-			last, known = t, true
+			last, known = ti, true
 			c.add(PushAccepted, 1)
 		}
 		if !known {
 			continue
 		}
-		p.last[key] = last
+		if _, had := p.series[id]; !had {
+			p.taken++
+		}
+		p.series[id] = pushedState{last: last, selected: true}
 		if len(points) == 0 {
 			continue
 		}
-		raw := query.Series{Labels: labels, Points: points}
+		if labels == nil {
+			labels = p.labels(ls)
+		}
+		e := entry{s: query.Series{Labels: labels, Points: points}, id: id}
 		ty := classify(labels["__name__"], p.types)
 		if ty.skip || ty.part == whole {
-			batch = append(batch, raw)
+			batch = append(batch, e)
 			continue
 		}
-		batch = append(batch, p.pair(now, raw, ty)...)
+		batch = append(batch, p.pair(now, e, ty, p.identify(ls, ty.family))...)
 	}
 	batch = append(batch, p.letGo(now, &c)...)
-	p.sweep(now)
 	return merge(batch), c
 }
 
-// merge makes a batch one series an identity, its points in time order, as the models' batches are: a request may
-// carry several steps of a series, and a mean's halves come step by step.
-func merge(batch []query.Series) []query.Series {
-	at := map[string]int{}
-	var out []query.Series
-	for _, s := range batch {
-		k := labelKey(s.Labels, s.Labels["__name__"])
-		i, ok := at[k]
-		if !ok {
-			at[k] = len(out)
-			out = append(out, query.Series{Labels: s.Labels, Points: slices.Clone(s.Points)})
+// sorted returns ls sorted by name, as remote_write sends them: a copy, sorted, if they aren't.
+func (p *pusher) sorted(ls []remotewrite.Label) []remotewrite.Label {
+	cmpName := func(a, b remotewrite.Label) int { return strings.Compare(a.Name, b.Name) }
+	if slices.IsSortedFunc(ls, cmpName) {
+		return ls
+	}
+	return slices.SortedFunc(slices.Values(ls), cmpName)
+}
+
+// identify hashes sorted labels without the replica label; with name, as if the metric's name were name, so a _sum
+// and its _count hash to their mean's identity.
+func (p *pusher) identify(ls []remotewrite.Label, name string) identity {
+	var h [2]maphash.Hash
+	for i := range h {
+		h[i].SetSeed(p.seeds[i])
+	}
+	for _, l := range ls {
+		if l.Name == p.o.ReplicaLabel {
 			continue
 		}
-		out[i].Points = append(out[i].Points, s.Points...)
+		v := l.Value
+		if name != "" && l.Name == "__name__" {
+			v = name
+		}
+		for i := range h {
+			_, _ = h[i].WriteString(l.Name)
+			_ = h[i].WriteByte(0)
+			_, _ = h[i].WriteString(v)
+			_ = h[i].WriteByte(0)
+		}
 	}
-	for i := range out {
-		slices.SortStableFunc(out[i].Points, func(a, b query.Point) int { return a.T.Compare(b.T) })
-		out[i].Points = slices.CompactFunc(out[i].Points, func(a, b query.Point) bool { return a.T.Equal(b.T) })
+	return identity{h[0].Sum64(), h[1].Sum64()}
+}
+
+// labels returns ls as a map, without the replica label.
+func (p *pusher) labels(ls []remotewrite.Label) map[string]string {
+	m := make(map[string]string, len(ls))
+	for _, l := range ls {
+		if l.Name != p.o.ReplicaLabel {
+			m[l.Name] = l.Value
+		}
+	}
+	return m
+}
+
+// merge makes a batch one series an identity, its points in time order, as the models' batches are: a request may
+// carry several steps of a series, and a mean's halves come step by step. Series keep their order, a merged one at
+// its first.
+func merge(batch []entry) []query.Series {
+	order := make([]int, len(batch))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := batch[a].id, batch[b].id
+		return cmp.Or(cmp.Compare(x[0], y[0]), cmp.Compare(x[1], y[1]))
+	})
+	merged := make([]bool, len(batch))
+	for i := 0; i < len(order); {
+		j := i + 1
+		for j < len(order) && batch[order[j]].id == batch[order[i]].id {
+			j++
+		}
+		if j-i > 1 {
+			first := &batch[order[i]].s
+			first.Points = slices.Clone(first.Points)
+			for _, k := range order[i+1 : j] {
+				first.Points = append(first.Points, batch[k].s.Points...)
+				merged[k] = true
+			}
+			slices.SortStableFunc(first.Points, func(a, b query.Point) int { return a.T.Compare(b.T) })
+			first.Points = slices.CompactFunc(first.Points, func(a, b query.Point) bool { return a.T.Equal(b.T) })
+		}
+		i = j
+	}
+	out := make([]query.Series, 0, len(batch))
+	for i := range batch {
+		if !merged[i] {
+			out = append(out, batch[i].s)
+		}
 	}
 	return out
 }
 
 // fromElected reports whether labels come from their cluster's elected replica, electing one when the cluster has
 // none, or its replica has been silent past the failover.
-func (p *pusher) fromElected(now time.Time, labels map[string]string, c *PushCounts) bool {
+func (p *pusher) fromElected(now time.Time, ls []remotewrite.Label, c *PushCounts) bool {
 	if p.o.ReplicaLabel == "" {
 		return true
 	}
-	name, ok := labels[p.o.ReplicaLabel]
-	if !ok {
+	var name, cluster string
+	found := false
+	for _, l := range ls {
+		switch l.Name {
+		case p.o.ReplicaLabel:
+			name, found = l.Value, true
+		case p.o.ClusterLabel:
+			cluster = l.Value
+		}
+	}
+	if !found {
 		return true
 	}
-	cluster := labels[p.o.ClusterLabel]
 	r := p.elected[cluster]
 	switch {
 	case r == nil:
@@ -229,17 +338,19 @@ func (p *pusher) selected(labels map[string]string) bool {
 }
 
 // pair holds a _sum's or _count's points until the other half of each step comes, and returns the steps both have.
-func (p *pusher) pair(now time.Time, raw query.Series, ty typing) []query.Series {
-	mean := ty.family + "{" + labelKey(raw.Labels, "") + "}"
-	var out []query.Series
-	for _, pt := range raw.Points {
-		k := halfKey{mean, pt.T}
+func (p *pusher) pair(now time.Time, e entry, ty typing, mean identity) []entry {
+	var out []entry
+	for _, pt := range e.s.Points {
+		k := halfKey{mean, instantOf(pt.T)}
 		h := p.halves[k]
 		if h == nil {
 			h = &half{came: now}
 			p.halves[k] = h
+			if p.halvesFrom.IsZero() || now.Before(p.halvesFrom) {
+				p.halvesFrom = now
+			}
 		}
-		one := &query.Series{Labels: raw.Labels, Points: []query.Point{pt}}
+		one := &entry{s: query.Series{Labels: e.s.Labels, Points: []query.Point{pt}}, id: e.id}
 		if ty.part == partSum {
 			h.sum = one
 		} else {
@@ -256,11 +367,20 @@ func (p *pusher) pair(now time.Time, raw query.Series, ty typing) []query.Series
 
 // letGo returns the halves that waited two steps for the other: those of a mean that has never had both, as counters,
 // as the models take a lone half; the others, dropped and counted.
-func (p *pusher) letGo(now time.Time, c *PushCounts) []query.Series {
-	var out []query.Series
-	for _, k := range slices.SortedFunc(maps.Keys(p.halves), func(a, b halfKey) int { return a.t.Compare(b.t) }) {
+func (p *pusher) letGo(now time.Time, c *PushCounts) []entry {
+	if len(p.halves) == 0 || now.Sub(p.halvesFrom) < 2*p.step {
+		return nil
+	}
+	var out []entry
+	p.halvesFrom = time.Time{}
+	for _, k := range slices.SortedFunc(maps.Keys(p.halves), func(a, b halfKey) int {
+		return cmp.Or(cmp.Compare(a.t, b.t), cmp.Compare(a.mean[0], b.mean[0]), cmp.Compare(a.mean[1], b.mean[1]))
+	}) {
 		h := p.halves[k]
 		if now.Sub(h.came) < 2*p.step {
+			if p.halvesFrom.IsZero() || h.came.Before(p.halvesFrom) {
+				p.halvesFrom = h.came
+			}
 			continue
 		}
 		delete(p.halves, k)
@@ -283,9 +403,13 @@ func (p *pusher) sweep(now time.Time) {
 		return
 	}
 	p.swept = now
-	for k, t := range p.last {
-		if now.Sub(t) > forget {
-			delete(p.last, k)
+	ni := instantOf(now)
+	for id, st := range p.series {
+		if time.Duration(ni-st.last) > forget {
+			delete(p.series, id)
+			if st.selected {
+				p.taken--
+			}
 		}
 	}
 	for k, r := range p.elected {

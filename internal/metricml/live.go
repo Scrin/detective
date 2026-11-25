@@ -80,7 +80,7 @@ func (l *Live) PushSeries() int {
 	if l.push == nil {
 		return 0
 	}
-	return len(l.push.last)
+	return l.push.taken
 }
 
 // Feed gives a batch from Take to the models.
