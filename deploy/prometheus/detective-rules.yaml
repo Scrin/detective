@@ -67,6 +67,16 @@ groups:
           summary: Detective's queries are failing
           description: "{{ $labels.instance }} had {{ $value | humanize }} evaluations with failed queries in 30 minutes. Run `detective check`."
 
+      - alert: DetectiveMemoryNearlyFull
+        # The heap left after a collection, against the soft limit Detective set from the memory it's given.
+        expr: max by (job, instance) (go_gc_heap_live_bytes) / max by (job, instance) (detective_memory_limit_bytes > 0) > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective is nearly out of memory
+          description: "{{ $labels.instance }} holds {{ $value | humanizePercentage }} of its memory limit after a collection. Near the limit the collector runs harder, and past it Detective may be killed for want of memory. Take fewer series (metricml.push.max_series, metricml.selectors), or give it more memory."
+
       - alert: DetectiveStoreFailing
         expr: sum by (job, instance) (increase(detective_store_errors_total[30m])) > 0
         labels:

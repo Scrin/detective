@@ -3,10 +3,12 @@ package runner
 import (
 	"fmt"
 	"maps"
+	rtmetrics "runtime/metrics"
 	"slices"
 	"time"
 
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/memlimit"
 )
 
 // Problem is something wrong with Detective now, for the Status page: what, in plain words with what to do about
@@ -35,6 +37,7 @@ const (
 	ProblemMetricMLWarming      = "metricml_warming"
 	ProblemMetricMLWarmFailed   = "metricml_warm_start_failed"
 	ProblemMetricMLPushSilent   = "metricml_push_silent"
+	ProblemMemoryHigh           = "memory_high"
 )
 
 const (
@@ -65,6 +68,9 @@ func (f *failure) failed(now time.Time, within time.Duration, what string, err e
 func (r *Runner) problems(now time.Time) []Problem {
 	var ps []Problem
 	add := func(p Problem) { ps = append(ps, p) }
+	if p, ok := memoryHigh(memlimit.Current(), liveHeap()); ok {
+		add(p)
+	}
 	if f := r.storeFailing; !f.last.IsZero() && now.Sub(f.last) <= storeFailingFor {
 		add(Problem{
 			Kind: ProblemStoreFailing, Since: f.first, Metric: "detective_store_errors_total",
@@ -203,3 +209,39 @@ func plural(n int, one, many string) string {
 	}
 	return many
 }
+
+// memoryHighAt is the share of the soft memory limit the heap left after a collection may reach before it's a problem,
+// as the shipped rule DetectiveMemoryNearlyFull has it.
+const memoryHighAt = 0.8
+
+// memoryHigh is the problem when the heap left after the last collection, live bytes, is past memoryHighAt of the
+// soft memory limit: near the limit the collector runs harder, and past it the process may be killed.
+func memoryHigh(limit memlimit.Limit, live uint64) (Problem, bool) {
+	if limit.Bytes <= 0 || float64(live) <= memoryHighAt*float64(limit.Bytes) {
+		return Problem{}, false
+	}
+	from := map[string]string{
+		memlimit.FromEnv: "set by GOMEMLIMIT", memlimit.FromContainer: "90% of the container's limit",
+		memlimit.FromMachine: "90% of the machine's memory",
+	}[limit.Source]
+	return Problem{
+		Kind: ProblemMemoryHigh, Metric: "go_gc_heap_live_bytes",
+		Text: fmt.Sprintf("Detective holds %s after a collection, %.0f%% of its memory limit of %s (%s). Near the limit the "+
+			"collector runs harder, and past it Detective may be killed for want of memory. Take fewer series "+
+			"(metricml.push.max_series, metricml.selectors), or give Detective more memory.",
+			megabytes(live), 100*float64(live)/float64(limit.Bytes), megabytes(uint64(limit.Bytes)), from),
+	}, true
+}
+
+// liveHeap is the heap left after the last collection.
+func liveHeap() uint64 {
+	s := []rtmetrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	rtmetrics.Read(s)
+	if s[0].Value.Kind() != rtmetrics.KindUint64 {
+		return 0
+	}
+	return s[0].Value.Uint64()
+}
+
+// megabytes renders n bytes as megabytes.
+func megabytes(n uint64) string { return fmt.Sprintf("%.0f MB", float64(n)/(1<<20)) }

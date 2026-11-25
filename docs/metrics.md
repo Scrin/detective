@@ -6,7 +6,8 @@ into your rules, and import [`deploy/grafana/detective.json`](../deploy/grafana/
 
 Every label has a fixed set of values, listed with it, or values your configuration bounds: signal names, scope
 names, entities in your scopes. Besides these, `/metrics` has the Go runtime's `go_*` and the process's `process_*`
-metrics.
+metrics, `go_gc_heap_live_bytes` among them: the heap left after the last collection, which `DetectiveMemoryNearlyFull`
+compares with `detective_memory_limit_bytes`.
 
 ## State
 
@@ -16,6 +17,7 @@ metrics.
 | `detective_llm_info` | gauge | `model`, `classify_model`, `prompt` | Always 1; which models judge, and the triage prompt's version. Absent without an `llm` section |
 | `detective_shadow` | gauge | — | 1 in shadow mode, when findings notify nobody |
 | `detective_ready` | gauge | — | 1 once the first evaluation after a start is done |
+| `detective_memory_limit_bytes` | gauge | `source`: `GOMEMLIMIT`, `container`, `machine`, `none` | Go's soft memory limit, which Detective sets at start: `GOMEMLIMIT` when it's set, otherwise 90% of the container's memory limit, otherwise 90% of the machine's memory; 0 with `none`. The heap left after a collection (`go_gc_heap_live_bytes`) past 80% of it is the Status page's memory problem and `DetectiveMemoryNearlyFull`: take fewer series or give Detective more memory |
 | `detective_start_seconds` | gauge | — | How long the last start took, from the process starting to its first evaluation done. Minutes when it read its history whole |
 | `detective_start_history` | gauge | `how`: `restored`, `read_whole` | Signals whose history the last start restored from the store, or read whole from the backends. Many `read_whole` after a restart: the saved history didn't fit the configuration any more |
 | `detective_healthy` | gauge | — | 1 while `/healthz` answers healthy; 0 once evaluations have stalled |

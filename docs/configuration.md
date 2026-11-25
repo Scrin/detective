@@ -474,3 +474,31 @@ say when push has taken nothing for 5 minutes, when the warm start has run over 
 take more than half the evaluation interval. The shipped rules alert on the same (`DetectiveMetricMLNotReady`,
 `DetectiveMetricMLWarmStartFailed`, `DetectiveMetricMLSlow`), and on signals held back by the daily cap
 (`DetectiveMetricMLCapHit`).
+
+## Memory
+
+Detective sets Go's soft memory limit when it starts, so the collector runs harder as the heap nears it, rather than
+letting the heap grow to twice what's live: `GOMEMLIMIT` when it's set; otherwise 90% of the container's memory limit
+(cgroup v2's `memory.max`, or v1's `memory.limit_in_bytes`, the lowest of its control group's and its parents');
+otherwise 90% of the machine's memory. The other 10% is for memory Go doesn't count or hasn't returned yet. The
+`starting` log line and `detective_memory_limit_bytes` say which it took. The limit never refuses memory: below it
+nothing changes, near it the collector spends more CPU, and if what's live outgrows it, the heap passes it until the
+container or the machine stops Detective. On a machine shared with other services the machine's limit doesn't
+protect them: give Detective a container limit of its own, or set `GOMEMLIMIT`.
+
+So the limit doesn't size Detective; the memory it's given does. Without the learned models Detective needs about
+60–100 MB. Each series the learned models take adds about 8 KB while they run. Their warm start needs more for a
+while: it reads 6 hours of every series at a time, and the next 6 while it feeds those, about 23 KB a series at a
+start that restores the saved models and 37 KB at one without them. Give Detective memory for that peak, and the
+limit holds it there. Measured on synthetic series shaped like a typical stack's; labels and scrape intervals move
+the numbers:
+
+| Series | Running | Warm start, restoring | Warm start, from nothing | Container limit |
+|---|---|---|---|---|
+| 1,000 | ~110 MB | ~125 MB | ~140 MB | 256 MB |
+| 15,000 | ~220 MB | ~450 MB | ~650 MB | 768 MB |
+| 100,000 | ~0.9 GB | ~2.4 GB | ~3.8 GB | 4.5 GB |
+
+The Status page says when the heap left after a collection (`go_gc_heap_live_bytes`) passes 80% of the limit, and the
+shipped rule `DetectiveMemoryNearlyFull` alerts on it: take fewer series (`metricml.push.max_series`,
+`metricml.selectors`), or give Detective more memory.

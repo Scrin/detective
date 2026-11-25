@@ -466,6 +466,7 @@ export interface Problem {
     | 'metricml_warming'
     | 'metricml_warm_start_failed'
     | 'metricml_push_silent'
+    | 'memory_high'
   text: string
   since?: string
   metric?: string

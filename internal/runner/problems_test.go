@@ -16,6 +16,7 @@ import (
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/memlimit"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -180,5 +181,23 @@ func TestRecheckSkipped(t *testing.T) {
 	r.recheckSkipped(t.Context())
 	if len(r.skipped) != 0 || len(series(r.m.skipped)) != 0 || len(r.engine.Names()) != 2 {
 		t.Errorf("after 10 minutes: skipped %+v, watching %v", r.skipped, r.engine.Names())
+	}
+}
+
+// TestMemoryHigh: the heap left after a collection past 80% of the soft limit is a problem that says how near and
+// what to do; at or under it, or with no limit, it isn't.
+func TestMemoryHigh(t *testing.T) {
+	limit := memlimit.Limit{Bytes: 1000 << 20, Source: memlimit.FromContainer}
+	if _, ok := memoryHigh(limit, 800<<20); ok {
+		t.Error("at 80%: a problem, want none")
+	}
+	if _, ok := memoryHigh(memlimit.Limit{Source: memlimit.FromNone}, 1<<40); ok {
+		t.Error("without a limit: a problem, want none")
+	}
+	p, ok := memoryHigh(limit, 900<<20)
+	if !ok || p.Kind != ProblemMemoryHigh || p.Metric != "go_gc_heap_live_bytes" ||
+		!strings.Contains(p.Text, "900 MB after a collection, 90% of its memory limit of 1000 MB (90% of the container's limit)") ||
+		!strings.Contains(p.Text, "metricml.push.max_series") {
+		t.Errorf("at 90%%: %+v", p)
 	}
 }

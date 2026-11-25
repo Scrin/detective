@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/memlimit"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
@@ -372,7 +374,15 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	build := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_build_info", Help: "Always 1; the labels say what's running."}, []string{"version", "revision"})
 	build.WithLabelValues(version.String(), version.Revision).Set(1)
 	f(build)
-	f(collectors.NewGoCollector())
+	limit := memlimit.Current()
+	memLimit := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "detective_memory_limit_bytes",
+		Help: "Go's soft memory limit, by where it came from: GOMEMLIMIT, or 90% of the container's limit or the machine's memory; 0 with none.",
+	}, []string{"source"})
+	memLimit.WithLabelValues(limit.Source).Set(float64(limit.Bytes))
+	f(memLimit)
+	// go_gc_heap_live_bytes besides the defaults: the heap left after the last collection, which the limit is about.
+	f(collectors.NewGoCollector(collectors.WithGoCollectorRuntimeMetrics(collectors.GoRuntimeMetricsRule{Matcher: regexp.MustCompile(`^/gc/heap/live:bytes$`)})))
 	f(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

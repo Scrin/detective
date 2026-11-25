@@ -19,6 +19,7 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/memlimit"
 	"github.com/Scrin/detective/internal/version"
 )
 
@@ -72,6 +73,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		version.SetCommand(c.name)
+		// The soft memory limit, from GOMEMLIMIT, the container's limit or the machine's memory: every command reads
+		// series, the backtests and replays most of all.
+		memlimit.Set()
 		err := c.run(ctx, args[1:], stdout)
 		switch {
 		case err == nil:

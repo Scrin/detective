@@ -29,6 +29,7 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/links"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/memlimit"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/grafana"
@@ -230,7 +231,8 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger, levels *logg
 
 func (r *Runner) run(ctx context.Context) error {
 	cfg := r.cfg
-	attrs := []any{"version", version.String(), "timezone", cfg.Location.String()}
+	limit := memlimit.Current()
+	attrs := []any{"version", version.String(), "timezone", cfg.Location.String(), "memory_limit", limit.Bytes, "memory_limit_from", limit.Source}
 	if r.levels != nil {
 		level, components := r.levels.State().Effective.Names()
 		attrs = append(attrs, "log_level", level, "log_components", components)
