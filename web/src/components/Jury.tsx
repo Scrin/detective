@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router'
 import type { JuryModel, JuryView } from '../api/types'
 import { formatClock, formatCompact, formatNumber } from '../lib/format'
+import { useTween } from '../lib/motion'
 import { seriesLink } from '../lib/series'
 import { decided, levelCount, shapeCount } from '../lib/verdict'
 import HowModelsDecide from './HowModelsDecide'
@@ -11,6 +12,11 @@ import HowModelsDecide from './HowModelsDecide'
 // A lamp on the rim lights when the value is outside that model's range. The k-means bit sets when every model that
 // votes is past its bar, the level bit when the value is outside every range: the hub gives both checks' counts, the
 // one that decided first, so a level anomaly with no bar passed doesn't read as a contradiction.
+//
+// It moves, briefly: on a new series, the bars open from the hub one after another, the lamps light after them along
+// the rim, and the words fade in; on a new sample, the bars and lamps ease to their new values. The chart draws the
+// new series' line in from the left, its ranges fading in; on a new sample of the same series, the line slides along
+// and the axis eases to fit. The tape moves on by a column. Nothing moves with reduced motion.
 
 /** A bar's full length is this many times its bar. */
 const gaugeMax = 3
@@ -19,6 +25,9 @@ const cy = 292
 const hub = 66
 const rim = 250
 const barAt = hub + 4 + (rim - hub - 4) / gaugeMax
+/** How long a bar takes to its length, and how much later each one starts than the one before it, in milliseconds. */
+const barMs = 520
+const barStagger = 28
 
 const tapeColours: Record<string, string> = { c: '#1e293b', k: '#f59e0b', l: '#d946ef', b: '#f43f5e' }
 const tapeLegend: [string, string][] = [
@@ -66,6 +75,15 @@ function Fan({ view }: { view: JuryView }) {
   }
   const lines = v.level && !v.kmeans ? [levelLine, shapeLine] : [shapeLine, levelLine]
   const agreement = lines.map((l) => l.text).join(', ')
+  // The bars' lengths and the lamps' light, moving: a new series starts them from nothing, one after another.
+  const ratios = useTween(
+    view.models.map((m) => (m.abstains ? 0.12 : Math.min(m.ratio, gaugeMax))),
+    { restart: view.key, ms: barMs, delay: (i) => i * barStagger },
+  )
+  const lamps = useTween(
+    view.models.map((m) => (view.level_on && m.level >= 1 ? 1 : 0)),
+    { restart: view.key, ms: 260, delay: (i) => 240 + i * 36 },
+  )
   const bar = (m: JuryModel | undefined, i: number) => {
     // Seat i of seats, oldest on the left: angles from 180° down to 0°.
     const a0 = 180 - i * step - 0.8
@@ -80,11 +98,10 @@ function Fan({ view }: { view: JuryView }) {
         </g>
       )
     }
-    const ratio = m.abstains ? 0.12 : Math.min(m.ratio, gaugeMax)
-    const r1 = hub + 4 + (rim - hub - 4) * (ratio / gaugeMax)
+    const r1 = hub + 4 + (rim - hub - 4) * (Math.max(0, ratios[i] ?? 0) / gaugeMax)
     const over = !m.abstains && m.ratio >= 1
     const [lx, ly] = polar(rim + 11, mid)
-    const lamp = view.level_on && m.level >= 1
+    const light = lamps[i] ?? 0
     return (
       <g key={i}>
         <title>
@@ -100,14 +117,10 @@ function Fan({ view }: { view: JuryView }) {
           fill={m.abstains ? 'url(#jury-hatch)' : over ? 'url(#jury-hot)' : 'url(#jury-cool)'}
           filter={over ? 'url(#jury-glow)' : undefined}
         />
-        <circle
-          cx={lx}
-          cy={ly}
-          r={4}
-          fill={lamp ? '#e879f9' : '#1e293b'}
-          stroke={view.level_on ? '#334155' : '#1e293b'}
-          filter={lamp ? 'url(#jury-glow)' : undefined}
-        />
+        <circle cx={lx} cy={ly} r={4} fill="#1e293b" stroke={view.level_on ? '#334155' : '#1e293b'} />
+        {light > 0.01 && (
+          <circle cx={lx} cy={ly} r={4} fill="#e879f9" opacity={Math.min(1, light)} filter="url(#jury-glow)" />
+        )}
       </g>
     )
   }
@@ -169,32 +182,34 @@ function Fan({ view }: { view: JuryView }) {
         {newest ? `newest, ${hoursAgo(view.at, newest.to)} ago` : ''}
       </text>
       <circle cx={cx} cy={cy} r={hub} fill="#0b1324" stroke="#1e293b" strokeWidth={2} />
-      <text
-        x={cx}
-        y={cy - 22}
-        textAnchor="middle"
-        fill={wordColour}
-        filter={word === 'calm' ? undefined : 'url(#jury-text-glow)'}
-        className="text-[22px] font-semibold"
-      >
-        {word}
-      </text>
-      {lines.map((l, i) => (
+      <g key={view.key} className="motion-fade">
         <text
-          key={l.text}
           x={cx}
-          y={cy - 4 + i * 14}
+          y={cy - 22}
           textAnchor="middle"
-          className={`text-[10.5px] ${l.on ? (l === levelLine ? 'fill-fuchsia-300' : 'fill-amber-300') : 'fill-slate-400'}`}
+          fill={wordColour}
+          filter={word === 'calm' ? undefined : 'url(#jury-text-glow)'}
+          className="text-[22px] font-semibold"
         >
-          {l.text}
+          {word}
         </text>
-      ))}
-      {abstains > 0 && (
-        <text x={cx} y={cy + 24} textAnchor="middle" className="fill-slate-500 text-[10px]">
-          {abstains} abstain{abstains === 1 ? 's' : ''}
-        </text>
-      )}
+        {lines.map((l, i) => (
+          <text
+            key={l.text}
+            x={cx}
+            y={cy - 4 + i * 14}
+            textAnchor="middle"
+            className={`text-[10.5px] ${l.on ? (l === levelLine ? 'fill-fuchsia-300' : 'fill-amber-300') : 'fill-slate-400'}`}
+          >
+            {l.text}
+          </text>
+        ))}
+        {abstains > 0 && (
+          <text x={cx} y={cy + 24} textAnchor="middle" className="fill-slate-500 text-[10px]">
+            {abstains} abstain{abstains === 1 ? 's' : ''}
+          </text>
+        )}
+      </g>
     </svg>
   )
 }
@@ -221,9 +236,13 @@ const span = (lo: number, hi: number) => (lo === hi ? formatCompact(lo) : `${for
 // marked; the axis' ends, the value now and, on hover, any sample labelled. The level check asks whether the value is
 // beyond every range's margin, which this shows as a line clear of all the shading.
 function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
+  return view.values.length < 2 ? null : <Chart view={view} tz={tz} />
+}
+
+function Chart({ view, tz }: { view: JuryView; tz: string }) {
   const [hover, setHover] = useState<number>()
+  const clipId = `jury-clip-${useId().replace(/[^\w-]/g, '')}`
   const pts = view.values
-  if (pts.length < 2) return null
   const w = 600
   const h = 100
   const xs = pts.map((p) => p.x)
@@ -236,8 +255,13 @@ function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
   hi += pad
   const t0 = Date.parse(pts[0]!.t)
   const t1 = Date.parse(pts[pts.length - 1]!.t)
-  const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * w
-  const y = (v: number) => h - ((v - lo) / (hi - lo)) * h
+  // The axes ease to a new sample's, so the line slides along; a new series takes its own at once.
+  const axes = [t0, t1, lo, hi]
+  const [s0, s1, slo, shi] = useTween(axes, { restart: view.key, start: (i) => axes[i] ?? 0, ms: 600 })
+  // A new series' line is drawn in from the left.
+  const [drawn] = useTween([w], { restart: view.key, ms: 900 })
+  const x = (t: number) => ((t - s0!) / (s1! - s0! || 1)) * w
+  const y = (v: number) => h - ((v - slo!) / (shi! - slo! || 1)) * h
   const pct = (v: number) => `${((y(v) / h) * 100).toFixed(1)}%`
   const d = pts.map((p, i) => `${i ? 'L' : 'M'} ${x(Date.parse(p.t)).toFixed(1)} ${y(p.x).toFixed(1)}`).join(' ')
   const unusual = view.verdict.kmeans || view.verdict.level
@@ -274,26 +298,33 @@ function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
             role="img"
             aria-label={`its values over ${hoursAgo(now.t, pts[0]!.t)}, ${formatCompact(now.x)} now, against ${view.models.length} usual ranges: ${groups.map((g) => span(g.lo, g.hi)).join(', ')}`}
           >
-            {view.models.map((m, i) => (
-              <g key={i}>
-                <rect
-                  x={0}
-                  y={y(m.tol_hi)}
-                  width={w}
-                  height={Math.max(0.75, y(m.tol_lo) - y(m.tol_hi))}
-                  fill="#14b8a6"
-                  opacity={0.035}
-                />
-                <rect
-                  x={0}
-                  y={y(m.hi)}
-                  width={w}
-                  height={Math.max(0.75, y(m.lo) - y(m.hi))}
-                  fill="#14b8a6"
-                  opacity={0.09}
-                />
-              </g>
-            ))}
+            <defs>
+              <clipPath id={clipId}>
+                <path d={`M 0 0 H ${(drawn ?? w).toFixed(1)} V ${h} H 0 Z`} />
+              </clipPath>
+            </defs>
+            <g key={view.key} className="motion-fade">
+              {view.models.map((m, i) => (
+                <g key={i}>
+                  <rect
+                    x={0}
+                    y={y(m.tol_hi)}
+                    width={w}
+                    height={Math.max(0.75, y(m.tol_lo) - y(m.tol_hi))}
+                    fill="#14b8a6"
+                    opacity={0.035}
+                  />
+                  <rect
+                    x={0}
+                    y={y(m.hi)}
+                    width={w}
+                    height={Math.max(0.75, y(m.lo) - y(m.hi))}
+                    fill="#14b8a6"
+                    opacity={0.09}
+                  />
+                </g>
+              ))}
+            </g>
             {trial !== undefined && (
               <line
                 x1={trial}
@@ -307,6 +338,7 @@ function LevelChart({ view, tz }: { view: JuryView; tz: string }) {
             )}
             <path
               d={d}
+              clipPath={`url(#${clipId})`}
               fill="none"
               stroke={unusual ? '#fbbf24' : '#93c5fd'}
               strokeWidth={1.5}
@@ -457,17 +489,21 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
           preserveAspectRatio="none"
           aria-hidden
         >
-          {[...view.tape].map((c, i) => (
-            <rect
-              key={i}
-              x={i * 6}
-              y={c === 'c' ? 8 : 0}
-              width={5}
-              height={c === 'c' ? 6 : 14}
-              rx={1}
-              fill={tapeColours[c] ?? '#1e293b'}
-            />
-          ))}
+          <g key={view.key} className="motion-fade">
+            <g key={view.at} className="motion-tape">
+              {[...view.tape].map((c, i) => (
+                <rect
+                  key={i}
+                  x={i * 6}
+                  y={c === 'c' ? 8 : 0}
+                  width={5}
+                  height={c === 'c' ? 6 : 14}
+                  rx={1}
+                  fill={tapeColours[c] ?? '#1e293b'}
+                />
+              ))}
+            </g>
+          </g>
         </svg>
         <div className="mt-2">
           <LevelChart view={view} tz={tz} />

@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fixtures, mockApi, renderAt } from '../test/render'
 
@@ -31,6 +31,21 @@ describe('ShowcasePage', () => {
     )
     // The first poll asks for the layout; the wall has it after that.
     expect(calls.some((c) => c.url === '/api/metricml/wall')).toBe(true)
+  })
+
+  it("logs the autopilot's picks, and pins one picked from the log", async () => {
+    const calls = mockApi()
+    renderAt('/showcase')
+    const log = await screen.findByRole('region', { name: 'Case log' })
+    const pick = await within(log).findByRole('button', { name: new RegExp(fixtures.jury.family) })
+    expect(pick).toHaveTextContent('shape and level')
+    expect(pick).toHaveTextContent('newly lit')
+    fireEvent.click(pick)
+    await waitFor(() =>
+      expect(calls.map((c) => c.url)).toContain(
+        `/api/metricml/jury?layout=${fixtures.jury.layout}&pixel=${fixtures.jury.pixel}`,
+      ),
+    )
   })
 
   it("says where the models don't run", async () => {

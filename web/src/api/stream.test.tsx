@@ -41,7 +41,7 @@ const frame = (pixels: number[], layout = 1) => ({
   layout,
   pixels: encodePixels(new Uint8Array(pixels)),
   signals: [],
-  ticker: { series: pixels.length, models: 0, lit: 0, anomalous: 0 },
+  ticker: { series: pixels.length, models: 0, lit: 0, anomalous: 0, scored: 0 },
 })
 
 function setup() {

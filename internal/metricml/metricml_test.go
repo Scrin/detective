@@ -1023,23 +1023,23 @@ func TestAutopilot(t *testing.T) {
 	}
 	h4 := mk("h4", 2, 2, true)
 	d.feeds = 2
-	if j := pick(2 * time.Second); j.Labels["host"] != "h2" {
+	if j := pick(10 * time.Second); j.Labels["host"] != "h2" {
 		t.Errorf("within the dwell: %s, want h2 still", j.Labels["host"])
 	}
-	if j := pick(6 * time.Second); j.Labels["host"] != "h4" || j.Why != "newest" {
+	if j := pick(16 * time.Second); j.Labels["host"] != "h4" || j.Why != "newest" {
 		t.Errorf("past the dwell: %s %s, want h4, the newest lit", j.Labels["host"], j.Why)
 	}
-	if j := pick(12 * time.Second); j.Labels["host"] != "h4" {
+	if j := pick(32 * time.Second); j.Labels["host"] != "h4" {
 		t.Errorf("nothing new: %s, want h4 while it's lit", j.Labels["host"])
 	}
 	h4.last.level, h4.tapeLV = false, 0b10
-	if j := pick(18 * time.Second); j.Labels["host"] != "h1" || j.Why != "hottest" {
+	if j := pick(48 * time.Second); j.Labels["host"] != "h1" || j.Why != "hottest" {
 		t.Errorf("h4 calm: %s %s, want h1, the lit one not shown lately", j.Labels["host"], j.Why)
 	}
 	for _, s := range d.series {
 		s.last.level = false
 	}
-	if j := pick(24 * time.Second); j.Why != "tour" {
+	if j := pick(64 * time.Second); j.Why != "tour" {
 		t.Errorf("none lit: %s %s, want a tour", j.Labels["host"], j.Why)
 	}
 }

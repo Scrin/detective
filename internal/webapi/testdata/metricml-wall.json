@@ -38,7 +38,8 @@
       "series": 4,
       "models": 58,
       "lit": 1,
-      "anomalous": 1
+      "anomalous": 1,
+      "scored": 13182
     }
   }
 }

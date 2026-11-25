@@ -21,13 +21,16 @@ type streamViews struct {
 	layout  int
 	pixels  []byte
 	jury    string // the jury's key; "" for none
+	scored  int
 	changed chan struct{}
 }
 
 func (v *streamViews) Wall(version int) (metricml.WallView, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	w := metricml.WallView{Frame: metricml.WallFrame{Layout: v.layout, Pixels: append([]byte(nil), v.pixels...)}}
+	w := metricml.WallView{Frame: metricml.WallFrame{
+		Layout: v.layout, Pixels: append([]byte(nil), v.pixels...), Ticker: metricml.WallTicker{Scored: v.scored},
+	}}
 	if version != v.layout {
 		w.Layout = &metricml.WallLayout{Version: v.layout}
 	}
@@ -95,9 +98,9 @@ func (e events) next(t *testing.T) event {
 }
 
 // TestMetricMLStream: the stream sends the whole frame first, with its layout when the client's is older, and the jury;
-// then only the pixels that changed, the whole frame again at a new layout or when over a quarter changed; the jury
-// when it changed, and why there's none; a ping when quiet. An error before anything is sent is returned for the
-// server to answer.
+// then only the pixels that changed, or none when only the ticker did, the whole frame again at a new layout or when
+// over a quarter changed; the jury when it changed, and why there's none; a ping when quiet. An error before anything
+// is sent is returned for the server to answer.
 func TestMetricMLStream(t *testing.T) {
 	defer webapi.SetStreamPace(10*time.Millisecond, time.Hour, 200*time.Millisecond)()
 	api := &webapi.API{}
@@ -120,6 +123,11 @@ func TestMetricMLStream(t *testing.T) {
 	v.change(func() { v.pixels[7] = 0x42 })
 	if ev := out.next(t); ev.name != "pixels" || !strings.Contains(ev.data, `"changes":[7,66]`) {
 		t.Fatalf("one pixel: %s %s, want its change alone", ev.name, ev.data)
+	}
+	v.change(func() { v.scored = 5 })
+	if ev := out.next(t); ev.name != "pixels" || !strings.Contains(ev.data, `"changes":[]`) ||
+		!strings.Contains(ev.data, `"scored":5`) {
+		t.Fatalf("the ticker alone: %s %s, want no changes, as an empty list, and the ticker", ev.name, ev.data)
 	}
 	v.change(func() {
 		for i := range 30 {

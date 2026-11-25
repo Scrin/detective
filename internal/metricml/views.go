@@ -68,12 +68,13 @@ type WallSignal struct {
 	Open bool `json:"open"`
 }
 
-// WallTicker is the wall's running numbers.
+// WallTicker is the wall's running numbers; Scored counts the samples scored since the start, for a rate.
 type WallTicker struct {
 	Series    int `json:"series"`
 	Models    int `json:"models"`
 	Lit       int `json:"lit"`
 	Anomalous int `json:"anomalous"`
+	Scored    int `json:"scored"`
 }
 
 // WallView is what the wall reads: the layout, when the caller's is older, and the frame.
@@ -137,6 +138,7 @@ func (d *Detector) Wall(t time.Time, version int, open []WallSignal) WallView {
 			f.Ticker.Lit++
 		}
 		f.Ticker.Models += len(s.models)
+		f.Ticker.Scored += s.stats.Scored
 		if s.state.anomalous {
 			f.Ticker.Anomalous++
 		}
@@ -260,7 +262,7 @@ func (d *Detector) Jury(t time.Time, version, pixel int) (JuryView, bool) {
 // the series every push lights; autopilotRecent, how many of those it showed last it doesn't go back to while there are
 // others.
 const (
-	autopilotDwell  = 5 * time.Second
+	autopilotDwell  = 15 * time.Second
 	autopilotRecent = 8
 )
 

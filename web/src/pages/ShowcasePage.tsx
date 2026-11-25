@@ -1,17 +1,22 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFindings, useJury, useWall } from '../api/queries'
 import { useDisplayStream } from '../api/stream'
-import type { WallFrame } from '../api/types'
+import type { WallFrame, WallLayout, WallSignal } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
 import { ErrorBox, Loading } from '../components/ui'
+import { logPick, pickedFor, type Pick } from '../lib/caselog'
 import { formatClock } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
+import { useCountUp } from '../lib/motion'
+import { decodePixels, newSignals, scoreRates, signalNews, wallGroups, type ScoredAt } from '../lib/wall'
 
 // The learned models' live displays, full screen for a TV or a spare tab: the LED wall of every modelled series,
-// the jury on one of them, and the findings of the last day that a metricml signal took part in.
+// with a banner when a signal opens; the jury on one of them; the autopilot's recent picks; and the findings of the
+// last day that a metricml signal took part in. The ticker's numbers count to their new values, and gives the
+// samples scored a minute, measured in the browser from the running count, with the last ten minutes' as a line.
 
 function Stage({
   title,
@@ -65,13 +70,50 @@ function Legend() {
   )
 }
 
-function Ticker({ frame }: { frame: WallFrame }) {
+/** A number counting to its new value. */
+function Count({ value, className }: { value: number; className: string }) {
+  return <span className={className}>{useCountUp(value).toLocaleString('en')}</span>
+}
+
+/** A sparkline of rates, oldest first, from 0 up to the highest. */
+function Spark({ values }: { values: number[] }) {
+  if (values.length < 2) return null
+  const w = 96
+  const h = 24
+  const top = Math.max(...values) || 1
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * w, h - 1 - (v / top) * (h - 2)] as const)
+  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'} ${x.toFixed(1)} ${y.toFixed(1)}`).join(' ')
+  const [lx, ly] = pts[pts.length - 1]!
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="self-center overflow-visible" aria-hidden>
+      <path d={`${line} L ${w} ${h} L 0 ${h} Z`} fill="#2dd4bf" opacity={0.12} />
+      <path d={line} fill="none" stroke="#5eead4" strokeWidth={1.5} strokeLinejoin="round" />
+      <circle cx={lx} cy={ly} r={2.5} fill="#ccfbf1" />
+    </svg>
+  )
+}
+
+/** The samples scored a minute, from the running count in the frames as they come: a sample a second kept, eleven
+ * minutes of them, for the rate and ten minutes of sparkline. */
+function useScoreRates(frame: WallFrame | undefined) {
+  const [samples, setSamples] = useState<ScoredAt[]>([])
+  const t = frame ? Date.parse(frame.at) : NaN
+  const last = samples[samples.length - 1]
+  if (frame && Number.isFinite(t) && t !== last?.t) {
+    // A frame from before the last one, as after a restart, starts the count again.
+    let keep = last && t > last.t ? samples.filter((x) => x.t >= t - 11 * 60_000) : []
+    const before = keep[keep.length - 2]
+    if (before && t - before.t < 1000) keep = keep.slice(0, -1)
+    setSamples([...keep, { t, scored: frame.ticker.scored }])
+  }
+  return useMemo(() => scoreRates(samples, samples[samples.length - 1]?.t ?? 0), [samples])
+}
+
+function Ticker({ frame, rate, spark }: { frame: WallFrame; rate?: number; spark: number[] }) {
   const t = frame.ticker
   const item = (value: number, label: string, tone = 'text-slate-50', glow = '') => (
     <span className="flex items-baseline gap-2">
-      <span className={`font-mono text-3xl font-semibold tracking-tight tabular-nums ${tone} ${glow}`}>
-        {value.toLocaleString('en')}
-      </span>
+      <Count value={value} className={`font-mono text-3xl font-semibold tracking-tight tabular-nums ${tone} ${glow}`} />
       <span className="text-sm text-slate-400">{label}</span>
     </span>
   )
@@ -93,7 +135,122 @@ function Ticker({ frame }: { frame: WallFrame }) {
       )}
       {frame.signals.length > 0 &&
         item(frame.signals.length, frame.signals.length === 1 ? 'signal open' : 'signals open', 'text-violet-300')}
+      <span className="flex items-baseline gap-2" title="Samples scored a minute; the line is the last ten minutes'">
+        {rate === undefined ? (
+          <span className="font-mono text-3xl font-semibold text-slate-600">…</span>
+        ) : (
+          <Count
+            value={Math.round(rate)}
+            className="font-mono text-3xl font-semibold tracking-tight text-teal-200 tabular-nums"
+          />
+        )}
+        <span className="text-sm text-slate-400">samples a minute</span>
+        <Spark values={spark} />
+      </span>
     </div>
+  )
+}
+
+/** A banner for a signal that just opened, for a few seconds. */
+interface Banner {
+  n: number
+  title: string
+  detail: string
+  open: boolean
+}
+
+/** The banner for the newest signal to open, gone after 6 seconds; none for the signals open when the page opened. */
+function useSignalBanner(layout: WallLayout | undefined, frame: WallFrame | undefined) {
+  const groups = useMemo(() => (layout ? wallGroups(layout) : undefined), [layout])
+  const [seen, setSeen] = useState<WallSignal[]>()
+  const [banner, setBanner] = useState<Banner>()
+  if (frame && frame.signals !== seen) {
+    setSeen(frame.signals)
+    const fresh = newSignals(seen, frame.signals)
+    const news = groups && layout?.version === frame.layout && signalNews(fresh, groups, decodePixels(frame.pixels))
+    if (news) setBanner({ n: (banner?.n ?? 0) + 1, ...news })
+  }
+  useEffect(() => {
+    if (!banner) return
+    const t = setTimeout(() => setBanner(undefined), 6000)
+    return () => clearTimeout(t)
+  }, [banner])
+  return banner
+}
+
+function SignalBanner({ banner }: { banner: Banner }) {
+  return (
+    <div
+      key={banner.n}
+      role="status"
+      className="motion-banner pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4"
+    >
+      <div
+        className={`max-w-full rounded-lg bg-slate-950/85 px-4 py-2 text-center shadow-2xl ring-1 backdrop-blur ${banner.open ? 'shadow-rose-900/40 ring-rose-400/60' : 'shadow-violet-900/40 ring-violet-400/50'}`}
+      >
+        <div
+          className={`text-[11px] font-medium tracking-wider uppercase ${banner.open ? 'text-rose-300' : 'text-violet-300'}`}
+        >
+          {banner.open ? 'Signal opened a candidate' : 'Signal opened'}
+        </div>
+        <div className="truncate font-mono text-base text-slate-50">{banner.title}</div>
+        <div className="text-xs text-slate-300">{banner.detail}</div>
+      </div>
+    </div>
+  )
+}
+
+const foundTone: Record<Pick['found'], string> = {
+  'shape and level': 'text-rose-400',
+  shape: 'text-amber-300',
+  level: 'text-fuchsia-300',
+  calm: 'text-slate-500',
+}
+
+function CaseLog({
+  cases,
+  current,
+  version,
+  tz,
+  onPick,
+}: {
+  cases: Pick[]
+  current?: string
+  version: number
+  tz: string
+  onPick: (p: Pick) => void
+}) {
+  return (
+    <Stage title="Case log" note="the autopilot's picks; pick one to pin it">
+      {cases.length === 0 ? (
+        <p className="text-xs text-slate-500">The series the autopilot puts before the jury show here.</p>
+      ) : (
+        <ol className="space-y-0.5">
+          {cases.map((c) => {
+            const gone = c.layout !== version
+            return (
+              <li key={`${c.key}@${c.at}`} className="motion-fade">
+                <button
+                  type="button"
+                  disabled={gone}
+                  onClick={() => onPick(c)}
+                  title={gone ? 'The wall has changed since; this series is elsewhere on it now' : 'Pin this series'}
+                  className={`flex w-full items-baseline gap-3 rounded px-1.5 py-1 text-left text-xs enabled:hover:bg-slate-800/60 disabled:opacity-50 ${c.key === current ? 'bg-slate-800/50 ring-1 ring-violet-400/30' : ''}`}
+                >
+                  <span className="font-mono text-slate-500">{formatClock(c.at, tz)}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-mono text-slate-200">{c.family}</span>
+                    <span className="text-slate-500"> on {c.entity}</span>
+                  </span>
+                  <span className={foundTone[c.found]}>{c.found}</span>
+                  <span className="w-16 text-right text-slate-500">{pickedFor[c.why]}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </Stage>
   )
 }
 
@@ -146,6 +303,13 @@ export default function ShowcasePage() {
   const layout = wall.data?.layout
   const frame = wall.data?.frame
   const wallHeight = useWallHeight()
+  const { rate, spark } = useScoreRates(frame)
+  const banner = useSignalBanner(layout, frame)
+  const [cases, setCases] = useState<Pick[]>([])
+  if (jury.data) {
+    const next = logPick(cases, jury.data)
+    if (next !== cases) setCases(next)
+  }
   const notHere = wall.error instanceof ApiError && wall.error.status === 501 ? wall.error.message : undefined
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,#14203d_0%,#070b16_55%,#04060c_100%)] px-4 py-4 text-slate-300 sm:px-6">
@@ -175,14 +339,17 @@ export default function ShowcasePage() {
       ) : (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <Stage title="LED wall" note="every metric series is one light, grouped by job" side={<Legend />}>
-            <LedWall
-              layout={layout}
-              frame={frame}
-              marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
-              onPick={(pixel) => setPin({ layout: layout.version, pixel })}
-              height={wallHeight}
-            />
-            <Ticker frame={frame} />
+            <div className="relative">
+              <LedWall
+                layout={layout}
+                frame={frame}
+                marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
+                onPick={(pixel) => setPin({ layout: layout.version, pixel })}
+                height={wallHeight}
+              />
+              {banner && <SignalBanner banner={banner} />}
+            </div>
+            <Ticker frame={frame} rate={rate} spark={spark} />
           </Stage>
           <div className="flex flex-col gap-4">
             <div className="rounded-xl bg-slate-950/70 p-3 shadow-2xl ring-1 shadow-black/40 ring-slate-800/70 backdrop-blur">
@@ -194,6 +361,13 @@ export default function ShowcasePage() {
                 <Loading what="the jury" />
               )}
             </div>
+            <CaseLog
+              cases={cases}
+              current={jury.data?.key}
+              version={layout.version}
+              tz={tz}
+              onPick={(c) => setPin({ layout: c.layout, pixel: c.pixel })}
+            />
             <AnomaliesNow tz={tz} />
           </div>
         </div>

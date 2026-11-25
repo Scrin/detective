@@ -5,12 +5,18 @@ import {
   decodePixels,
   describePixel,
   encodePixels,
+  groupLit,
   heat,
   lit,
   pixelAt,
+  newSignals,
   placeWall,
+  scoreRates,
   shelves,
+  signalGroup,
+  signalNews,
   squarify,
+  wallGroups,
   wallStates,
 } from './wall'
 
@@ -137,9 +143,9 @@ describe('applyPixels', () => {
     layout: 3,
     pixels: encodePixels(new Uint8Array([2, 2, 2, 2])),
     signals: [],
-    ticker: { series: 4, models: 8, lit: 0, anomalous: 0 },
+    ticker: { series: 4, models: 8, lit: 0, anomalous: 0, scored: 0 },
   }
-  const ticker = { series: 4, models: 8, lit: 1, anomalous: 0 }
+  const ticker = { series: 4, models: 8, lit: 1, anomalous: 0, scored: 4 }
 
   it('changes the pixels named, and takes the time, signals and ticker', () => {
     const next = applyPixels(frame, {
@@ -162,5 +168,72 @@ describe('applyPixels', () => {
   it('round-trips pixels larger than one chunk of the encoder', () => {
     const px = new Uint8Array(70_000).map((_, i) => i % 251)
     expect(Array.from(decodePixels(encodePixels(px)))).toEqual(Array.from(px))
+  })
+})
+
+describe('wallGroups', () => {
+  const layout: WallLayout = {
+    version: 1,
+    entities: ['host=a', 'host=b'],
+    jobs: [
+      { name: 'node', families: [{ name: 'cpu', kind: 'rate', entities: [0, 0, 1] }] },
+      { name: 'app', families: [{ name: 'cpu', kind: 'rate', entities: [0] }] },
+    ],
+  }
+  it("names each pixel's family on its entity, a job's apart from another's", () => {
+    const g = wallGroups(layout)
+    expect(Array.from(g.of)).toEqual([0, 0, 1, 2])
+    expect(g.groups[1]).toEqual({ job: 'node', family: 'cpu', entity: 'host=b' })
+    expect(signalGroup(g, { job: 'node', family: 'cpu', entity: 'host=a', open: false })).toBe(0)
+    expect(signalGroup(g, { job: 'db', family: 'cpu', entity: 'host=a', open: false })).toBe(-1)
+    expect(
+      groupLit(g, new Uint8Array([wallStates.kmeans, wallStates.calm, wallStates.level, wallStates.level]), 0),
+    ).toEqual({
+      lit: 1,
+      total: 2,
+    })
+  })
+
+  it('puts a signal that just opened in words, with how many of its series are lit', () => {
+    const g = wallGroups(layout)
+    const px = new Uint8Array([wallStates.kmeans, wallStates.calm, wallStates.level, wallStates.level])
+    const a = { job: 'node', family: 'cpu', entity: 'host=a', open: true }
+    const b = { job: 'db', family: 'locks', entity: '', open: false }
+    expect(signalNews([a], g, px)).toEqual({ title: 'cpu on host=a', detail: '1 of 2 series unusual', open: true })
+    expect(signalNews([b, a, a], g, px)).toEqual({
+      title: 'locks',
+      detail: 'its series unusual together, and 2 more signals',
+      open: false,
+    })
+    expect(signalNews([], g, px)).toBeUndefined()
+  })
+})
+
+describe('newSignals', () => {
+  const a = { job: 'node', family: 'cpu', entity: 'host=a', open: false }
+  const b = { job: 'node', family: 'mem', entity: 'host=a', open: true }
+  it('finds the signals that opened since, and none at the first frame', () => {
+    expect(newSignals(undefined, [a])).toEqual([])
+    expect(newSignals([a], [a, b])).toEqual([b])
+    expect(newSignals([a, b], [b])).toEqual([])
+  })
+})
+
+describe('scoreRates', () => {
+  const at = (s: number, scored: number) => ({ t: s * 1000, scored })
+  it('counts samples a minute over the last minute, and a sparkline of earlier minutes', () => {
+    const samples = [at(0, 0), at(60, 1200), at(120, 3600), at(180, 5400)]
+    const { rate, spark } = scoreRates(samples, 180_000, { step: 60_000, span: 120_000 })
+    expect(rate).toBeCloseTo(1800)
+    expect(spark.map(Math.round)).toEqual([1200, 2400, 1800])
+  })
+  it('starts again after a restart, when the count falls', () => {
+    const { rate } = scoreRates([at(0, 9000), at(60, 9600), at(90, 100), at(150, 700)], 150_000)
+    expect(rate).toBeCloseTo(600)
+  })
+  it("goes by what it has before a minute of counts, once there's a step's worth", () => {
+    expect(scoreRates([at(0, 0), at(30, 300)], 30_000).rate).toBeCloseTo(600)
+    expect(scoreRates([at(0, 0), at(10, 100)], 10_000).rate).toBeUndefined()
+    expect(scoreRates([at(0, 0)], 0).rate).toBeUndefined()
   })
 })

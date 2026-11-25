@@ -642,7 +642,8 @@ export interface WallFrame {
   /** One byte a series, base64: the low 4 bits its state (wallStates), the high 4 bits how far beyond its bar. */
   pixels: string
   signals: WallSignal[]
-  ticker: { series: number; models: number; lit: number; anomalous: number }
+  /** The running numbers; scored counts the samples scored since the start, for a rate. */
+  ticker: { series: number; models: number; lit: number; anomalous: number; scored: number }
 }
 
 /** The live displays' stream's changes to the wall's frame since the last frame or changes: pairs of a pixel's index

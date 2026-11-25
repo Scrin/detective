@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { WallFrame, WallLayout } from '../api/types'
+import { useReducedMotion } from '../lib/motion'
 import {
   baseColour,
   coreColour,
@@ -10,16 +11,20 @@ import {
   jobHue,
   lit,
   litColour,
+  newSignals,
   pixelAt,
   placeWall,
   stateText,
+  wallGroups,
   type RGB,
 } from '../lib/wall'
 
 // The LED wall: one light a modelled series, by job and family, lit when its newest sample was unusual. A lit light
 // burns white-hot and blooms; after it goes dark it keeps an afterglow for minutes, so a short flare stays in view.
-// Jobs sit on panels of their own; one with an open signal is outlined, glowing; the jury's series is on trial,
-// bracketed.
+// Jobs sit on panels of their own; one with an open signal is outlined, glowing, and a signal that opens sends a ring
+// out from its panel once. The jury's series is on trial, bracketed, the crosshair gliding to it when the jury moves
+// on; the other series of its family on its entity, the series a metricml signal would be about, are outlined, the lit
+// ones pulsing. With reduced motion, the crosshair moves at once and nothing pulses.
 //
 // It draws in layers: the unlit wall is drawn once a frame of data, and copied each tick; only the lights that glow
 // are drawn each tick, cores on the wall and halos on a glow layer that's added on blurred twice, tight and wide.
@@ -30,6 +35,10 @@ const halfLife = 120
 const flashFor = 0.6
 /** Ticks a second. */
 const fps = 30
+/** How fast the crosshair glides to a new series: its time constant, in seconds. */
+const glide = 0.14
+/** How long a signal's ring takes to spread out from its panel, in seconds. */
+const burstFor = 1.6
 
 const panelFill = '#0b1324'
 const panelEdge = 'rgba(148, 163, 184, 0.10)'
@@ -91,6 +100,25 @@ export default function LedWall({
     for (const s of frame.signals) m.set(s.job, (m.get(s.job) ?? false) || s.open)
     return m
   }, [frame.signals])
+  const reduce = useReducedMotion()
+  const groups = useMemo(() => wallGroups(layout), [layout])
+  // The jury's series' peers: its family's other series on its entity.
+  const peers = useMemo(() => {
+    if (marked === undefined || marked < 0 || marked >= groups.of.length) return []
+    const g = groups.of[marked]
+    const out: number[] = []
+    for (let i = 0; i < groups.of.length; i++) if (i !== marked && groups.of[i] === g) out.push(i)
+    return out
+  }, [groups, marked])
+  // When each job's signal opened, for its ring; the signals the frame before had.
+  const bursts = useRef(new Map<string, number>())
+  const signalsBefore = useRef<WallFrame['signals'] | undefined>(undefined)
+  useEffect(() => {
+    for (const s of newSignals(signalsBefore.current, frame.signals)) bursts.current.set(s.job, performance.now())
+    signalsBefore.current = frame.signals
+  }, [frame.signals])
+  // Where the crosshair is drawn, gliding to the jury's series.
+  const cross = useRef<{ x: number; y: number; s: number } | undefined>(undefined)
   const litBy = useMemo(() => {
     const n = new Map<string, number>()
     for (const b of placement.blocks) {
@@ -279,11 +307,57 @@ export default function LedWall({
         ctx.restore()
       }
 
-      // The jury's series, on trial: brackets, a faint crosshair and its family's name.
+      // A signal that just opened: a ring spreading out from its job's panel, once.
+      for (const [job, began] of bursts.current) {
+        const age = (now - began) / 1000
+        const b = placement.blocks.find((x) => x.job === job)
+        if (reduce || age > burstFor || !b) {
+          bursts.current.delete(job)
+          continue
+        }
+        const k = age / burstFor
+        const grow = 4 + 26 * (1 - Math.pow(1 - k, 3))
+        const r = b.rect
+        ctx.save()
+        ctx.strokeStyle = `rgba(196, 181, 253, ${(1 - k) * 0.9})`
+        ctx.shadowColor = 'rgba(167, 139, 250, 0.9)'
+        ctx.shadowBlur = 18 * (1 - k)
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.roundRect(r.x - grow, r.y - grow, r.w + grow * 2, r.h + grow * 2, 6 + grow / 2)
+        ctx.stroke()
+        ctx.fillStyle = `rgba(167, 139, 250, ${0.08 * (1 - k)})`
+        ctx.fillRect(r.x, r.y, r.w, r.h)
+        ctx.restore()
+      }
+
+      // The jury's series' peers: outlined, the lit ones pulsing.
+      if (peers.length > 0) {
+        const beat = reduce ? 1 : 0.5 + 0.5 * Math.sin(now / 280)
+        ctx.save()
+        ctx.lineWidth = 1
+        for (const i of peers) {
+          const s = placement.size[i]!
+          const on = lit(pixels[i] ?? 0)
+          ctx.strokeStyle = on ? `rgba(248, 250, 252, ${0.35 + 0.5 * beat})` : 'rgba(226, 232, 240, 0.1)'
+          ctx.strokeRect(placement.x[i]! - 1.5, placement.y[i]! - 1.5, s + 2, s + 2)
+        }
+        ctx.restore()
+      }
+
+      // The jury's series, on trial: brackets, a faint crosshair and its family's name, gliding to a new series.
       if (marked !== undefined && marked >= 0 && marked < pixels.length) {
-        const s = placement.size[marked]!
-        const x = placement.x[marked]!
-        const y = placement.y[marked]!
+        const to = { x: placement.x[marked]!, y: placement.y[marked]!, s: placement.size[marked]! }
+        const c = cross.current
+        if (!c || reduce) cross.current = to
+        else {
+          const k = 1 - Math.exp(-dt / glide)
+          c.x += (to.x - c.x) * k
+          c.y += (to.y - c.y) * k
+          c.s += (to.s - c.s) * k
+          if (Math.abs(to.x - c.x) < 0.3 && Math.abs(to.y - c.y) < 0.3) cross.current = to
+        }
+        const { x, y, s } = cross.current!
         ctx.save()
         ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)'
         ctx.lineWidth = 1
@@ -319,7 +393,7 @@ export default function LedWall({
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [base, placement, pixels, signalled, marked, layout, width, height])
+  }, [base, placement, pixels, signalled, marked, layout, width, height, peers, reduce])
 
   const at = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect()

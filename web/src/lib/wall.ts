@@ -1,4 +1,4 @@
-import type { PixelsEvent, WallFrame, WallLayout } from '../api/types'
+import type { PixelsEvent, WallFrame, WallLayout, WallSignal } from '../api/types'
 
 // The LED wall's geometry and colours, apart from the canvas that draws them, so they can be tested.
 
@@ -326,4 +326,128 @@ export function litColour(p: number): RGB {
 /** A glowing pixel's core: its colour, whitened toward the middle of its glow, as a hot LED looks. */
 export function coreColour(hot: RGB, glow: number): RGB {
   return mix(hot, white, 0.55 * glow * glow)
+}
+
+/** Which family on which entity each pixel is (of, an index into groups), and the groups by name: the series a
+ * metricml signal is about, and the jury's series' peers on the wall. */
+export interface WallGroups {
+  of: Int32Array
+  groups: { job: string; family: string; entity: string }[]
+}
+
+export function wallGroups(layout: WallLayout): WallGroups {
+  const total = layout.jobs.reduce((n, j) => n + j.families.reduce((m, f) => m + f.entities.length, 0), 0)
+  const of = new Int32Array(total)
+  const groups: WallGroups['groups'] = []
+  const index = new Map<string, number>()
+  let n = 0
+  for (const j of layout.jobs) {
+    for (const f of j.families) {
+      for (const e of f.entities) {
+        const entity = layout.entities[e] ?? ''
+        const k = `${j.name}\u0000${f.name}\u0000${entity}`
+        let g = index.get(k)
+        if (g === undefined) {
+          g = groups.length
+          index.set(k, g)
+          groups.push({ job: j.name, family: f.name, entity })
+        }
+        of[n++] = g
+      }
+    }
+  }
+  return { of, groups }
+}
+
+/** How many of a group's series are lit now, and how many there are. */
+export function groupLit(g: WallGroups, pixels: Uint8Array, group: number): { lit: number; total: number } {
+  let litN = 0
+  let total = 0
+  for (let i = 0; i < g.of.length; i++) {
+    if (g.of[i] !== group) continue
+    total++
+    if (lit(pixels[i] ?? 0)) litN++
+  }
+  return { lit: litN, total }
+}
+
+/** The group a signal is about: its job, family and entity; -1 when the wall has none such. */
+export function signalGroup(g: WallGroups, s: WallSignal): number {
+  return g.groups.findIndex((x) => x.job === s.job && x.family === s.family && x.entity === s.entity)
+}
+
+const signalKey = (s: WallSignal) => `${s.job}\u0000${s.family}\u0000${s.entity}`
+
+/** The signals in now that weren't in before; none when there was no before, as at the first frame. */
+export function newSignals(before: WallSignal[] | undefined, now: WallSignal[]): WallSignal[] {
+  if (!before) return []
+  const had = new Set(before.map(signalKey))
+  return now.filter((s) => !had.has(signalKey(s)))
+}
+
+/** A signal that just opened, in words: what it's about, and how many of that family's series on that entity are lit
+ * now; open when it opened a candidate of its own. */
+export function signalNews(
+  fresh: WallSignal[],
+  g: WallGroups,
+  pixels: Uint8Array,
+): { title: string; detail: string; open: boolean } | undefined {
+  const s = fresh[0]
+  if (!s) return undefined
+  const group = signalGroup(g, s)
+  const { lit: n, total } = group < 0 ? { lit: 0, total: 0 } : groupLit(g, pixels, group)
+  const more = fresh.length - 1
+  const detail = [
+    total > 0 ? `${n} of ${total} series unusual` : 'its series unusual together',
+    more > 0 ? `and ${more} more ${more === 1 ? 'signal' : 'signals'}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+  return { title: s.entity ? `${s.family} on ${s.entity}` : s.family, detail, open: s.open }
+}
+
+/** A count of samples scored at a time, in milliseconds. */
+export interface ScoredAt {
+  t: number
+  scored: number
+}
+
+/** The count at t, between the samples either side; undefined outside them. */
+function scoredAt(samples: ScoredAt[], t: number): number | undefined {
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1]!
+    const b = samples[i]!
+    if (t >= a.t && t <= b.t) return a.scored + ((b.scored - a.scored) * (t - a.t)) / (b.t - a.t || 1)
+  }
+  return undefined
+}
+
+/** Samples scored a minute: over the last minute, or over what there is from a step's worth, and over each minute
+ * ending every step back to span ago, oldest first, for a sparkline. Counts start again at a restart: only the
+ * samples since the last fall count. */
+export function scoreRates(
+  all: ScoredAt[],
+  now: number,
+  { window = 60_000, step = 15_000, span = 600_000 } = {},
+): { rate?: number; spark: number[] } {
+  let from = 0
+  for (let i = 1; i < all.length; i++) if (all[i]!.scored < all[i - 1]!.scored) from = i
+  const samples = all.slice(from)
+  const rateAt = (t: number) => {
+    const a = scoredAt(samples, t - window)
+    const b = scoredAt(samples, t)
+    return a === undefined || b === undefined ? undefined : ((b - a) / window) * 60_000
+  }
+  const spark: number[] = []
+  for (let back = span; back >= 0; back -= step) {
+    const r = rateAt(now - back)
+    if (r !== undefined) spark.push(r)
+  }
+  const first = samples[0]
+  const last = samples[samples.length - 1]
+  let rate = last ? rateAt(Math.min(now, last.t)) : undefined
+  if (rate === undefined && first && last && last.t - first.t >= step) {
+    rate = ((last.scored - first.scored) / (last.t - first.t)) * 60_000
+  }
+  return { rate, spark }
 }

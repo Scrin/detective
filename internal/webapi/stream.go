@@ -107,7 +107,8 @@ type stream struct {
 func (st *stream) wall(w metricml.WallView) error {
 	f := w.Frame
 	full := w.Layout != nil || st.pixels == nil || len(f.Pixels) != len(st.pixels)
-	var changes []int
+	// Empty rather than nil, so a change to the ticker alone sends an empty list, not null.
+	changes := []int{}
 	if !full {
 		for i, p := range f.Pixels {
 			if p != st.pixels[i] {
