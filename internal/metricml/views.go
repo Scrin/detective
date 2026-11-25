@@ -96,14 +96,14 @@ func (d *Detector) layoutNow() *wallOrder {
 	for _, s := range d.series {
 		all = append(all, s)
 	}
-	job := func(s *series) string { return cmp.Or(s.labels["job"], "(no job)") }
+	job := func(s *series) string { return cmp.Or(s.labels.get("job"), "(no job)") }
 	slices.SortFunc(all, func(a, b *series) int {
 		return cmp.Or(cmp.Compare(job(a), job(b)), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
 	})
 	o := &wallOrder{layout: WallLayout{Version: d.generation}, series: all}
 	entities := map[string]int{}
 	for _, s := range all {
-		e := s.entity.String()
+		e := s.entity.Value().String()
 		i, ok := entities[e]
 		if !ok {
 			i = len(o.layout.Entities)
@@ -277,7 +277,7 @@ func (d *Detector) Jury(t time.Time, version, pixel int) (JuryView, bool) {
 func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	l := s.last
 	v := JuryView{
-		Pixel: pixel, Layout: version, Why: why, Key: s.key, Labels: s.labels, Family: s.family, Entity: s.entity.String(),
+		Pixel: pixel, Layout: version, Why: why, Key: s.key, Labels: s.labels.asMap(), Family: s.family, Entity: s.entity.Value().String(),
 		Kind: s.kind.String(), At: l.t.asTime(), Value: l.x, Seats: cfg.Models, Anomalous: s.state.anomalous,
 		Verdict: JuryVerdict{KMeans: l.kmeans, Level: l.level},
 	}
@@ -428,7 +428,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 	for _, s := range o.series {
 		v.States[stateNames[s.pixel(t)&0xf]]++
 		v.Kinds[s.kind.String()]++
-		job := cmp.Or(s.labels["job"], "(no job)")
+		job := cmp.Or(s.labels.get("job"), "(no job)")
 		r := rows[[2]string{job, s.family}]
 		if r == nil {
 			r = &FamilyRow{Job: job, Family: s.family, Kind: s.kind.String()}
@@ -456,7 +456,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 	// The layout's order is by job, then family, so the rows come out in it.
 	seen := map[[2]string]bool{}
 	for _, s := range o.series {
-		k := [2]string{cmp.Or(s.labels["job"], "(no job)"), s.family}
+		k := [2]string{cmp.Or(s.labels.get("job"), "(no job)"), s.family}
 		if !seen[k] {
 			seen[k] = true
 			v.Families = append(v.Families, *rows[k])
@@ -471,9 +471,9 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 	v.Anomalous = make([]AnomalousRow, 0, len(anomalous))
 	for _, s := range anomalous {
 		r := AnomalousRow{
-			Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
-			Labels: s.labels, Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since.asTime(),
-			Value: s.last.x, Query: promQL(s.labels, s.kind),
+			Key: s.key, Job: cmp.Or(s.labels.get("job"), "(no job)"), Family: s.family, Entity: s.entity.Value().String(), Kind: s.kind.String(),
+			Labels: s.labels.asMap(), Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since.asTime(),
+			Value: s.last.x, Query: promQL(s.labels.asMap(), s.kind),
 		}
 		if n := len(s.models); n > 0 {
 			r.Lo, r.Hi = s.models[n-1].Lo, s.models[n-1].Hi
@@ -534,8 +534,8 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	}
 	j := d.cfg.jury(s, -1, 0, "")
 	v := SeriesDetailView{
-		Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
-		Labels: s.labels, Query: promQL(s.labels, s.kind), Step: s.step.Seconds(), First: s.first.asTime(), Retyped: s.retyped,
+		Key: s.key, Job: cmp.Or(s.labels.get("job"), "(no job)"), Family: s.family, Entity: s.entity.Value().String(), Kind: s.kind.String(),
+		Labels: s.labels.asMap(), Query: promQL(s.labels.asMap(), s.kind), Step: s.step.Seconds(), First: s.first.asTime(), Retyped: s.retyped,
 		Reverted: s.reverted, Constant: s.constant, Tape: j.Tape, Band: j.Band, KeptOld: s.keptOld, Absorbed: s.absorbed,
 		Verdict: j.Verdict, Ratio: min(max(s.last.kmRatio, s.last.lvRatio), ratioCap), Anomalous: s.state.anomalous, Stats: s.stats,
 	}

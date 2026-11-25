@@ -7,8 +7,7 @@ import (
 	"hash/fnv"
 	"math"
 	"time"
-
-	"github.com/Scrin/detective/internal/inventory"
+	"unique"
 )
 
 // What a restart starts from: each series' identity, how it's modelled, its ring of models and its training's
@@ -61,14 +60,10 @@ func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int 
 		if err != nil {
 			continue
 		}
-		s.entity = d.mapping.Resolve(inventory.SourceMetrics, s.labels)
-		s.group = s.entity.String() + "\x00" + s.family
+		d.place(s, s.labels.asMap())
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(s.key))
 		s.seed = h.Sum64()
-		h.Reset()
-		_, _ = h.Write([]byte(s.group))
-		s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
 		s.recorded = instantOf(through)
 		d.series[s.key] = s
 		d.shards[s.shard] = append(d.shards[s.shard], s)
@@ -102,9 +97,9 @@ func (s *series) encode() []byte {
 	str(s.family)
 	b = append(b, byte(s.kind))
 	b = binary.AppendUvarint(b, uint64(len(s.labels)))
-	for k, v := range s.labels {
-		str(k)
-		str(v)
+	for _, l := range s.labels {
+		str(l.name.Value())
+		str(l.value.Value())
 	}
 	var flags byte
 	for i, f := range []bool{s.retyped, s.reverted, s.negative, s.constant} {
@@ -213,11 +208,14 @@ func decode(key string, b []byte) (*series, error) {
 		return v
 	}
 
-	s := &series{key: key, family: str(), kind: Kind(one()), labels: map[string]string{}}
+	s := &series{key: key, family: str(), kind: Kind(one())}
+	m := map[string]string{}
 	for range min(uv(), 256) {
 		k := str()
-		s.labels[k] = str()
+		m[k] = str()
 	}
+	name := unique.Make(s.family)
+	s.family, s.labels = name.Value(), makeLabels(m, name)
 	flags := one()
 	s.retyped, s.reverted, s.negative, s.constant = flags&1 != 0, flags&2 != 0, flags&4 != 0, flags&8 != 0
 	s.first = instantOf(when())

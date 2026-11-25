@@ -6,6 +6,7 @@ import (
 	"math/bits"
 	"slices"
 	"time"
+	"unique"
 
 	"github.com/Scrin/detective/internal/inventory"
 )
@@ -160,13 +161,14 @@ type interval struct{ from, to instant }
 // series is one modelled series: how its raw values become modelled ones, its recent values, its ring of models
 // and its recent verdicts.
 type series struct {
-	key    string
+	key string
+	// family is the metric's name in its labels: one string, shared.
 	family string
-	labels map[string]string
+	labels labels
 	kind   Kind
-	entity inventory.Entity
+	entity unique.Handle[inventory.Entity]
 	// group is its entity and family, the key Groups gathers series by; shard, the detector's shard it's in.
-	group string
+	group unique.Handle[string]
 	shard int
 	seed  uint64
 	first instant

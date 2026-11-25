@@ -798,7 +798,7 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("restored %d, want 1: the broken state left out", n)
 	}
 	sa, sb := a.series[labelKey(labels, "queue_depth")], b.series[labelKey(labels, "queue_depth")]
-	if sb == nil || len(sb.models) != len(sa.models) || sb.kind != sa.kind || sb.labels["host"] != "h1" || sb.entity != sa.entity || len(sb.intervals) == 0 {
+	if sb == nil || len(sb.models) != len(sa.models) || sb.kind != sa.kind || sb.labels.get("host") != "h1" || sb.entity != sa.entity || len(sb.intervals) == 0 {
 		t.Fatalf("restored %+v", sb)
 	}
 	for i := range sb.models {
@@ -887,9 +887,9 @@ func encodeFormat1(s *series) []byte {
 	str(s.family)
 	b = append(b, byte(s.kind))
 	b = binary.AppendUvarint(b, uint64(len(s.labels)))
-	for k, v := range s.labels {
-		str(k)
-		str(v)
+	for _, l := range s.labels {
+		str(l.name.Value())
+		str(l.value.Value())
 	}
 	b = append(b, 0) // flags
 	b = binary.AppendVarint(b, s.first.asTime().Unix())
@@ -922,11 +922,11 @@ func encodeFormat1(s *series) []byte {
 	return b
 }
 
-// TestSizes keeps a series at 720 bytes, a model at 104 and a window slot at 8: a series has 18 models and 361 slots,
+// TestSizes keeps a series at 640 bytes, a model at 104 and a window slot at 8: a series has 18 models and 361 slots,
 // so a field added shows here what it costs every series.
 func TestSizes(t *testing.T) {
-	if n := reflect.TypeFor[series]().Size(); n != 720 {
-		t.Errorf("a series is %d bytes, want 720", n)
+	if n := reflect.TypeFor[series]().Size(); n != 640 {
+		t.Errorf("a series is %d bytes, want 640", n)
 	}
 	if n := reflect.TypeFor[Model]().Size(); n != 104 {
 		t.Errorf("a model is %d bytes, want 104: 18 of them a series", n)

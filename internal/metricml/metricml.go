@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unique"
 
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/query"
@@ -217,18 +218,13 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	if s := d.series[key]; s != nil {
 		return s
 	}
-	labels := maps.Clone(raw)
-	labels["__name__"] = family
+	m := maps.Clone(raw)
+	m["__name__"] = family
+	name := unique.Make(family)
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key))
-	s := &series{
-		key: key, family: family, labels: labels, kind: kind, seed: h.Sum64(),
-		entity: d.mapping.Resolve(inventory.SourceMetrics, labels),
-	}
-	s.group = s.entity.String() + "\x00" + family
-	h.Reset()
-	_, _ = h.Write([]byte(s.group))
-	s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
+	s := &series{key: key, family: name.Value(), labels: makeLabels(m, name), kind: kind, seed: h.Sum64()}
+	d.place(s, m)
 	if len(points) > 0 {
 		s.first = instantOf(points[0].T)
 	}
@@ -236,6 +232,16 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	d.shards[s.shard] = append(d.shards[s.shard], s)
 	d.generation++
 	return s
+}
+
+// place resolves s's entity from its labels m, and puts it in the shard of its entity and family.
+func (d *Detector) place(s *series, m map[string]string) {
+	e := d.mapping.Resolve(inventory.SourceMetrics, m)
+	s.entity = unique.Make(e)
+	s.group = unique.Make(e.String() + "\x00" + s.family)
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s.group.Value()))
+	s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
 }
 
 // labelKey renders labels in a stable order, with name as the metric's name in place of their own.
@@ -316,14 +322,14 @@ func (d *Detector) groupsUnder(t time.Time, rules ...Rule) [][]Group {
 
 // groupsOf groups one shard's series, all of whose groups are in it.
 func groupsOf(series []*series, t time.Time, rule Rule) []Group {
-	byKey := map[string]*Group{}
+	byKey := map[unique.Handle[string]]*Group{}
 	for _, s := range series {
 		if !s.fresh(t) {
 			continue
 		}
 		g := byKey[s.group]
 		if g == nil {
-			g = &Group{Entity: s.entity, Family: s.family, Kind: s.kind, key: s.group}
+			g = &Group{Entity: s.entity.Value(), Family: s.family, Kind: s.kind, key: s.group.Value()}
 			byKey[s.group] = g
 		}
 		g.Series++
@@ -346,7 +352,7 @@ func groupsOf(series []*series, t time.Time, rule Rule) []Group {
 func (s *series) view(t time.Time, rule Rule) SeriesView {
 	r, h := s.under(rule)
 	v := SeriesView{
-		Key: s.key, Labels: s.labels, Kind: s.kind, X: s.last.x, KMeans: r.kmeans, Level: r.level,
+		Key: s.key, Labels: s.labels.asMap(), Kind: s.kind, X: s.last.x, KMeans: r.kmeans, Level: r.level,
 		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since.asTime(), Established: time.Duration(instantOf(t) - s.first), Constant: s.constant, src: s,
 	}
 	if n := len(s.models); n > 0 {
@@ -428,7 +434,7 @@ func (d *Detector) Series() []SeriesReport {
 	out := make([]SeriesReport, 0, len(d.series))
 	for _, s := range d.series {
 		out = append(out, SeriesReport{
-			Labels: s.labels, Family: s.family, Kind: s.kind.String(), Models: len(s.models), Constant: s.constant,
+			Labels: s.labels.asMap(), Family: s.family, Kind: s.kind.String(), Models: len(s.models), Constant: s.constant,
 			Absorbed: s.absorbed, Retyped: s.retyped, Reverted: s.reverted, SeriesStats: s.stats,
 		})
 	}
