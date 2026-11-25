@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { JuryView } from '../api/types'
 import { formatCompact } from '../lib/format'
 import { fixtures } from '../test/render'
-import Jury, { rangeGroups } from './Jury'
+import Jury, { rangeGroups, wordSize } from './Jury'
 
 const inRouter = (ui: ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>)
 
@@ -103,5 +103,15 @@ describe('Jury', () => {
       { lo: 5, hi: 9, n: 1 },
     ])
     expect(formatCompact(1234567)).toBe('1.23M')
+  })
+
+  it("sizes the hub's word to fit inside it: short words at full size, longer ones smaller", () => {
+    expect(wordSize('anomaly')).toBe(22)
+    expect(wordSize('calm')).toBe(22)
+    // About half an em a letter, within the 104 units the hub leaves it.
+    for (const w of ['unusual shape', 'out of range']) {
+      expect(wordSize(w)).toBeLessThan(22)
+      expect(0.52 * w.length * wordSize(w)).toBeLessThanOrEqual(104)
+    }
   })
 })

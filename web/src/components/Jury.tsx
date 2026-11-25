@@ -25,6 +25,15 @@ const cy = 292
 const hub = 66
 const rim = 250
 const barAt = hub + 4 + (rim - hub - 4) / gaugeMax
+/** The hub's word: its largest size, and the width it may take, inside the hub with room to spare. */
+const wordMax = 22
+const wordRoom = 104
+
+/** The size the hub's word fits its room at, at about half an em a letter: the largest for a short word such as
+ * "anomaly", smaller for "unusual shape". */
+export function wordSize(word: string): number {
+  return Math.min(wordMax, Math.floor(wordRoom / (0.52 * Math.max(1, word.length))))
+}
 /** How long a bar takes to its length, and how much later each one starts than the one before it, in milliseconds. */
 const barMs = 520
 const barStagger = 28
@@ -189,7 +198,8 @@ function Fan({ view }: { view: JuryView }) {
           textAnchor="middle"
           fill={wordColour}
           filter={word === 'calm' ? undefined : 'url(#jury-text-glow)'}
-          className="text-[22px] font-semibold"
+          fontSize={wordSize(word)}
+          className="font-semibold"
         >
           {word}
         </text>
