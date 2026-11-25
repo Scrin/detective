@@ -61,6 +61,8 @@ type MetricMLViews interface {
 	Overview() (metricml.OverviewView, error)
 	SeriesDetail(key string) (metricml.SeriesDetailView, error)
 	RemoteWrite(ctx context.Context, body []byte) error
+	// Changes returns a channel closed at the models' next change, for the displays' stream.
+	Changes() <-chan struct{}
 }
 
 // MetricMLSeries is one modelled series in detail, with the intervals it was anomalous in over the last week.

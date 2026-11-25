@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useStreamState, type WallData } from './stream'
 import { useRef } from 'react'
 import { api } from './client'
 import type { Feedback, LogLevels, WallLayout } from './types'
@@ -47,21 +48,22 @@ export const useStore = () => useQuery({ queryKey: ['store'], queryFn: api.store
 
 export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: api.rules, refetchInterval: 60_000 })
 
-/** The displays poll every few seconds: the models take each minute's samples in one go, so a frame changes once a
- * minute, and a few seconds' lag doesn't show. */
+/** The displays come by the server's event stream (useDisplayStream) as the models change; where it can't get
+ * through, they're polled every few seconds instead. */
 const displayEvery = 5_000
 
 /** The wall's newest frame, always with its layout: the layout is asked for only when it changes, and kept. */
 export function useWall() {
   const layout = useRef<WallLayout | undefined>(undefined)
+  const streamed = useStreamState().wall
   return useQuery({
     queryKey: ['wall'],
-    queryFn: async () => {
+    queryFn: async (): Promise<WallData> => {
       const v = await api.wall(layout.current?.version)
       if (v.layout) layout.current = v.layout
       return { layout: layout.current, frame: v.frame }
     },
-    refetchInterval: displayEvery,
+    refetchInterval: streamed ? false : displayEvery,
     retry: false,
   })
 }
@@ -84,14 +86,16 @@ export const useMetricMLSeries = (key: string) =>
     retry: false,
   })
 
-export const useJury = (pin?: { layout: number; pixel: number }) =>
-  useQuery({
+export function useJury(pin?: { layout: number; pixel: number }) {
+  const streamed = useStreamState().jury
+  return useQuery({
     queryKey: ['jury', pin?.layout, pin?.pixel],
     queryFn: () => api.jury(pin),
-    refetchInterval: displayEvery,
+    refetchInterval: streamed ? false : displayEvery,
     placeholderData: keepPreviousData,
     retry: false,
   })
+}
 
 export const useLogLevels = () => useQuery({ queryKey: ['log'], queryFn: api.log, refetchInterval: 30_000 })
 

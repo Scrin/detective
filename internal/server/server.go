@@ -77,6 +77,15 @@ type API interface {
 	// isn't modelled; both ErrUnavailable where the models don't run.
 	MetricMLOverview(ctx context.Context) (any, error)
 	MetricMLSeries(ctx context.Context, key string) (any, error)
+	// MetricMLStream sends the LED wall and the jury to out as the models change, until ctx is done: the wall's frame,
+	// with its layout when version isn't the current one, then its changes; the jury at pixel in pinLayout, or the
+	// one autopilot picks. An error before anything is sent answers as MetricMLWall's would.
+	MetricMLStream(ctx context.Context, version, pinLayout, pixel int, out EventWriter) error
+}
+
+// EventWriter sends a stream's events: a name, and data, written as JSON.
+type EventWriter interface {
+	Event(name string, data any) error
 }
 
 // OverviewQuery is the period an overview covers, and the triage prompt version it's narrowed to, if any. From, a
@@ -206,6 +215,9 @@ type Server struct {
 	// log last said so.
 	refused  *prometheus.CounterVec
 	requests *prometheus.CounterVec
+	// streams counts the event streams open; closing is closed when the server shuts down, which ends them.
+	streams  prometheus.Gauge
+	closing  chan struct{}
 	mu       sync.Mutex
 	wrong    int
 	warnedAt time.Time
@@ -223,6 +235,13 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		Help: "Requests to the API, the web UI or /metrics refused for their credential, by reason: no credential, wrong credential or no client certificate.",
 	}, []string{"reason"})}
 	reg.MustRegister(s.refused)
+	// Defined before the requests' counter, which has labels, as the metrics reference's test reads a metric's labels
+	// as the first list after its name.
+	s.streams = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "detective_http_streams", Help: "Event streams open now: the web UI's live displays.",
+	})
+	reg.MustRegister(s.streams)
+	s.closing = make(chan struct{})
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "detective_http_requests_total",
 		Help: "Requests Detective's server answered, by route (the API's patterns; ui for the web UI's pages; unrouted for none) and code.",
@@ -367,6 +386,37 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			v, err := api.MetricMLJury(version, pixel)
 			answer(w, v, err)
+		})))
+		// The live displays as an event stream, until the client goes or the server shuts down. It may last hours, so it
+		// gets no span; its request counts when it ends.
+		mux.Handle("GET /api/metricml/stream", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			version, ok := intParam(w, r, "layout")
+			if !ok {
+				return
+			}
+			pinLayout, ok := intParam(w, r, "pin_layout")
+			if !ok {
+				return
+			}
+			pixel, ok := intParam(w, r, "pixel")
+			if !ok {
+				return
+			}
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			go func() {
+				select {
+				case <-s.closing:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			s.streams.Inc()
+			defer s.streams.Dec()
+			ew := &eventWriter{w: w, rc: http.NewResponseController(w)}
+			if err := api.MetricMLStream(ctx, version, pinLayout, pixel, ew); err != nil && !ew.started {
+				answer(w, nil, err)
+			}
 		})))
 		// Prometheus's remote_write, 1.0: snappy-compressed protobuf. 204 when taken; 4xx it doesn't send again, 5xx it does.
 		mux.Handle("POST /api/v1/write", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -519,7 +569,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 // in front started. The span is named by the route the request matched, such as GET /api/findings/{id}.
 func traced(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" || r.URL.Path == "/api/metricml/stream" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -586,6 +636,38 @@ func (r *recorder) Write(b []byte) (int, error) {
 	n, err := r.ResponseWriter.Write(b)
 	r.bytes += n
 	return n, err
+}
+
+// Unwrap gives http.ResponseController the writer underneath, so an event stream can flush through.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// eventWriter writes Server-Sent Events, each flushed at once. Its headers go with the first event, so an error
+// before it can still answer with a status.
+type eventWriter struct {
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	started bool
+}
+
+// Event writes one event, its data as JSON.
+func (e *eventWriter) Event(name string, data any) error {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if !e.started {
+		h := e.w.Header()
+		h.Set("Content-Type", "text/event-stream")
+		h.Set("Cache-Control", "no-cache")
+		// nginx buffers a proxied response unless told not to, which would hold the events back.
+		h.Set("X-Accel-Buffering", "no")
+		e.w.WriteHeader(http.StatusOK)
+		e.started = true
+	}
+	if _, err := fmt.Fprintf(e.w, "event: %s\ndata: %s\n\n", name, b); err != nil {
+		return err
+	}
+	return e.rc.Flush()
 }
 
 // headers sets the headers every response gets: no MIME sniffing, and no Referer to other sites.
@@ -808,6 +890,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.srv.TLSConfig != nil {
 		ln = tls.NewListener(ln, s.srv.TLSConfig)
 	}
+	s.srv.RegisterOnShutdown(func() { close(s.closing) })
 	go func() {
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("HTTP server stopped", "err", err)

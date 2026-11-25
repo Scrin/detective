@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { WallLayout } from '../api/types'
-import { decodePixels, describePixel, heat, lit, pixelAt, placeWall, shelves, squarify, wallStates } from './wall'
+import {
+  applyPixels,
+  decodePixels,
+  describePixel,
+  encodePixels,
+  heat,
+  lit,
+  pixelAt,
+  placeWall,
+  shelves,
+  squarify,
+  wallStates,
+} from './wall'
 
 describe('squarify', () => {
   it('gives each value an area in proportion, inside the rectangle, without overlaps', () => {
@@ -116,5 +128,39 @@ describe('pixels', () => {
     expect(px[0]! & 0xf).toBe(wallStates.both)
     expect(heat(px[0]!)).toBe(1)
     expect(lit(px[1]!)).toBe(false)
+  })
+})
+
+describe('applyPixels', () => {
+  const frame = {
+    at: '2026-11-25T12:00:00Z',
+    layout: 3,
+    pixels: encodePixels(new Uint8Array([2, 2, 2, 2])),
+    signals: [],
+    ticker: { series: 4, models: 8, lit: 0, anomalous: 0 },
+  }
+  const ticker = { series: 4, models: 8, lit: 1, anomalous: 0 }
+
+  it('changes the pixels named, and takes the time, signals and ticker', () => {
+    const next = applyPixels(frame, {
+      at: '2026-11-25T12:00:05Z',
+      layout: 3,
+      changes: [1, 0x34, 3, 1],
+      signals: [],
+      ticker,
+    })
+    expect(next && Array.from(decodePixels(next.pixels))).toEqual([2, 0x34, 2, 1])
+    expect(next?.at).toBe('2026-11-25T12:00:05Z')
+    expect(next?.ticker.lit).toBe(1)
+    expect(Array.from(decodePixels(frame.pixels))).toEqual([2, 2, 2, 2])
+  })
+
+  it('leaves a frame of another layout to a whole frame', () => {
+    expect(applyPixels(frame, { at: frame.at, layout: 4, changes: [0, 1], signals: [], ticker })).toBeUndefined()
+  })
+
+  it('round-trips pixels larger than one chunk of the encoder', () => {
+    const px = new Uint8Array(70_000).map((_, i) => i % 251)
+    expect(Array.from(decodePixels(encodePixels(px)))).toEqual(Array.from(px))
   })
 })

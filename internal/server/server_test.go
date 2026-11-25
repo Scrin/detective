@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -35,6 +36,19 @@ type fakeAPI struct {
 	// pushed are the remote_write bodies taken; pushErr, what RemoteWrite says.
 	pushed  [][]byte
 	pushErr error
+	// streamErr is what MetricMLStream says before sending; without it, it sends one event and waits for the end.
+	streamErr error
+}
+
+func (a *fakeAPI) MetricMLStream(ctx context.Context, version, pinLayout, pixel int, out server.EventWriter) error {
+	if a.streamErr != nil {
+		return a.streamErr
+	}
+	if err := out.Event("wall", map[string]int{"layout": version, "pin_layout": pinLayout, "pixel": pixel}); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
 }
 
 func (a *fakeAPI) RemoteWrite(_ context.Context, body []byte) error {
@@ -612,4 +626,93 @@ func TestTraced(t *testing.T) {
 	if s.SpanContext().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || s.Parent().SpanID().String() != "00f067aa0ba902b7" || !s.Parent().IsRemote() {
 		t.Errorf("the span doesn't continue the proxy's trace: parent %v", s.Parent())
 	}
+}
+
+// TestStream: the live displays' stream sends events as they come, behind the API's auth, with the headers that keep
+// a reverse proxy from holding them back; an error before the first event answers with its status; a shutdown ends
+// the stream rather than waiting for it.
+func TestStream(t *testing.T) {
+	cfg := config.Server{Listen: "127.0.0.1:0", Auth: &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, t.TempDir(), "token", []byte("s3cret\n"))}}
+	api := &fakeAPI{}
+	reg := prometheus.NewRegistry()
+	s, err := server.New(cfg, reg, func() error { return nil }, func() any { return nil }, api, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + s.Addr() + "/api/metricml/stream"
+	c := &http.Client{}
+	if r := send(t, c, "GET", url, "", "", nil); r.StatusCode != http.StatusUnauthorized {
+		t.Errorf("without the token: %d", r.StatusCode)
+	}
+	if r := send(t, c, "GET", url+"?layout=x", "s3cret", "", nil); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("a bad layout: %d", r.StatusCode)
+	}
+	api.streamErr = fmt.Errorf("%w: warming", server.ErrUnavailable)
+	if r := send(t, c, "GET", url, "s3cret", "", nil); r.StatusCode != http.StatusNotImplemented || strings.Contains(r.Header.Get("Content-Type"), "event-stream") {
+		t.Errorf("an error before streaming: %d %s", r.StatusCode, r.Header.Get("Content-Type"))
+	}
+	api.streamErr = nil
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"?layout=3&pin_layout=2&pixel=7", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer s3cret")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("X-Accel-Buffering") != "no" || resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("headers %v", resp.Header)
+	}
+	rd := bufio.NewReader(resp.Body)
+	var event []string
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading the first event: %v", err)
+		}
+		if line == "\n" {
+			break
+		}
+		event = append(event, strings.TrimSpace(line))
+	}
+	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"layout":3,"pin_layout":2,"pixel":7}` {
+		t.Errorf("the first event: %q", event)
+	}
+	if open := gauge(t, reg, "detective_http_streams"); open != 1 {
+		t.Errorf("%v streams open, want 1", open)
+	}
+	// A shutdown ends the open stream instead of waiting for it.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with a stream open: %v", err)
+	}
+	if _, err := io.ReadAll(rd); err != nil {
+		t.Errorf("the stream after the shutdown: %v", err)
+	}
+	if open := gauge(t, reg, "detective_http_streams"); open != 0 {
+		t.Errorf("%v streams open after the shutdown, want 0", open)
+	}
+}
+
+// gauge reads a gauge from reg.
+func gauge(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == name {
+			return mf.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+	t.Fatalf("no %s", name)
+	return 0
 }

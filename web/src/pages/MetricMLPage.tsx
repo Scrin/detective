@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useJury, useMetricML, useWall } from '../api/queries'
+import { useDisplayStream } from '../api/stream'
 import type { AnomalousRow, FamilyRecent, FamilyRow, MetricMLOverview } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
@@ -369,6 +370,7 @@ function Anomalous({ rows, more, tz }: { rows: AnomalousRow[]; more: number; tz:
 
 function Displays({ tz }: { tz: string }) {
   const [pin, setPin] = useState<{ layout: number; pixel: number }>()
+  useDisplayStream(pin)
   const wall = useWall()
   const jury = useJury(pin)
   const layout = wall.data?.layout

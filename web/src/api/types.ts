@@ -645,6 +645,16 @@ export interface WallFrame {
   ticker: { series: number; models: number; lit: number; anomalous: number }
 }
 
+/** The live displays' stream's changes to the wall's frame since the last frame or changes: pairs of a pixel's index
+ * and its new byte; the signals and ticker are the frame's. */
+export interface PixelsEvent {
+  at: string
+  layout: number
+  changes: number[]
+  signals: WallSignal[]
+  ticker: WallFrame['ticker']
+}
+
 /** An open metricml signal, outlining its job's block; open when it was promoted to open a candidate. */
 export interface WallSignal {
   job: string

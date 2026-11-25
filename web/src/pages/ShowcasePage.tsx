@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFindings, useJury, useWall } from '../api/queries'
+import { useDisplayStream } from '../api/stream'
 import type { WallFrame } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
@@ -139,6 +140,7 @@ export default function ShowcasePage() {
   useTitle('Showcase')
   const tz = useTimezone()
   const [pin, setPin] = useState<{ layout: number; pixel: number }>()
+  useDisplayStream(pin)
   const wall = useWall()
   const jury = useJury(pin)
   const layout = wall.data?.layout

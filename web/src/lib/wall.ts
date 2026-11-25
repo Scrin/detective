@@ -1,4 +1,4 @@
-import type { WallLayout } from '../api/types'
+import type { PixelsEvent, WallFrame, WallLayout } from '../api/types'
 
 // The LED wall's geometry and colours, apart from the canvas that draws them, so they can be tested.
 
@@ -18,6 +18,25 @@ export function decodePixels(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
   return out
+}
+
+/** Encodes pixels as a frame has them, base64. */
+export function encodePixels(px: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode(...px.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+/** Applies the stream's changes to frame; undefined when they're of another layout, which only a whole frame mends. */
+export function applyPixels(frame: WallFrame, ev: PixelsEvent): WallFrame | undefined {
+  if (ev.layout !== frame.layout) return undefined
+  const px = decodePixels(frame.pixels)
+  for (let i = 0; i + 1 < ev.changes.length; i += 2) {
+    const at = ev.changes[i]
+    const v = ev.changes[i + 1]
+    if (at !== undefined && v !== undefined && at < px.length) px[at] = v
+  }
+  return { at: ev.at, layout: ev.layout, pixels: encodePixels(px), signals: ev.signals, ticker: ev.ticker }
 }
 
 /** Whether a pixel is lit: its newest sample set a bit. */

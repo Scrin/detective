@@ -75,6 +75,10 @@ type mlState struct {
 	prunedAt time.Time
 	// history is the models' own numbers, a point an evaluation, over the last day, for the Metric ML page.
 	history []metricml.HistoryPoint
+	// changed is closed when the models change, as pushes are fed and at each evaluation, and replaced: the live
+	// displays' streams wait on it (Changes).
+	changesMu sync.Mutex
+	changed   chan struct{}
 	// With push: now is the clock; decoders, the decodes that may run at once; held, the samples pushed before the
 	// warm start finished, fed once it has (guarded by mu); taken, when a push last had a sample taken.
 	now      func() time.Time
@@ -336,6 +340,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ml.record(to, t, ts, took)
 	ml.m.observe(ml.last, t, ml.lastTiers, ts)
 	ml.last, ml.lastTiers = t, ts
+	ml.notify()
 	span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.anomalous", t.Anomalous),
 		attribute.Int("detective.signals.opened", len(mr.Opened)), attribute.Int("detective.signals.closed", len(mr.Closed)))
 	if ml.log.Enabled(ctx, slog.LevelDebug) {
@@ -383,6 +388,7 @@ func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
 	now := ml.now()
 	ml.mu.Lock()
 	batch, c := ml.live.Take(now, req)
+	fed := ml.on && len(batch) > 0
 	if ml.on {
 		ml.feedHeld()
 		ml.live.Feed(batch)
@@ -393,6 +399,9 @@ func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
 		ml.taken = now
 	}
 	ml.mu.Unlock()
+	if fed {
+		ml.notify()
+	}
 	ml.countPush(c)
 	ml.m.pushSeconds.Observe(time.Since(started).Seconds())
 	span.SetAttributes(attribute.Int("detective.metricml.series", len(req.Series)), attribute.Int("detective.metricml.accepted", c.Samples[metricml.PushAccepted]))
@@ -653,6 +662,26 @@ func every(d time.Duration) string {
 
 // errWarming is what the displays get while the warm start runs.
 var errWarming = fmt.Errorf("%w: the models are warming up: reading history to learn from", server.ErrUnavailable)
+
+// Changes returns a channel closed at the models' next change: a push fed, or an evaluation.
+func (ml *mlState) Changes() <-chan struct{} {
+	ml.changesMu.Lock()
+	defer ml.changesMu.Unlock()
+	if ml.changed == nil {
+		ml.changed = make(chan struct{})
+	}
+	return ml.changed
+}
+
+// notify tells whoever waits on Changes that the models changed.
+func (ml *mlState) notify() {
+	ml.changesMu.Lock()
+	defer ml.changesMu.Unlock()
+	if ml.changed != nil {
+		close(ml.changed)
+	}
+	ml.changed = make(chan struct{})
+}
 
 // Wall returns the LED wall: its frame, and its layout when version isn't the current one.
 func (ml *mlState) Wall(version int) (metricml.WallView, error) {
