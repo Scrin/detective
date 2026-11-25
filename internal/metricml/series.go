@@ -183,7 +183,7 @@ type series struct {
 	recent []float64
 	win    window
 
-	models    []*Model
+	models    []Model
 	lastTrain time.Time
 	// recorded is how far the checkpoint a restart restored this series from had read: the intervals that ended by
 	// then are saved and restored, so the samples it reads again don't record them twice. Zero for a series that
@@ -439,7 +439,7 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 // that doesn't abstain finds v unusual, and the level bit when x is outside every model's range, once the ring covers
 // LevelMinSpan. Each model's distance to v is measured once, for both.
 func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
-	levels := s.models[len(s.models)-1].To.Sub(s.models[0].From) >= cfg.LevelMinSpan
+	levels := time.Duration(s.models[len(s.models)-1].to-s.models[0].from)*time.Second >= cfg.LevelMinSpan
 	var out [2]ruling
 	voters := 0
 	for i := range out {
@@ -452,7 +452,8 @@ func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 	if !cfg.Trimmed {
 		rules = Rules[:1]
 	}
-	for _, m := range s.models {
+	for i := range s.models {
+		m := &s.models[i]
 		d := m.nearest(v)
 		for i, rule := range rules {
 			if r, ok := m.shapeRatio(d, cfg.BitThreshold, rule); ok {
@@ -532,7 +533,9 @@ func (s *series) train(d *Detector, t time.Time) {
 			flush()
 		}
 		run = append(run, x)
-		values = append(values, x)
+		if cfg.Trimmed {
+			values = append(values, x)
+		}
 		lo, hi = math.Min(lo, x), math.Max(hi, x)
 		integer = integer && x == math.Trunc(x)
 		prev = at
@@ -559,21 +562,39 @@ func (s *series) train(d *Detector, t time.Time) {
 	}
 	first := s.win.oldest()
 	centres, minDist, maxDist, trimDist := train(vs, cfg.MaxIterations, s.seed^uint64(t.Unix())) //nolint:gosec // a seed: wrapping doesn't matter
-	slices.Sort(values)
-	trimLo, trimHi := trimRange(values)
-	m := &Model{
-		From: first, To: t, Trained: t, Centres: centres, MinDist: minDist, MaxDist: maxDist, TrimDist: trimDist,
-		Lo: lo, Hi: hi, TrimLo: trimLo, TrimHi: trimHi, Integer: integer,
+	m := Model{from: first.Unix(), to: t.Unix(), MinDist: float32(minDist), MaxDist: float32(maxDist), Lo: lo, Hi: hi, Integer: integer}
+	for c := range centres {
+		for j := range dims {
+			m.Centres[c][j] = float32(centres[c][j])
+		}
 	}
-	s.models = append(s.models, m)
-	if len(s.models) > cfg.Models {
-		s.models = s.models[len(s.models)-cfg.Models:]
+	if cfg.Trimmed {
+		slices.Sort(values)
+		trimLo, trimHi := trimRange(values)
+		m.trim = &trimmed{dist: float32(trimDist), lo: trimLo, hi: trimHi}
 	}
+	s.keep(m, cfg.Models)
 	s.lastTrain, s.keptOld, s.constant = t, 0, lo == hi
 	s.trainings.trained++
 	if rebaseline {
 		s.absorbed++
 	}
+}
+
+// keep adds m to the ring of models, the oldest first, dropping the oldest past n. The ring's slice is allocated once,
+// at n, and the models shift down in it, so it doesn't grow past n as a slice cut from the front would.
+func (s *series) keep(m Model, n int) {
+	if len(s.models) >= n {
+		k := len(s.models) - n + 1
+		copy(s.models, s.models[k:])
+		s.models = s.models[:n-1]
+	}
+	if cap(s.models) < n {
+		ring := make([]Model, len(s.models), n)
+		copy(ring, s.models)
+		s.models = ring
+	}
+	s.models = append(s.models, m)
 }
 
 // retypeCheck retypes a gauge that rose at least 3 times and fell at most once since the last training as a
@@ -603,7 +624,7 @@ func (s *series) retypeCheck() bool {
 func (s *series) retype(kind Kind) {
 	s.kind = kind
 	s.win.reset()
-	s.recent, s.models, s.intervals = s.recent[:0], nil, nil
+	s.recent, s.models, s.intervals = s.recent[:0], s.models[:0], nil
 	s.state, s.trim = hysteresis{}, hysteresis{}
 	s.keptOld, s.nextTry = 0, time.Time{}
 	s.last = verdict{t: s.last.t, x: s.last.x}

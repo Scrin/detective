@@ -15,8 +15,10 @@ import (
 // bookkeeping. Its recent values, bits and state aren't saved: a start reads the hours since the last checkpoint, at
 // least a training window's, which rebuilds them.
 
-// stateFormat is the saved state's version: a state of another one isn't restored, and the series learns again.
-const stateFormat = 1
+// stateFormat is the saved state's version: 2 leaves out the trimmed rule's fields, which only replays score and
+// which a restored model does without; 1, which has them, is still read. A state of another version isn't restored,
+// and the series learns again.
+const stateFormat = 2
 
 // Saved is one series' saved state: its key and the state's encoding.
 type Saved struct {
@@ -94,7 +96,7 @@ func (s *series) encode() []byte {
 		}
 		b = binary.AppendVarint(b, t.Unix())
 	}
-	f32 := func(v float64) { b = binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(v))) }
+	f32 := func(v float32) { b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v)) }
 	f64 := func(v float64) { b = binary.LittleEndian.AppendUint64(b, math.Float64bits(v)) }
 
 	str(s.family)
@@ -117,9 +119,10 @@ func (s *series) encode() []byte {
 	b = binary.AppendUvarint(b, uint64(s.keptOld))  //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(s.absorbed)) //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(len(s.models)))
-	for _, m := range s.models {
-		when(m.From)
-		when(m.To)
+	for i := range s.models {
+		m := &s.models[i]
+		b = binary.AppendVarint(b, m.from)
+		b = binary.AppendVarint(b, m.to)
 		for _, c := range m.Centres {
 			for _, v := range c {
 				f32(v)
@@ -127,11 +130,8 @@ func (s *series) encode() []byte {
 		}
 		f32(m.MinDist)
 		f32(m.MaxDist)
-		f32(m.TrimDist)
 		f64(m.Lo)
 		f64(m.Hi)
-		f64(m.TrimLo)
-		f64(m.TrimHi)
 		if m.Integer {
 			b = append(b, 1)
 		} else {
@@ -144,9 +144,10 @@ func (s *series) encode() []byte {
 var errShort = errors.New("the saved state ends early")
 
 func decode(key string, b []byte) (*series, error) {
-	if len(b) == 0 || b[0] != stateFormat {
+	if len(b) == 0 || (b[0] != stateFormat && b[0] != 1) {
 		return nil, fmt.Errorf("a saved state of another format")
 	}
+	format := b[0]
 	b = b[1:]
 	var err error
 	uv := func() uint64 {
@@ -193,14 +194,14 @@ func decode(key string, b []byte) (*series, error) {
 		b = b[1:]
 		return v
 	}
-	f32 := func() float64 {
+	f32 := func() float32 {
 		if len(b) < 4 {
 			err = errShort
 			return 0
 		}
 		v := math.Float32frombits(binary.LittleEndian.Uint32(b))
 		b = b[4:]
-		return float64(v)
+		return v
 	}
 	f64 := func() float64 {
 		if len(b) < 8 {
@@ -223,16 +224,22 @@ func decode(key string, b []byte) (*series, error) {
 	s.step = time.Duration(iv()) * time.Second
 	s.lastTrain = when()
 	s.keptOld, s.absorbed = int(uv()), int(uv()) //nolint:gosec // counts this package wrote
-	for range min(uv(), 64) {
-		m := &Model{From: when(), To: when()}
-		m.Trained = m.To
+	n := min(uv(), 64)
+	s.models = make([]Model, 0, n)
+	for range n {
+		m := Model{from: iv(), to: iv()}
 		for c := range m.Centres {
 			for j := range m.Centres[c] {
 				m.Centres[c][j] = f32()
 			}
 		}
-		m.MinDist, m.MaxDist, m.TrimDist = f32(), f32(), f32()
-		m.Lo, m.Hi, m.TrimLo, m.TrimHi = f64(), f64(), f64(), f64()
+		if format == 1 {
+			m.MinDist, m.MaxDist, _ = f32(), f32(), f32()
+			m.Lo, m.Hi, _, _ = f64(), f64(), f64(), f64()
+		} else {
+			m.MinDist, m.MaxDist = f32(), f32()
+			m.Lo, m.Hi = f64(), f64()
+		}
 		m.Integer = one() == 1
 		s.models = append(s.models, m)
 	}

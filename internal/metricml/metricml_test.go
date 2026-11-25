@@ -2,6 +2,7 @@ package metricml
 
 import (
 	"context"
+	"encoding/binary"
 	"hash/fnv"
 	"math"
 	"reflect"
@@ -247,9 +248,9 @@ func TestLevelShift(t *testing.T) {
 // unusual for staying constant: the flat models vote normal for it, though they abstain for anything else.
 func TestFlatModelVotes(t *testing.T) {
 	cfg := trimmedConfig()
-	growth := &Model{Centres: [2]vec{{5, 5, 5, 5, 5, 5}, {6, 6, 6, 6, 6, 6}}, MinDist: 0, MaxDist: 1, TrimDist: 0.8, Lo: 0, Hi: 1e6}
-	flat := &Model{Lo: 0, Hi: 0}
-	s := &series{models: []*Model{growth, flat}}
+	growth := Model{Centres: [2]vec32{{5, 5, 5, 5, 5, 5}, {6, 6, 6, 6, 6, 6}}, MinDist: 0, MaxDist: 1, Lo: 0, Hi: 1e6, trim: &trimmed{dist: 0.8}}
+	flat := Model{Lo: 0, Hi: 0}
+	s := &series{models: []Model{growth, flat}}
 	var zero vec
 	if nd, trim := s.judge(&cfg, 0, zero); nd.kmeans || trim.kmeans {
 		t.Errorf("constant after growth: k-means bits %v / %v, want none: the flat model votes normal", nd.kmeans, trim.kmeans)
@@ -386,7 +387,7 @@ func (w manyHosts) Range(_ context.Context, _ string, start, end time.Time, step
 func TestTrimmedRule(t *testing.T) {
 	spike, fault := t0.Add(10*time.Minute), t0.Add(30*time.Hour)
 	// seen reports whether each rule found the series anomalous within 5 minutes of the fault, and the first model.
-	seen := func(withSpike bool) (nd, trim bool, first *Model) {
+	seen := func(withSpike bool) (nd, trim bool, first Model) {
 		d := New(trimmedConfig(), compose(), nil)
 		labels := gauge("h1")
 		run(d, labels, t0, fault.Add(5*time.Minute), func(at time.Time) float64 {
@@ -410,7 +411,7 @@ func TestTrimmedRule(t *testing.T) {
 		t.Fatalf("without the spike: anomalous under Netdata's rule %v, the trimmed rule %v; want both", nd, trim)
 	}
 	nd, trim, first := seen(true)
-	if !first.From.Equal(t0) || first.MaxDist < 10*first.TrimDist || first.TrimHi > 200 || first.Hi < 500 {
+	if !first.From().Equal(t0) || first.trim == nil || first.MaxDist < 10*first.trim.dist || first.trim.hi > 200 || first.Hi < 500 {
 		t.Fatalf("the first model %+v: want the spike in its window, setting its farthest distance and highest value but not its trimmed ones", first)
 	}
 	if nd {
@@ -768,8 +769,8 @@ func TestWallAndJury(t *testing.T) {
 }
 
 // TestRestore: a checkpoint saves the series that changed and the intervals that ended; a detector restored from it
-// has the same models, a few bits of rounding aside, and goes on as the first would: it finds the same fault, with no
-// learning again.
+// has the same models, exactly, as they're kept as they're saved, and goes on as the first would: it finds the same
+// fault, with no learning again.
 func TestRestore(t *testing.T) {
 	cfg := DefaultConfig()
 	a := New(cfg, compose(), nil)
@@ -800,11 +801,14 @@ func TestRestore(t *testing.T) {
 	if sb == nil || len(sb.models) != len(sa.models) || sb.kind != sa.kind || sb.labels["host"] != "h1" || sb.entity != sa.entity || len(sb.intervals) == 0 {
 		t.Fatalf("restored %+v", sb)
 	}
-	for i, m := range sb.models {
-		o := sa.models[i]
-		if !m.From.Equal(o.From) || !m.To.Equal(o.To) || m.Lo != o.Lo || m.Hi != o.Hi || math.Abs(m.MaxDist-o.MaxDist) > 1e-6*o.MaxDist || math.Abs(m.Centres[0][0]-o.Centres[0][0]) > 1e-5 {
-			t.Fatalf("model %d: %+v, want %+v", i, m, o)
+	for i := range sb.models {
+		if sb.models[i] != sa.models[i] {
+			t.Fatalf("model %d: %+v, want %+v", i, sb.models[i], sa.models[i])
 		}
+	}
+	// A state saved in format 1, which also had the trimmed rule's fields, restores the same models.
+	if old, err := decode(sa.key, encodeFormat1(sa)); err != nil || !slices.Equal(old.models, sa.models) || old.step != sa.step {
+		t.Fatalf("format 1: %v, models %+v", err, old)
 	}
 	// Both go on through the same hour, the restored one after reading the hours a restart reads: a level shift on h1.
 	refill := stop.Add(-cfg.TrainWindow)
@@ -868,5 +872,63 @@ func TestRestoreRecordsOnce(t *testing.T) {
 	run(b, labels, stop, stop.Add(time.Hour), fault(stop.Add(10*time.Minute)), nil)
 	if _, ivs := b.Checkpoint(false); len(ivs) != 1 || !ivs[0].From.After(stop) {
 		t.Errorf("a fault after the restart: %+v, want it recorded", ivs)
+	}
+}
+
+// encodeFormat1 writes s as format 1 did, with the trimmed rule's fields (zero here), for TestRestore.
+func encodeFormat1(s *series) []byte {
+	b := []byte{1}
+	str := func(v string) {
+		b = binary.AppendUvarint(b, uint64(len(v)))
+		b = append(b, v...)
+	}
+	f32 := func(v float32) { b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v)) }
+	f64 := func(v float64) { b = binary.LittleEndian.AppendUint64(b, math.Float64bits(v)) }
+	str(s.family)
+	b = append(b, byte(s.kind))
+	b = binary.AppendUvarint(b, uint64(len(s.labels)))
+	for k, v := range s.labels {
+		str(k)
+		str(v)
+	}
+	b = append(b, 0) // flags
+	b = binary.AppendVarint(b, s.first.Unix())
+	b = binary.AppendVarint(b, int64(s.step/time.Second))
+	b = binary.AppendVarint(b, s.lastTrain.Unix())
+	b = binary.AppendUvarint(b, uint64(s.keptOld))  //nolint:gosec // a count
+	b = binary.AppendUvarint(b, uint64(s.absorbed)) //nolint:gosec // a count
+	b = binary.AppendUvarint(b, uint64(len(s.models)))
+	for _, m := range s.models {
+		b = binary.AppendVarint(b, m.from)
+		b = binary.AppendVarint(b, m.to)
+		for _, c := range m.Centres {
+			for _, v := range c {
+				f32(v)
+			}
+		}
+		f32(m.MinDist)
+		f32(m.MaxDist)
+		f32(0.5) // the trimmed rule's bar
+		f64(m.Lo)
+		f64(m.Hi)
+		f64(m.Lo + 1) // and its range
+		f64(m.Hi - 1)
+		if m.Integer {
+			b = append(b, 1)
+		} else {
+			b = append(b, 0)
+		}
+	}
+	return b
+}
+
+// TestSizes keeps a model at 104 bytes and a window slot at 8: a series has 18 models and 361 slots, so a field added
+// shows here what it costs every series.
+func TestSizes(t *testing.T) {
+	if n := reflect.TypeFor[Model]().Size(); n != 104 {
+		t.Errorf("a model is %d bytes, want 104: 18 of them a series", n)
+	}
+	if n := reflect.TypeFor[float64]().Size(); n != 8 {
+		t.Errorf("a window slot is %d bytes, want 8: 361 of them a series", n)
 	}
 }

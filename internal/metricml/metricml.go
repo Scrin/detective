@@ -350,10 +350,10 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since, Established: t.Sub(s.first), Constant: s.constant, src: s,
 	}
 	if n := len(s.models); n > 0 {
-		m := s.models[n-1]
+		m := &s.models[n-1]
 		v.Lo, v.Hi = m.Lo, m.Hi
 		if rule == RuleTrimmed {
-			v.Lo, v.Hi = m.TrimLo, m.TrimHi
+			v.Lo, v.Hi = m.trimRange()
 		}
 	}
 	return v

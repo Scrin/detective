@@ -285,7 +285,7 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 		v.Since = s.state.since
 	}
 	if n := len(s.models); n > 0 {
-		v.LevelOn = s.models[n-1].To.Sub(s.models[0].From) >= cfg.LevelMinSpan
+		v.LevelOn = s.models[n-1].To().Sub(s.models[0].From()) >= cfg.LevelMinSpan
 		v.Band = [2]float64{s.models[n-1].Lo, s.models[n-1].Hi}
 	}
 	var vec vec
@@ -293,9 +293,10 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	if haveVec {
 		vec = newest(s.recent)
 	}
-	for _, m := range s.models {
+	for i := range s.models {
+		m := &s.models[i]
 		pad := m.levelPad(m.Lo, m.Hi, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK)
-		jm := JuryModel{From: m.From, To: m.To, Lo: m.Lo, Hi: m.Hi, TolLo: m.Lo - pad, TolHi: m.Hi + pad, Abstains: true}
+		jm := JuryModel{From: m.From(), To: m.To(), Lo: m.Lo, Hi: m.Hi, TolLo: m.Lo - pad, TolHi: m.Hi + pad, Abstains: true}
 		if haveVec {
 			r, ok := m.shapeRatio(m.nearest(vec), cfg.BitThreshold, RuleNetdata)
 			jm.Abstains, jm.Ratio = !ok, min(r, ratioCap)
@@ -547,8 +548,9 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	for at, x := range s.win.all() {
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})
 	}
-	for _, m := range s.models {
-		v.Models = append(v.Models, SeriesModel{From: m.From, To: m.To, Lo: m.Lo, Hi: m.Hi, Flat: m.flat(), Integer: m.Integer})
+	for i := range s.models {
+		m := &s.models[i]
+		v.Models = append(v.Models, SeriesModel{From: m.From(), To: m.To(), Lo: m.Lo, Hi: m.Hi, Flat: m.flat(), Integer: m.Integer})
 	}
 	return v, true
 }

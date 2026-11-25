@@ -20,6 +20,10 @@ const (
 // vec is one feature vector.
 type vec [dims]float64
 
+// vec32 is a model's centre: float32, as it's saved, so a restored model scores as it did before; a centre is a mean
+// of smoothed differences, and its seven figures are far finer than anything a score turns on.
+type vec32 [dims]float32
+
 // features turns consecutive values xs into feature vectors, one per value from the history-th on. Each element of
 // a vector is the mean of smoothN first differences; the first is the newest, the rest its lags.
 func features(xs []float64) []vec {
@@ -65,18 +69,42 @@ func newest(xs []float64) vec {
 	return v
 }
 
-// Model is one k-means model of a series, fitted on one window of its values.
+// Model is one k-means model of a series, fitted on one window of its values: 104 bytes, kept by value in its
+// series' ring. Its centres and distances are float32, as they're saved; its range float64, which raw values, such
+// as bytes free at 10^12, are compared with.
 type Model struct {
-	// From and To are the window it was trained on; Trained, when.
-	From, To, Trained time.Time
-	Centres           [2]vec
-	// MinDist and MaxDist are the nearest-centre distances of its training vectors, which a score is normalised by;
-	// TrimDist leaves out the farthest of them, for the trimmed rule (trimDistance).
-	MinDist, MaxDist, TrimDist float64
-	// Lo and Hi are the window's values, for the level check; TrimLo and TrimHi, the trimmed rule's range, which
-	// leaves out the extremes (trimRange); Integer, whether they all were whole numbers.
-	Lo, Hi, TrimLo, TrimHi float64
-	Integer                bool
+	// from and to are the window it was trained on, in seconds since the epoch; it was trained at to.
+	from, to int64
+	Centres  [2]vec32
+	// MinDist and MaxDist are the nearest-centre distances of its training vectors, which a score is normalised by.
+	MinDist, MaxDist float32
+	// Lo and Hi are the window's values, for the level check; Integer, whether they all were whole numbers.
+	Lo, Hi float64
+	// trim is the trimmed rule's bar and range, kept only where that rule is scored (replays); without it, the
+	// trimmed rule is Netdata's.
+	trim    *trimmed
+	Integer bool
+}
+
+// trimmed is a model's bar and range under the trimmed rule: the farthest training distance left after leaving out
+// the farthest of them (trimDistance), and the range left after leaving out the extreme values (trimRange).
+type trimmed struct {
+	dist   float32
+	lo, hi float64
+}
+
+// From is the start of the window the model was trained on.
+func (m *Model) From() time.Time { return time.Unix(m.from, 0).UTC() }
+
+// To is the end of the window the model was trained on, when it was trained.
+func (m *Model) To() time.Time { return time.Unix(m.to, 0).UTC() }
+
+// trimRange is the range the trimmed rule checks levels against.
+func (m *Model) trimRange() (lo, hi float64) {
+	if m.trim == nil {
+		return m.Lo, m.Hi
+	}
+	return m.trim.lo, m.trim.hi
 }
 
 // Rule is how a model's bar is set. Netdata's rule is the one a series' state and training follow; the trimmed rule
@@ -109,11 +137,14 @@ func (r Rule) String() string {
 // flat reports whether the model can't tell normal from unusual by shape: every training vector sat at the same
 // distance, as with a constant series. It abstains from the k-means vote.
 func (m *Model) flat() bool {
-	return m.MaxDist-m.MinDist <= 1e-12*max(1, math.Abs(m.MaxDist))
+	lo, hi := float64(m.MinDist), float64(m.MaxDist)
+	return hi-lo <= 1e-12*max(1, math.Abs(hi))
 }
 
 // nearest is v's distance to the nearer centre.
-func (m *Model) nearest(v vec) float64 { return min(dist(v, m.Centres[0]), dist(v, m.Centres[1])) }
+func (m *Model) nearest(v vec) float64 {
+	return min(dist32(v, &m.Centres[0]), dist32(v, &m.Centres[1]))
+}
 
 // shapeRatio is a vector's k-means score against the rule's bar, from its distance d to the nearer centre: 1 or more
 // sets the bit. Netdata's score is 0 at the closest any training vector was and 1 at the farthest, and its bar the
@@ -121,13 +152,16 @@ func (m *Model) nearest(v vec) float64 { return min(dist(v, m.Centres[0]), dist(
 // training's and abstains (ok false) for any other, leaving changes of a constant series to the level check. So an
 // older model of a series that has since gone constant can't call the constant values unusual on its own.
 func (m *Model) shapeRatio(d, threshold float64, rule Rule) (ratio float64, ok bool) {
+	lo, hi := float64(m.MinDist), float64(m.MaxDist)
 	if m.flat() {
-		return 0, d <= m.MaxDist+1e-12*max(1, m.MaxDist)
+		return 0, d <= hi+1e-12*max(1, hi)
 	}
-	if rule == RuleTrimmed && m.TrimDist-m.MinDist > 1e-12*max(1, math.Abs(m.TrimDist)) {
-		return (d - m.MinDist) / (m.TrimDist - m.MinDist), true
+	if rule == RuleTrimmed && m.trim != nil {
+		if td := float64(m.trim.dist); td-lo > 1e-12*max(1, math.Abs(td)) {
+			return (d - lo) / (td - lo), true
+		}
 	}
-	return (d - m.MinDist) / (m.MaxDist - m.MinDist) / threshold, true
+	return (d - lo) / (hi - lo) / threshold, true
 }
 
 // levelRatio is how far x lies outside the rule's range of the model, in units of its tolerance: 1 or more is
@@ -137,7 +171,7 @@ func (m *Model) shapeRatio(d, threshold float64, rule Rule) (ratio float64, ok b
 func (m *Model) levelRatio(x, margin, relFloor, countK float64, rule Rule) float64 {
 	lo, hi := m.Lo, m.Hi
 	if rule == RuleTrimmed {
-		lo, hi = m.TrimLo, m.TrimHi
+		lo, hi = m.trimRange()
 	}
 	var beyond float64
 	switch {
@@ -257,6 +291,16 @@ func dist(a, b vec) float64 {
 	var s float64
 	for i := range dims {
 		d := a[i] - b[i]
+		s += d * d
+	}
+	return math.Sqrt(s)
+}
+
+// dist32 is dist to a model's centre, in float64.
+func dist32(a vec, b *vec32) float64 {
+	var s float64
+	for i := range dims {
+		d := a[i] - float64(b[i])
 		s += d * d
 	}
 	return math.Sqrt(s)
