@@ -278,11 +278,11 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	l := s.last
 	v := JuryView{
 		Pixel: pixel, Layout: version, Why: why, Key: s.key, Labels: s.labels, Family: s.family, Entity: s.entity.String(),
-		Kind: s.kind.String(), At: l.t, Value: l.x, Seats: cfg.Models, Anomalous: s.state.anomalous,
+		Kind: s.kind.String(), At: l.t.asTime(), Value: l.x, Seats: cfg.Models, Anomalous: s.state.anomalous,
 		Verdict: JuryVerdict{KMeans: l.kmeans, Level: l.level},
 	}
 	if s.state.anomalous {
-		v.Since = s.state.since
+		v.Since = s.state.since.asTime()
 	}
 	if n := len(s.models); n > 0 {
 		v.LevelOn = s.models[n-1].To().Sub(s.models[0].From()) >= cfg.LevelMinSpan
@@ -472,7 +472,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 	for _, s := range anomalous {
 		r := AnomalousRow{
 			Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
-			Labels: s.labels, Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since,
+			Labels: s.labels, Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since.asTime(),
 			Value: s.last.x, Query: promQL(s.labels, s.kind),
 		}
 		if n := len(s.models); n > 0 {
@@ -535,15 +535,15 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	j := d.cfg.jury(s, -1, 0, "")
 	v := SeriesDetailView{
 		Key: s.key, Job: cmp.Or(s.labels["job"], "(no job)"), Family: s.family, Entity: s.entity.String(), Kind: s.kind.String(),
-		Labels: s.labels, Query: promQL(s.labels, s.kind), Step: s.step.Seconds(), First: s.first, Retyped: s.retyped,
+		Labels: s.labels, Query: promQL(s.labels, s.kind), Step: s.step.Seconds(), First: s.first.asTime(), Retyped: s.retyped,
 		Reverted: s.reverted, Constant: s.constant, Tape: j.Tape, Band: j.Band, KeptOld: s.keptOld, Absorbed: s.absorbed,
 		Verdict: j.Verdict, Ratio: min(max(s.last.kmRatio, s.last.lvRatio), ratioCap), Anomalous: s.state.anomalous, Stats: s.stats,
 	}
 	if s.state.anomalous {
-		v.Since = s.state.since
+		v.Since = s.state.since.asTime()
 	}
-	if !s.lastTrain.IsZero() {
-		v.NextTrain = s.lastTrain.Add(d.cfg.TrainEvery)
+	if s.lastTrain != 0 {
+		v.NextTrain = s.lastTrain.asTime().Add(d.cfg.TrainEvery)
 	}
 	for at, x := range s.win.all() {
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})

@@ -892,9 +892,9 @@ func encodeFormat1(s *series) []byte {
 		str(v)
 	}
 	b = append(b, 0) // flags
-	b = binary.AppendVarint(b, s.first.Unix())
+	b = binary.AppendVarint(b, s.first.asTime().Unix())
 	b = binary.AppendVarint(b, int64(s.step/time.Second))
-	b = binary.AppendVarint(b, s.lastTrain.Unix())
+	b = binary.AppendVarint(b, s.lastTrain.asTime().Unix())
 	b = binary.AppendUvarint(b, uint64(s.keptOld))  //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(s.absorbed)) //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(len(s.models)))
@@ -922,9 +922,12 @@ func encodeFormat1(s *series) []byte {
 	return b
 }
 
-// TestSizes keeps a model at 104 bytes and a window slot at 8: a series has 18 models and 361 slots, so a field added
-// shows here what it costs every series.
+// TestSizes keeps a series at 720 bytes, a model at 104 and a window slot at 8: a series has 18 models and 361 slots,
+// so a field added shows here what it costs every series.
 func TestSizes(t *testing.T) {
+	if n := reflect.TypeFor[series]().Size(); n != 720 {
+		t.Errorf("a series is %d bytes, want 720", n)
+	}
 	if n := reflect.TypeFor[Model]().Size(); n != 104 {
 		t.Errorf("a model is %d bytes, want 104: 18 of them a series", n)
 	}

@@ -43,7 +43,7 @@ func (d *Detector) Checkpoint(all bool) ([]Saved, []Ended) {
 			s.dirty = false
 		}
 		for _, iv := range s.ended {
-			ended = append(ended, Ended{Key: s.key, From: iv.from, To: iv.to})
+			ended = append(ended, Ended{Key: s.key, From: iv.from.asTime(), To: iv.to.asTime()})
 		}
 		s.ended = s.ended[:0]
 	}
@@ -69,7 +69,7 @@ func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int 
 		h.Reset()
 		_, _ = h.Write([]byte(s.group))
 		s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
-		s.recorded = through
+		s.recorded = instantOf(through)
 		d.series[s.key] = s
 		d.shards[s.shard] = append(d.shards[s.shard], s)
 		d.generation++
@@ -77,7 +77,7 @@ func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int 
 	}
 	for _, e := range ended {
 		if s := d.series[e.Key]; s != nil {
-			s.intervals = append(s.intervals, interval{from: e.From, to: e.To})
+			s.intervals = append(s.intervals, interval{from: instantOf(e.From), to: instantOf(e.To)})
 		}
 	}
 	return n
@@ -113,9 +113,9 @@ func (s *series) encode() []byte {
 		}
 	}
 	b = append(b, flags)
-	when(s.first)
+	when(s.first.asTime())
 	b = binary.AppendVarint(b, int64(s.step/time.Second))
-	when(s.lastTrain)
+	when(s.lastTrain.asTime())
 	b = binary.AppendUvarint(b, uint64(s.keptOld))  //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(s.absorbed)) //nolint:gosec // a count
 	b = binary.AppendUvarint(b, uint64(len(s.models)))
@@ -220,9 +220,9 @@ func decode(key string, b []byte) (*series, error) {
 	}
 	flags := one()
 	s.retyped, s.reverted, s.negative, s.constant = flags&1 != 0, flags&2 != 0, flags&4 != 0, flags&8 != 0
-	s.first = when()
+	s.first = instantOf(when())
 	s.step = time.Duration(iv()) * time.Second
-	s.lastTrain = when()
+	s.lastTrain = instantOf(when())
 	s.keptOld, s.absorbed = int(uv()), int(uv()) //nolint:gosec // counts this package wrote
 	n := min(uv(), 64)
 	s.models = make([]Model, 0, n)

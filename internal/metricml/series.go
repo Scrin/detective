@@ -155,7 +155,7 @@ func (w *window) oldest() time.Time {
 func (w *window) reset() { w.head, w.used, w.count = 0, 0, 0 }
 
 // interval is a span a series was anomalous in, which its training leaves out.
-type interval struct{ from, to time.Time }
+type interval struct{ from, to instant }
 
 // series is one modelled series: how its raw values become modelled ones, its recent values, its ring of models
 // and its recent verdicts.
@@ -169,10 +169,10 @@ type series struct {
 	group string
 	shard int
 	seed  uint64
-	first time.Time
+	first instant
 
 	// The transform's previous raw sample, and the scrape step as the smallest gap seen.
-	prevT    time.Time
+	prevT    instant
 	prevV    float64
 	prevC    float64
 	havePrev bool
@@ -184,12 +184,12 @@ type series struct {
 	win    window
 
 	models    []Model
-	lastTrain time.Time
+	lastTrain instant
 	// recorded is how far the checkpoint a restart restored this series from had read: the intervals that ended by
 	// then are saved and restored, so the samples it reads again don't record them twice. Zero for a series that
 	// wasn't restored, which records all of its own.
-	recorded time.Time
-	nextTry  time.Time
+	recorded instant
+	nextTry  instant
 	// keptOld counts the trainings in a row that kept the old models because most of the window was anomalous;
 	// trainings, every training's outcome, for the detector's totals.
 	keptOld   int
@@ -202,10 +202,10 @@ type series struct {
 	negative          bool
 	retyped, reverted bool
 
-	// state is the series' state under Netdata's rule, which training follows; trim, under the trimmed rule, counted
-	// beside it.
+	// state is the series' state under Netdata's rule, which training follows; tr, its newest ruling and state under
+	// the trimmed rule, counted beside it where that rule is scored (replays).
 	state     hysteresis
-	trim      hysteresis
+	tr        *trimState
 	intervals []interval
 	constant  bool
 
@@ -221,13 +221,18 @@ type series struct {
 	ended []interval
 }
 
-// verdict is what the newest sample scored, under Netdata's rule (embedded) and the trimmed rule.
+// verdict is what the newest sample scored, under Netdata's rule.
 type verdict struct {
-	t      time.Time
+	t      instant
 	x      float64
 	scored bool
 	ruling
-	trim ruling
+}
+
+// trimState is a series' newest ruling and its state under the trimmed rule.
+type trimState struct {
+	last  ruling
+	state hysteresis
 }
 
 // ruling is a sample's bits and ratios under one rule.
@@ -241,15 +246,15 @@ type ruling struct {
 // hysteresis turns one rule's bits into a state: Hits of the newest Of bits, the newest among them, make a series
 // anomalous, from the oldest of those bits on.
 type hysteresis struct {
-	// bits are the newest bits, newest lowest, and times their samples' times, newest first.
+	// times are the newest bits' samples' times, newest first, and bits the bits, newest lowest.
+	times     [8]instant
+	since     instant
 	bits      uint8
-	times     [8]time.Time
 	anomalous bool
-	since     time.Time
 }
 
 // push adds the bit of the sample at t and reports whether that ended an anomalous run, which lasted from since.
-func (h *hysteresis) push(t time.Time, bit bool, hits, of int) (ended bool) {
+func (h *hysteresis) push(t instant, bit bool, hits, of int) (ended bool) {
 	h.bits <<= 1
 	if bit {
 		h.bits |= 1
@@ -264,7 +269,7 @@ func (h *hysteresis) push(t time.Time, bit bool, hits, of int) (ended bool) {
 		// rule, training leaves out the values from there on.
 		h.anomalous, h.since = true, t
 		for i := of - 1; i >= 0; i-- {
-			if h.bits&(1<<i) != 0 && !h.times[i].IsZero() {
+			if h.bits&(1<<i) != 0 && h.times[i] != 0 {
 				h.since = h.times[i]
 				break
 			}
@@ -288,18 +293,32 @@ type SeriesStats struct {
 	TrimmedAnomalous int `json:"trimmed_anomalous"`
 }
 
+// calm is the state of a series not scored under a rule: never anomalous. Only read.
+var calm hysteresis
+
 // under returns the newest sample's ruling and the state under rule.
 func (s *series) under(rule Rule) (ruling, *hysteresis) {
 	if rule == RuleTrimmed {
-		return s.last.trim, &s.trim
+		if s.tr == nil {
+			return ruling{}, &calm
+		}
+		return s.tr.last, &s.tr.state
 	}
 	return s.last.ruling, &s.state
+}
+
+// unscored records the newest value, at t, as not scored, under either rule.
+func (s *series) unscored(t instant, x float64) {
+	s.last = verdict{t: t, x: x}
+	if s.tr != nil {
+		s.tr.last = ruling{}
+	}
 }
 
 // observe takes one raw sample: a value, and for a mean the count beside the sum.
 func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 	if s.havePrev {
-		gap := t.Sub(s.prevT)
+		gap := time.Duration(instantOf(t) - s.prevT)
 		if gap <= 0 {
 			return // a duplicate, or out of order
 		}
@@ -325,7 +344,7 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 	if len(s.recent) == history {
 		s.score(d, t, x, newest(s.recent))
 	} else {
-		s.last = verdict{t: t, x: x}
+		s.unscored(instantOf(t), x)
 	}
 	if s.due(d, t) {
 		s.train(d, t)
@@ -335,7 +354,7 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 // transform turns a raw sample into the modelled value: the value, a rate, a mean or an age.
 func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 	prevT, prevV, prevC, had := s.prevT, s.prevV, s.prevC, s.havePrev
-	s.prevT, s.prevV, s.prevC, s.havePrev = t, v, c, true
+	s.prevT, s.prevV, s.prevC, s.havePrev = instantOf(t), v, c, true
 	switch s.kind {
 	case KindGauge:
 		switch {
@@ -361,7 +380,7 @@ func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 		if !had {
 			return 0, false
 		}
-		dt := t.Sub(prevT).Seconds()
+		dt := time.Duration(s.prevT - prevT).Seconds()
 		if v < prevV {
 			s.falls++
 			return v / dt, true // a reset: counting started again from 0
@@ -383,15 +402,13 @@ func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 // score scores feature vector v of value x against the models, under both rules.
 func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 	cfg := &d.cfg
+	ti := instantOf(t)
 	if len(s.models) < cfg.MinModels {
-		s.last = verdict{t: t, x: x}
+		s.unscored(ti, x)
 		return
 	}
 	nd, trim := s.judge(cfg, x, v)
-	if !cfg.Trimmed {
-		trim = ruling{}
-	}
-	s.last = verdict{t: t, x: x, scored: true, ruling: nd, trim: trim}
+	s.last = verdict{t: ti, x: x, scored: true, ruling: nd}
 	s.tapeKM, s.tapeLV = s.tapeKM<<1, s.tapeLV<<1
 	if nd.kmeans {
 		s.tapeKM |= 1
@@ -400,14 +417,20 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		s.tapeLV |= 1
 	}
 	s.taped = min(s.taped+1, 64)
-	if s.state.push(t, nd.kmeans || nd.level, cfg.Hits, cfg.Of) && t.After(s.recorded) {
-		s.intervals = append(s.intervals, interval{from: s.state.since, to: t})
-		s.ended = append(s.ended, interval{from: s.state.since, to: t})
+	if s.state.push(ti, nd.kmeans || nd.level, cfg.Hits, cfg.Of) && ti > s.recorded {
+		s.intervals = append(s.intervals, interval{from: s.state.since, to: ti})
+		s.ended = append(s.ended, interval{from: s.state.since, to: ti})
 	}
-	s.trim.push(t, trim.kmeans || trim.level, cfg.Hits, cfg.Of)
+	if cfg.Trimmed {
+		if s.tr == nil {
+			s.tr = &trimState{}
+		}
+		s.tr.last = trim
+		s.tr.state.push(ti, trim.kmeans || trim.level, cfg.Hits, cfg.Of)
+	}
 	// Only intervals that can still overlap a training window are kept in memory.
 	keep := 0
-	for keep < len(s.intervals) && s.intervals[keep].to.Before(t.Add(-cfg.TrainWindow)) {
+	for keep < len(s.intervals) && s.intervals[keep].to < ti-instant(cfg.TrainWindow) {
 		keep++
 	}
 	s.intervals = s.intervals[keep:]
@@ -423,14 +446,16 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		if s.state.anomalous {
 			s.stats.Anomalous++
 		}
-		if trim.kmeans {
-			s.stats.TrimmedKMeans++
-		}
-		if trim.level {
-			s.stats.TrimmedLevel++
-		}
-		if s.trim.anomalous {
-			s.stats.TrimmedAnomalous++
+		if s.tr != nil {
+			if trim.kmeans {
+				s.stats.TrimmedKMeans++
+			}
+			if trim.level {
+				s.stats.TrimmedLevel++
+			}
+			if s.tr.state.anomalous {
+				s.stats.TrimmedAnomalous++
+			}
 		}
 	}
 }
@@ -481,13 +506,14 @@ func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 // due reports whether the series should get a new model: its first as soon as it has the values for one, then one
 // every TrainEvery.
 func (s *series) due(d *Detector, t time.Time) bool {
-	if t.Before(s.nextTry) {
+	ti := instantOf(t)
+	if ti < s.nextTry {
 		return false
 	}
 	if len(s.models) == 0 {
 		return s.win.len() >= d.cfg.MinTrainVectors+history
 	}
-	return t.Sub(s.lastTrain) >= d.cfg.TrainEvery
+	return time.Duration(ti-s.lastTrain) >= d.cfg.TrainEvery
 }
 
 // train fits a new model on the training window, leaving out the spans the series was anomalous in. When most of
@@ -500,15 +526,16 @@ func (s *series) train(d *Detector, t time.Time) {
 		return
 	}
 	rebaseline := s.keptOld > 0 && time.Duration(s.keptOld)*cfg.TrainEvery >= cfg.RebaselineAfter
-	masked := func(at time.Time) bool {
+	masked := func(t time.Time) bool {
 		if rebaseline {
 			return false
 		}
-		if s.state.anomalous && !at.Before(s.state.since) {
+		at := instantOf(t)
+		if s.state.anomalous && at >= s.state.since {
 			return true
 		}
 		for _, iv := range s.intervals {
-			if !at.Before(iv.from) && at.Before(iv.to) {
+			if at >= iv.from && at < iv.to {
 				return true
 			}
 		}
@@ -543,13 +570,13 @@ func (s *series) train(d *Detector, t time.Time) {
 	flush()
 	if 2*nMasked > s.win.len() {
 		s.keptOld++
-		s.lastTrain = t
+		s.lastTrain = instantOf(t)
 		s.trainings.keptOld++
 		return
 	}
 	if len(vs) < cfg.MinTrainVectors {
 		// Too few values in unbroken runs, after gaps or masking: try again a while later.
-		s.nextTry = t.Add(cfg.TrainEvery / 6)
+		s.nextTry = instantOf(t.Add(cfg.TrainEvery / 6))
 		s.trainings.tooFew++
 		return
 	}
@@ -574,7 +601,7 @@ func (s *series) train(d *Detector, t time.Time) {
 		m.trim = &trimmed{dist: float32(trimDist), lo: trimLo, hi: trimHi}
 	}
 	s.keep(m, cfg.Models)
-	s.lastTrain, s.keptOld, s.constant = t, 0, lo == hi
+	s.lastTrain, s.keptOld, s.constant = instantOf(t), 0, lo == hi
 	s.trainings.trained++
 	if rebaseline {
 		s.absorbed++
@@ -625,12 +652,15 @@ func (s *series) retype(kind Kind) {
 	s.kind = kind
 	s.win.reset()
 	s.recent, s.models, s.intervals = s.recent[:0], s.models[:0], nil
-	s.state, s.trim = hysteresis{}, hysteresis{}
-	s.keptOld, s.nextTry = 0, time.Time{}
-	s.last = verdict{t: s.last.t, x: s.last.x}
+	s.state = hysteresis{}
+	if s.tr != nil {
+		s.tr.state = hysteresis{}
+	}
+	s.keptOld, s.nextTry = 0, 0
+	s.unscored(s.last.t, s.last.x)
 }
 
 // fresh reports whether the series had a sample recently enough at t to count.
 func (s *series) fresh(t time.Time) bool {
-	return !s.last.t.IsZero() && t.Sub(s.last.t) <= max(3*s.step, 5*time.Minute)
+	return s.last.t != 0 && time.Duration(instantOf(t)-s.last.t) <= max(3*s.step, 5*time.Minute)
 }

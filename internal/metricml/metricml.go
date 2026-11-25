@@ -230,7 +230,7 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	_, _ = h.Write([]byte(s.group))
 	s.shard = int(h.Sum64() % uint64(len(d.shards))) //nolint:gosec // the remainder is below the shard count
 	if len(points) > 0 {
-		s.first = points[0].T
+		s.first = instantOf(points[0].T)
 	}
 	d.series[key] = s
 	d.shards[s.shard] = append(d.shards[s.shard], s)
@@ -347,7 +347,7 @@ func (s *series) view(t time.Time, rule Rule) SeriesView {
 	r, h := s.under(rule)
 	v := SeriesView{
 		Key: s.key, Labels: s.labels, Kind: s.kind, X: s.last.x, KMeans: r.kmeans, Level: r.level,
-		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since, Established: t.Sub(s.first), Constant: s.constant, src: s,
+		Ratio: max(r.kmRatio, r.lvRatio), Since: h.since.asTime(), Established: time.Duration(instantOf(t) - s.first), Constant: s.constant, src: s,
 	}
 	if n := len(s.models); n > 0 {
 		m := &s.models[n-1]
