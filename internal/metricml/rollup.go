@@ -297,9 +297,7 @@ func notes(g Group) []detect.SeriesNote {
 			Value: s.X, Lo: s.Lo, Hi: s.Hi, Since: s.Since,
 		}
 		if s.src != nil {
-			w := &s.src.win
-			for i := max(0, w.len()-noteValues); i < w.len(); i++ {
-				_, x := w.at(i)
+			for _, x := range s.src.win.tail(noteValues) {
 				n.Values = append(n.Values, fourFigures(x))
 			}
 		}

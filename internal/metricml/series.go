@@ -1,6 +1,7 @@
 package metricml
 
 import (
+	"iter"
 	"math"
 	"math/bits"
 	"slices"
@@ -9,44 +10,149 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 )
 
-// window holds a series' modelled values of the last training window, oldest first: their times as seconds from
-// base beside the values, 12 bytes a value. The slices are compacted in place when full instead of growing, so a
-// series' window keeps the capacity it reached when it first filled.
+// window holds a series' modelled values of the last training window, oldest first, in a ring of slots a step
+// apart: a slot's time is implied by its place, and a step without a value holds NaN, which a modelled value never is.
+// The step is the greatest common divisor of the gaps between the values, in whole seconds, so a series scraped every
+// 5 minutes takes a fifth of the slots of one scraped every minute; a value off that grid lays the ring out again at
+// the smaller step. The ring holds a training window and one slot more, 8 bytes each: 361 at a minute's step.
 type window struct {
-	base time.Time
-	ts   []int32
-	xs   []float64
-	// head is the oldest value still in the window.
-	head int
+	step time.Duration
+	// xs is the ring: xs[head] is the oldest slot in use, at first, and used slots follow it, the newest last, which
+	// holds a value, as the oldest does.
+	xs    []float64
+	head  int
+	used  int
+	first time.Time
+	// count is how many slots hold a value.
+	count int
 }
 
-// push adds the value x at t, and drops the values before from.
+// push adds the value x at t, later than any before it, and drops the values before from.
 func (w *window) push(t time.Time, x float64, from time.Time) {
-	if w.base.IsZero() {
-		w.base = t
+	t = t.Truncate(time.Second)
+	span := t.Sub(from)
+	if w.used > 0 {
+		if gap := t.Sub(w.first); w.step == 0 || gap%w.step != 0 {
+			w.layout(gcd(w.step, gap), span)
+		}
 	}
-	for w.head < len(w.ts) && w.time(w.head).Before(from) {
-		w.head++
-	}
-	if len(w.xs) == cap(w.xs) && w.head > 0 {
-		n := copy(w.ts, w.ts[w.head:])
-		copy(w.xs, w.xs[w.head:])
-		w.ts, w.xs, w.head = w.ts[:n], w.xs[:n], 0
-	}
-	w.ts = append(w.ts, int32(t.Sub(w.base)/time.Second)) //nolint:gosec // seconds from the series' first value: 68 years fit
-	w.xs = append(w.xs, x)
+	w.add(t, x)
 }
 
-func (w *window) time(i int) time.Time { return w.base.Add(time.Duration(w.ts[i]) * time.Second) }
+// gcd is the greatest common divisor of a and b, 0 counting as none.
+func gcd(a, b time.Duration) time.Duration {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// add puts x at t, on the ring's grid, after the newest value.
+func (w *window) add(t time.Time, x float64) {
+	if w.used > 0 {
+		ahead := int(t.Sub(w.first)/w.step) - (w.used - 1)
+		if ahead < len(w.xs) {
+			for range ahead - 1 {
+				w.append(math.NaN())
+			}
+			w.append(x)
+			for math.IsNaN(w.xs[w.head]) {
+				w.drop()
+			}
+			return
+		}
+		// Past all it holds: the ring starts again at t.
+		w.reset()
+	}
+	if len(w.xs) == 0 {
+		w.xs = make([]float64, 1)
+	}
+	w.xs[0], w.head, w.used, w.first, w.count = x, 0, 1, t, 1
+}
+
+// append fills the slot after the newest, dropping the oldest when the ring is full.
+func (w *window) append(x float64) {
+	if w.used == len(w.xs) {
+		w.drop()
+	}
+	w.xs[(w.head+w.used)%len(w.xs)] = x
+	w.used++
+	if !math.IsNaN(x) {
+		w.count++
+	}
+}
+
+// drop frees the oldest slot.
+func (w *window) drop() {
+	if !math.IsNaN(w.xs[w.head]) {
+		w.count--
+	}
+	w.head = (w.head + 1) % len(w.xs)
+	w.first = w.first.Add(w.step)
+	w.used--
+}
+
+// layout lays the ring out again at step, keeping its values: a training window of span, and a slot more.
+func (w *window) layout(step, span time.Duration) {
+	type value struct {
+		t time.Time
+		x float64
+	}
+	kept := make([]value, 0, w.count)
+	for t, x := range w.all() {
+		kept = append(kept, value{t, x})
+	}
+	n := max(int(span/step)+1, 1)
+	if cap(w.xs) >= n {
+		w.xs = w.xs[:n]
+	} else {
+		w.xs = make([]float64, n)
+	}
+	w.step = step
+	w.reset()
+	for _, v := range kept {
+		w.add(v.t, v.x)
+	}
+}
+
+// all yields the values and their times, oldest first.
+func (w *window) all() iter.Seq2[time.Time, float64] {
+	return func(yield func(time.Time, float64) bool) {
+		for i := range w.used {
+			if x := w.xs[(w.head+i)%len(w.xs)]; !math.IsNaN(x) && !yield(w.first.Add(time.Duration(i)*w.step), x) {
+				return
+			}
+		}
+	}
+}
+
+// tail returns the newest n values, or as many as there are, oldest first.
+func (w *window) tail(n int) []float64 {
+	out := make([]float64, 0, min(n, w.count))
+	skip := w.count - n
+	for _, x := range w.all() {
+		if skip > 0 {
+			skip--
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
 
 // len is how many values the window holds.
-func (w *window) len() int { return len(w.xs) - w.head }
+func (w *window) len() int { return w.count }
 
-// at returns the i-th value from the oldest, and its time.
-func (w *window) at(i int) (time.Time, float64) { return w.time(w.head + i), w.xs[w.head+i] }
+// oldest is the time of the oldest value; zero when there's none.
+func (w *window) oldest() time.Time {
+	if w.used == 0 {
+		return time.Time{}
+	}
+	return w.first
+}
 
-// reset empties the window, keeping its capacity.
-func (w *window) reset() { w.ts, w.xs, w.head = w.ts[:0], w.xs[:0], 0 }
+// reset empties the window, keeping its layout.
+func (w *window) reset() { w.head, w.used, w.count = 0, 0, 0 }
 
 // interval is a span a series was anomalous in, which its training leaves out.
 type interval struct{ from, to time.Time }
@@ -415,8 +521,7 @@ func (s *series) train(d *Detector, t time.Time) {
 		vs = append(vs, features(run)...)
 		run = run[:0]
 	}
-	for i := range s.win.len() {
-		at, x := s.win.at(i)
+	for at, x := range s.win.all() {
 		if masked(at) {
 			nMasked++
 			flush()
@@ -452,7 +557,7 @@ func (s *series) train(d *Detector, t time.Time) {
 		}
 		vs = picked
 	}
-	first, _ := s.win.at(0)
+	first := s.win.oldest()
 	centres, minDist, maxDist, trimDist := train(vs, cfg.MaxIterations, s.seed^uint64(t.Unix())) //nolint:gosec // a seed: wrapping doesn't matter
 	slices.Sort(values)
 	trimLo, trimHi := trimRange(values)

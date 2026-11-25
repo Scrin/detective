@@ -312,8 +312,7 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 		}
 		v.Models = append(v.Models, jm)
 	}
-	for i := range s.win.len() {
-		at, x := s.win.at(i)
+	for at, x := range s.win.all() {
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})
 	}
 	tape := make([]byte, 0, s.taped)
@@ -478,10 +477,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 		if n := len(s.models); n > 0 {
 			r.Lo, r.Hi = s.models[n-1].Lo, s.models[n-1].Hi
 		}
-		for i := max(0, s.win.len()-rowValues); i < s.win.len(); i++ {
-			_, x := s.win.at(i)
-			r.Values = append(r.Values, x)
-		}
+		r.Values = append(r.Values, s.win.tail(rowValues)...)
 		v.Anomalous = append(v.Anomalous, r)
 	}
 	return v
@@ -548,8 +544,7 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	if !s.lastTrain.IsZero() {
 		v.NextTrain = s.lastTrain.Add(d.cfg.TrainEvery)
 	}
-	for i := range s.win.len() {
-		at, x := s.win.at(i)
+	for at, x := range s.win.all() {
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})
 	}
 	for _, m := range s.models {

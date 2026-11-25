@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -658,30 +659,63 @@ func TestLive(t *testing.T) {
 	}
 }
 
-// TestWindow keeps the last hour of a minute's values through many hours, in order with their times, without its
-// capacity growing past what it reached when it first filled.
+// TestWindow keeps a training window of values in a ring of exactly as many slots, a slot a step, in order with their
+// times: gaps leave empty slots that aren't values; a series scraped less often takes fewer slots; a value off the
+// grid lays the ring out again at the smaller step, keeping the values; a value past the window starts it again.
 func TestWindow(t *testing.T) {
+	values := func(w *window) (ts []time.Time, xs []float64) {
+		for at, x := range w.all() {
+			ts, xs = append(ts, at), append(xs, x)
+		}
+		return ts, xs
+	}
 	var w window
-	var filled int
 	for m := range 600 {
+		if m%7 == 3 {
+			continue // a gap
+		}
 		at := t0.Add(time.Duration(m) * time.Minute)
 		w.push(at, float64(m), at.Add(-time.Hour))
-		if m == 60 {
-			filled = cap(w.xs)
+	}
+	ts, xs := values(&w)
+	if len(w.xs) != 61 || w.step != time.Minute || w.len() != len(xs) || w.oldest() != ts[0] {
+		t.Fatalf("%d slots at %s, %d values (%d yielded), oldest %s: want 61 at a minute", len(w.xs), w.step, w.len(), len(xs), w.oldest())
+	}
+	for i, x := range xs {
+		m := int(x)
+		if m < 539 || m%7 == 3 || !ts[i].Equal(t0.Add(time.Duration(m)*time.Minute)) || (i > 0 && m <= int(xs[i-1])) {
+			t.Fatalf("value %d: %v at %v: want the last hour's, in order, at their minutes, none from the gaps", i, x, ts[i])
 		}
 	}
-	if w.len() != 61 || cap(w.xs) != filled {
-		t.Fatalf("%d values, capacity %d (%d when first full); want 61, not grown", w.len(), cap(w.xs), filled)
+	if got := w.tail(3); !slices.Equal(got, []float64{596, 597, 599}) {
+		t.Errorf("tail %v, want 596, 597 and 599 (598 is a gap)", got)
 	}
-	for i := range w.len() {
-		at, x := w.at(i)
-		if want := 539 + i; x != float64(want) || !at.Equal(t0.Add(time.Duration(want)*time.Minute)) {
-			t.Fatalf("value %d: %v at %v, want %d at its minute", i, x, at, want)
-		}
+
+	// Every 5 minutes: 13 slots an hour; then one value off that grid lays it out at a minute, values kept.
+	var five window
+	for m := 0; m <= 120; m += 5 {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		five.push(at, float64(m), at.Add(-time.Hour))
+	}
+	if len(five.xs) != 13 || five.len() != 13 {
+		t.Fatalf("every 5 minutes: %d slots, %d values; want 13", len(five.xs), five.len())
+	}
+	at := t0.Add(122 * time.Minute)
+	five.push(at, 122, at.Add(-time.Hour))
+	ts, xs = values(&five)
+	if five.step != time.Minute || len(five.xs) != 61 || len(xs) != 13 || xs[0] != 65 || xs[12] != 122 || !ts[12].Equal(at) {
+		t.Fatalf("off the grid: step %s, %d slots, values %v: want a minute's grid, 65 to 120 and 122", five.step, len(five.xs), xs)
+	}
+
+	// A value past the whole window starts it again; reset empties it, keeping its layout.
+	at = t0.Add(20 * time.Hour)
+	w.push(at, 1, at.Add(-time.Hour))
+	if ts, xs = values(&w); len(xs) != 1 || !ts[0].Equal(at) {
+		t.Fatalf("after a long gap: %v at %v, want the one value", xs, ts)
 	}
 	w.reset()
-	if w.len() != 0 {
-		t.Error("reset left values")
+	if w.len() != 0 || len(w.xs) != 61 || !w.oldest().IsZero() {
+		t.Error("reset left values, or lost the layout")
 	}
 }
 
