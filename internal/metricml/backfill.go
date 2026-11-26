@@ -16,10 +16,11 @@ import (
 
 // Backfill: a series new to the models, made on its first pushed sample with nothing restored for it, has its history
 // read from the metrics store once, so it needn't learn for days before its models are sure. Queued series are read
-// in groups, those one query reads together (the same metric family, job and instance), one query at a time and at
-// most Rate points a second, so a million new series are a steady trickle to the store rather than a burst. A group's
-// history is fed to a scratch detector aside, never to the live models, as the live series take their pushes
-// meanwhile; each queued series then takes what its history taught (Live.Adopt).
+// in groups, those one query reads together (the same metric family, job and instance), one query at a time, at most
+// Rate points and QueryRate queries a second, so a million new series are a steady trickle to the store rather than a
+// burst. A group's history is fed to a scratch detector aside, never to the live models, as the live series take their
+// pushes meanwhile; each queued series then takes what its history taught (Live.Adopt), and is saved, so a restart
+// restores it rather than reading it again.
 
 // NewSeries is a series the models made on its first pushed sample, with nothing restored for it: one to backfill.
 // Query reads its history, and every series' of its group.
@@ -28,34 +29,35 @@ type NewSeries struct {
 	Query string
 }
 
-// BackfillOptions are how history is read and learned from: History of it, at Step, at most Rate points a second; the
-// models' Config, Mapping and Types, as the live models have them; Clock paces the reads; Observe is told of each
-// group read.
+// BackfillOptions are how history is read and learned from: History of it, at Step, at most Rate points and QueryRate
+// queries a second (0 is no limit); the models' Config, Mapping and Types, as the live models have them; Clock paces
+// the reads; Observe is told of each group read.
 type BackfillOptions struct {
-	History time.Duration
-	Rate    float64
-	Step    time.Duration
-	Config  Config
-	Mapping inventory.Mapping
-	Types   map[string]string
-	Clock   clock.Clock
-	Observe func(BackfillReport)
+	History   time.Duration
+	Rate      float64
+	QueryRate float64
+	Step      time.Duration
+	Config    Config
+	Mapping   inventory.Mapping
+	Types     map[string]string
+	Clock     clock.Clock
+	Observe   func(BackfillReport)
 	// Trace, when set, starts a span for a group's read, and ends it with the read's error.
 	Trace func(ctx context.Context, query string) (context.Context, func(error))
 }
 
-// BackfillReport is one group's read: its query and series, how many were found in the store and how many weren't,
-// the points read, how long it took, and the error that stopped it, if one did; then its series wait to be read again.
+// BackfillReport is one group's read: its query and series, what they took (Adopted), the queries made and points
+// read, how long it took, and the error that stopped it, if one did; then its series wait to be read again.
 type BackfillReport struct {
-	Query            string
-	Series           int
-	Found, NotFound  int
-	Points           int
-	Took             time.Duration
-	Err              error
-	Retry            time.Time
-	Waiting          int
-	OldestWaitingFor time.Duration
+	Query                  string
+	Series                 int
+	Found, Empty, NotFound int
+	Queries, Points        int
+	Took                   time.Duration
+	Err                    error
+	Retry                  time.Time
+	Waiting                int
+	OldestWaitingFor       time.Duration
 }
 
 // Backfill reads the history of series new to the models.
@@ -79,8 +81,44 @@ type backfillGroup struct {
 	due   time.Time
 }
 
-// backfillChunk is the most history one query reads.
-const backfillChunk = 6 * time.Hour
+// backfillSpan is the most history one query reads, a day, as the query layer reads at most that in one request; and
+// backfillPoints the most points, so a large group's history comes in slices that keep the response, and memory, small.
+const (
+	backfillSpan   = 24 * time.Hour
+	backfillPoints = 500_000
+)
+
+// chunk is how much history one query reads when it returns series series: as much as backfillPoints allows, at
+// least a step and at most backfillSpan.
+func (b *Backfill) chunk(series int) time.Duration {
+	steps := backfillPoints / max(series, 1)
+	return min(time.Duration(max(steps, 1))*b.o.Step, backfillSpan)
+}
+
+// takes is how long reading a group of series series should take at the pace set.
+func (b *Backfill) takes(series int) time.Duration {
+	steps := int(b.o.History/b.o.Step) + 1
+	per := max(int(b.chunk(series)/b.o.Step), 1)
+	var secs float64
+	if b.o.Rate > 0 {
+		secs = float64(series*steps) / b.o.Rate
+	}
+	if b.o.QueryRate > 0 {
+		secs = max(secs, float64((steps+per-1)/per)/b.o.QueryRate)
+	}
+	return time.Duration(secs * float64(time.Second))
+}
+
+// Takes is how long reading the series waiting should take at the pace set, for a group of each at least.
+func (b *Backfill) Takes() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var d time.Duration
+	for _, g := range b.queue {
+		d += b.takes(len(g.keys))
+	}
+	return d
+}
 
 // NewBackfill returns a Backfill reading src.
 func NewBackfill(src Ranger, o BackfillOptions) *Backfill {
@@ -130,8 +168,8 @@ func (b *Backfill) Waiting() (int, time.Time) {
 }
 
 // Run backfills until ctx is done, each group in turn as it's due; adopt has the live models take what a group's
-// history taught, under their lock, and says how many were found and how many weren't.
-func (b *Backfill) Run(ctx context.Context, adopt func(*Learned) (found, notFound int)) {
+// history taught, under their lock, and says what they took.
+func (b *Backfill) Run(ctx context.Context, adopt func(*Learned) Adopted) {
 	for ctx.Err() == nil {
 		if b.Step(ctx, adopt) {
 			continue
@@ -150,7 +188,7 @@ func (b *Backfill) Run(ctx context.Context, adopt func(*Learned) (found, notFoun
 
 // Step reads the oldest group that's due, learns from its history and has adopt take it, at the pace set; it reports
 // whether there was one.
-func (b *Backfill) Step(ctx context.Context, adopt func(*Learned) (found, notFound int)) bool {
+func (b *Backfill) Step(ctx context.Context, adopt func(*Learned) Adopted) bool {
 	now := b.o.Clock.Now()
 	b.mu.Lock()
 	i := slices.IndexFunc(b.queue, func(g *backfillGroup) bool { return !g.due.After(now) })
@@ -177,7 +215,7 @@ func (b *Backfill) Step(ctx context.Context, adopt func(*Learned) (found, notFou
 	end(err)
 	r := BackfillReport{Query: g.query, Series: len(keys), Err: err}
 	if ln != nil {
-		r.Points = ln.Points
+		r.Queries, r.Points = ln.Queries, ln.Points
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -189,7 +227,8 @@ func (b *Backfill) Step(ctx context.Context, adopt func(*Learned) (found, notFou
 		r.Retry = b.o.Clock.Now().Add(min(time.Minute<<min(g.tries-1, 5), 30*time.Minute))
 		b.requeue(g, r.Retry)
 	default:
-		r.Found, r.NotFound = adopt(ln)
+		a := adopt(ln)
+		r.Found, r.Empty, r.NotFound = a.Found, a.Empty, a.NotFound
 		b.mu.Lock()
 		b.waiting -= len(keys)
 		b.mu.Unlock()
@@ -230,25 +269,32 @@ func (b *Backfill) requeue(g *backfillGroup, due time.Time) {
 }
 
 // Learned is what a group's history taught a scratch detector, for the queued series to take: the series by key,
-// and the points read.
+// and the queries made and points read.
 type Learned struct {
-	keys   []string
-	d      *Detector
-	Points int
+	keys            []string
+	d               *Detector
+	Queries, Points int
 }
 
-// learn reads query's history, History up to now, a chunk at a time at the pace set, into a scratch detector.
+// learn reads query's history, History up to now, oldest first, a chunk a query, into a scratch detector, each query
+// taking at least as long as its points at Rate and one query at QueryRate. A chunk is sized by the series the last
+// query returned, at first by the series queued (a mean's two halves each).
 func (b *Backfill) learn(ctx context.Context, query string, keys []string) (*Learned, error) {
 	d := New(b.o.Config, b.o.Mapping, b.o.Types)
 	ln := &Learned{keys: keys, d: d}
+	series := len(keys)
+	if strings.Contains(query, "=~") {
+		series *= 2
+	}
 	end := b.o.Clock.Now().Truncate(b.o.Step)
-	for from := end.Add(-b.o.History); !from.After(end); from = from.Add(backfillChunk) {
-		to := from.Add(backfillChunk - b.o.Step)
+	for from := end.Add(-b.o.History); !from.After(end); {
+		to := from.Add(b.chunk(series) - b.o.Step)
 		if to.After(end) {
 			to = end
 		}
 		started := b.o.Clock.Now()
 		ss, err := b.src.Range(ctx, query, from, to, b.o.Step)
+		ln.Queries++
 		if err != nil {
 			return ln, fmt.Errorf("metricml: backfilling %s: %w", query, err)
 		}
@@ -257,13 +303,19 @@ func (b *Backfill) learn(ctx context.Context, query string, keys []string) (*Lea
 			n += len(s.Points)
 		}
 		ln.Points += n
+		series = max(series, len(ss))
 		d.feedUntil(d.prepare(ss), forever)
+		var pace time.Duration
 		if b.o.Rate > 0 {
-			pace := time.Duration(float64(n) / b.o.Rate * float64(time.Second))
-			if err := b.o.Clock.Sleep(ctx, pace-b.o.Clock.Now().Sub(started)); err != nil {
-				return ln, err
-			}
+			pace = time.Duration(float64(n) / b.o.Rate * float64(time.Second))
 		}
+		if b.o.QueryRate > 0 {
+			pace = max(pace, time.Duration(float64(time.Second)/b.o.QueryRate))
+		}
+		if err := b.o.Clock.Sleep(ctx, pace-b.o.Clock.Now().Sub(started)); err != nil {
+			return ln, err
+		}
+		from = to.Add(b.o.Step)
 	}
 	return ln, nil
 }
@@ -282,19 +334,34 @@ func (l *Live) TakeNew() []NewSeries {
 	return out
 }
 
-// Adopt has each of ln's series take what its history taught it; it returns how many were found in the history, and
-// how many weren't, which learn from their pushes alone.
-func (l *Live) Adopt(ln *Learned) (found, notFound int) {
+// Adopted counts what a group's series took from its history: Found learned from it; Empty were in it with nothing the
+// models can use, such as a summary's quantile that is NaN or a mean whose count didn't rise; NotFound weren't in it,
+// or have gone. Those that weren't found or were empty learn from their pushes alone.
+type Adopted struct {
+	Found, Empty, NotFound int
+}
+
+// Adopt has each of ln's series take what its history taught it. Each is saved at the next checkpoint, whatever it
+// took, so a restart restores it rather than reading its history again.
+func (l *Live) Adopt(ln *Learned) Adopted {
+	var a Adopted
 	for _, k := range ln.keys {
 		s, h := l.d.series[k], ln.d.series[k]
-		if s == nil || h == nil || (len(h.models) == 0 && h.win.len() == 0) {
-			notFound++
-			continue
+		switch {
+		case s == nil:
+			a.NotFound++
+		case h == nil:
+			s.dirty = true
+			a.NotFound++
+		case len(h.models) == 0 && h.win.len() == 0:
+			s.dirty = true
+			a.Empty++
+		default:
+			s.adopt(h, &l.d.cfg)
+			a.Found++
 		}
-		s.adopt(h, &l.d.cfg)
-		found++
 	}
-	return found, notFound
+	return a
 }
 
 // historyQuery is the selector reading the series' history from the metrics store, and its group's: its family (a

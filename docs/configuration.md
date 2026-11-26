@@ -421,6 +421,7 @@ no other signal into them; it opens a candidate of its own when its family also 
 | `metricml.push.max_series` | `20000` | The most pushed series taken; a series silent for 15 minutes leaves room. Over it, new series are counted (`detective_metricml_push_samples_total{result="over_cap"}`), not taken. `0` means no cap. |
 | `metricml.backfill` | `54h` | How much of a new series' history is read from the metrics store, once, so the series is scored within minutes rather than learning for days (see below). 54 hours trains most of a ring of 18 models, one every 3 hours. `0` reads nothing: new series learn from their pushes alone. |
 | `metricml.backfill_rate` | `100000` | The most points a second the backfill reads, one query at a time. 54 hours at a minute's step is 3,241 points a series, so some 30 series a second: a million new series take about 9 hours. Lower it if the metrics store feels the reads. |
+| `metricml.backfill_query_rate` | `2` | The most queries a second the backfill makes. A group of a few series is read in 3 queries, so 2 a second reads some 40 small groups a minute; large groups are held back by `backfill_rate` instead. Lower it if the metrics store's query path shows the reads. |
 | `metricml.join.share` | `0.3` | The share of a family's scored series on one entity anomalous at once that makes a signal that joins candidates. |
 | `metricml.join.min_anomalous` | `2` | How many of them at least, so one series of a small family, which is a large share of it, must meet the sustained conditions instead. |
 | `metricml.join.sustained_for` | `10m` | How long one series must be anomalous to make a signal on its own. |
@@ -479,18 +480,21 @@ isn't saved.
 A series new to Detective, one no start restored, such as one Prometheus has just been told to send, has its history
 read from the metrics store once, `metricml.backfill` of it, through the `prometheus` backend's connection. Its first
 pushed sample queues it, in the background, with a query for its metric family, `job` and `instance` that its
-neighbours queued meanwhile share, read 6 hours at a time and paced to `metricml.backfill_rate` points a second, so a
-million new series at once are a steady trickle to the metrics store rather than a burst. The history trains models
-aside, as the pushes would have, and the series takes them, its training window and the time it was first seen, so
-it's scored from its next sample. Until then it learns from its pushes, as does a series the metrics store doesn't
-have: scored once it has models of its own, about 70 minutes after its first sample, its ring full in two days. A read
-that fails is tried again a minute later, then two, and up to half an hour apart. The reads count with Detective's
-others (`detective_queries_total{backend="prometheus"}`), as triage sees them.
+neighbours queued meanwhile share. A query reads up to a day of the group's history, less for a large group, so a
+response holds at most some 500,000 points; the queries go one at a time, paced to `metricml.backfill_rate` points and
+`metricml.backfill_query_rate` queries a second, so a million new series at once are a steady trickle to the metrics
+store rather than a burst. The history trains models aside, as the pushes would have, and the series takes them, its
+training window and the time it was first seen, so it's scored from its next sample. Until then it learns from its
+pushes, as does a series the metrics store doesn't have, or has with nothing to learn from, such as a summary's
+quantile that is NaN throughout: scored once it has models of its own, about 70 minutes after its first sample, its
+ring full in two days. Either way the series is saved, so a restart within two days restores it rather than reading
+it again. A read that fails is tried again a minute later, then two, and up to half an hour apart. The reads count
+with Detective's others (`detective_queries_total{backend="prometheus"}`), as triage sees them.
 
 The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
 say when push has taken nothing for 5 minutes, when the models take more than half the evaluation interval, when the
 backfill's reads fail, and when a new series has waited for its history an hour longer than reading the queue at
-`metricml.backfill_rate` takes. The shipped rules alert on the first three (`DetectiveMetricMLPushSilent`,
+`metricml.backfill_rate` and `backfill_query_rate` takes. The shipped rules alert on the first three (`DetectiveMetricMLPushSilent`,
 `DetectiveMetricMLSlow`, `DetectiveMetricMLBackfillFailing`), and on signals held back by the daily cap
 (`DetectiveMetricMLCapHit`).
 

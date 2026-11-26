@@ -499,8 +499,8 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
             </span>
           )}
           <span className="text-zinc-400">
-            ; since the start {formatCount(ml.backfill.found)} read, {formatCount(ml.backfill.not_found)} not in the
-            metrics store
+            ; since the start {formatCount(ml.backfill.found)} read, {formatCount(ml.backfill.empty)} with nothing to
+            learn from, {formatCount(ml.backfill.not_found)} not in the metrics store
           </span>
           {ml.backfill.failed > 0 && (
             <span className="text-amber-300" title={ml.backfill.error}>

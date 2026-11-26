@@ -67,7 +67,9 @@ describe('StatusPage', () => {
     expect(within(card).getByText(/held back by the cap of 10 a day/)).toBeInTheDocument()
     expect(within(card).getByText(/2 alone, 1 led, 9 joined/)).toBeInTheDocument()
     expect(within(card).getByText('400 waiting')).toBeInTheDocument()
-    expect(within(card).getByText(/1,200 read, 30 not in the metrics store/)).toBeInTheDocument()
+    expect(
+      within(card).getByText(/1,200 read, 300 with nothing to learn from, 30 not in the metrics store/),
+    ).toBeInTheDocument()
     expect(within(card).getByRole('link', { name: 'The learned models' })).toHaveAttribute('href', '/metricml')
   })
 

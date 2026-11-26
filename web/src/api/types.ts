@@ -436,13 +436,14 @@ export interface MetricMLStats {
 
 /**
  * The backfill now: the series waiting, and since when the one that has waited longest has; since the start, the
- * series found in the metrics store, those not found and those whose read failed; and the last failure, while the
- * reads fail.
+ * series found in the metrics store, those found with nothing to learn from (such as NaN throughout), those not found
+ * and those whose read failed; and the last failure, while the reads fail.
  */
 export interface BackfillStats {
   waiting: number
   oldest?: string
   found: number
+  empty: number
   not_found: number
   failed: number
   error?: string

@@ -173,6 +173,7 @@ func TestParseErrors(t *testing.T) {
 		{"selectors, gone", "metricml: { enabled: true, selectors: ['{job=\"node\"}'] }\n", "metricml.selectors is gone: the learned models take every series pushed"},
 		{"warm_start, gone", "metricml: { enabled: true, warm_start: 54h }\n", "metricml.warm_start is gone: a start reads no history"},
 		{"backfill without a rate", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, backfill_rate: 0 }\n", "backfill_rate must be positive"},
+		{"backfill without a query rate", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, backfill_query_rate: 0 }\n", "backfill_query_rate must be positive"},
 		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

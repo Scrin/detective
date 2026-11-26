@@ -3,6 +3,7 @@ package metricml
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,8 +13,9 @@ import (
 	"github.com/Scrin/detective/internal/query"
 )
 
-// store answers backfill's queries: queue_depth of h1 and h2 (world's), and jobs_done of h1, a counter its exporter
-// typed as a gauge, rising. It records the queries, and fails while fail is set.
+// store answers backfill's queries: queue_depth of h1 and h2 (world's); jobs_done of h1, a counter its exporter typed
+// as a gauge, rising; and a summary's quantile of h1 that is NaN throughout. It records the queries, and fails while
+// fail is set.
 type store struct {
 	queries *[]string
 	fail    *error
@@ -31,6 +33,12 @@ func (w store) Range(ctx context.Context, q string, start, end time.Time, step t
 		s := query.Series{Labels: map[string]string{"__name__": "jobs_done", "host": "h1", "job": "app"}}
 		for t := start; !t.After(end); t = t.Add(step) {
 			s.Points = append(s.Points, query.Point{T: t, V: float64(t.Sub(t0)/time.Minute)*5 + noise("jobs", t)})
+		}
+		return []query.Series{s}, nil
+	case `{__name__="request_seconds", job="app"}`:
+		s := query.Series{Labels: map[string]string{"__name__": "request_seconds", "host": "h1", "job": "app", "quantile": "0.99"}}
+		for t := start; !t.After(end); t = t.Add(step) {
+			s.Points = append(s.Points, query.Point{T: t, V: math.NaN()})
 		}
 		return []query.Series{s}, nil
 	}
@@ -62,8 +70,8 @@ func pushAt(l *Live, at time.Time, series ...map[string]string) {
 	l.Feed(batch)
 }
 
-// TestBackfillLearnsAsFed: two new series of one family and job are read in one group, a query a chunk of 6 hours,
-// and each takes exactly the models, last training and first sighting a detector fed that history directly has.
+// TestBackfillLearnsAsFed: two new series of one family and job are read in one group, a query a day of history at
+// most, and each takes exactly the models, last training and first sighting a detector fed that history directly has.
 func TestBackfillLearnsAsFed(t *testing.T) {
 	at := t0.Add(60 * time.Hour)
 	direct := New(DefaultConfig(), compose(), nil)
@@ -81,11 +89,11 @@ func TestBackfillLearnsAsFed(t *testing.T) {
 	if !b.Step(t.Context(), l.Adopt) {
 		t.Fatal("nothing backfilled")
 	}
-	if report.Found != 2 || report.NotFound != 0 || report.Err != nil || report.Points != 2*(54*60+1) || report.Waiting != 0 {
-		t.Errorf("report %+v: want both found, 54 hours of points each, none left", report)
+	if report.Found != 2 || report.NotFound != 0 || report.Err != nil || report.Points != 2*(54*60+1) || report.Queries != 3 || report.Waiting != 0 {
+		t.Errorf("report %+v: want both found, 54 hours of points each in 3 queries, none left", report)
 	}
-	if len(*queries) != 10 || slices.Compact(slices.Clone(*queries))[0] != `{__name__="queue_depth", job="app"}` || len(slices.Compact(slices.Clone(*queries))) != 1 {
-		t.Errorf("queries %q: want one group's, in 10 chunks of 6 hours", *queries)
+	if len(*queries) != 3 || slices.Compact(slices.Clone(*queries))[0] != `{__name__="queue_depth", job="app"}` || len(slices.Compact(slices.Clone(*queries))) != 1 {
+		t.Errorf("queries %q: want one group's, in 3 of a day at most", *queries)
 	}
 	for _, h := range []string{"h1", "h2"} {
 		k := labelKey(gauge(h), "queue_depth")
@@ -146,20 +154,32 @@ func TestBackfillRetypes(t *testing.T) {
 	}
 }
 
-// TestBackfillNotFound: a series its group's query doesn't find learns from its pushes alone, counted.
+// TestBackfillNotFound: a series its group's query doesn't find, and one whose history is NaN throughout, learn from
+// their pushes alone, counted apart; both are saved at the next checkpoint, so a restart doesn't read them again.
 func TestBackfillNotFound(t *testing.T) {
 	at := t0.Add(60 * time.Hour)
 	l, b, _, _, _ := newBackfill(t, at, nil)
 	other := map[string]string{"__name__": "queue_depth", "host": "h9", "job": "web"}
-	pushAt(l, at, other)
+	nan := map[string]string{"__name__": "request_seconds", "host": "h1", "job": "app", "quantile": "0.99"}
+	pushAt(l, at, other, nan)
 	b.Add(l.TakeNew())
-	found, notFound := 0, 0
-	b.Step(t.Context(), func(ln *Learned) (int, int) {
-		found, notFound = l.Adopt(ln)
-		return found, notFound
-	})
-	if found != 0 || notFound != 1 || len(l.d.series[labelKey(other, "queue_depth")].models) != 0 {
-		t.Errorf("found %d, not found %d: want it not found, without models", found, notFound)
+	var a Adopted
+	for b.Step(t.Context(), func(ln *Learned) Adopted {
+		got := l.Adopt(ln)
+		a.Found, a.Empty, a.NotFound = a.Found+got.Found, a.Empty+got.Empty, a.NotFound+got.NotFound
+		return got
+	}) {
+	}
+	if a != (Adopted{Empty: 1, NotFound: 1}) {
+		t.Errorf("%+v: want one empty, one not found", a)
+	}
+	for _, s := range []*series{l.d.series[labelKey(other, "queue_depth")], l.d.series[labelKey(nan, "request_seconds")]} {
+		if len(s.models) != 0 || !s.dirty {
+			t.Errorf("%s: %d models, to save %v: want none, saved", s.key, len(s.models), s.dirty)
+		}
+	}
+	if saved, _ := l.Checkpoint(false); len(saved) != 2 {
+		t.Errorf("checkpoint saved %d, want both", len(saved))
 	}
 }
 
@@ -174,6 +194,35 @@ func TestBackfillPace(t *testing.T) {
 	points := 2 * (54*60 + 1)
 	if took, want := c.Now().Sub(at), time.Duration(float64(points)/1000*float64(time.Second)); took < want-time.Millisecond || took > want+time.Millisecond {
 		t.Errorf("took %s on the clock, want %s for %d points at 1000 a second", took, want, points)
+	}
+}
+
+// TestBackfillQueryRate: at QueryRate queries a second, a group's three queries take three times as long as one.
+func TestBackfillQueryRate(t *testing.T) {
+	at := t0.Add(60 * time.Hour)
+	l, b, _, _, c := newBackfill(t, at, nil)
+	b.o.QueryRate = 2
+	pushAt(l, at, gauge("h1"))
+	b.Add(l.TakeNew())
+	if takes := b.Takes(); takes != 1500*time.Millisecond {
+		t.Errorf("the queue should take %s, want 1.5s", takes)
+	}
+	b.Step(t.Context(), l.Adopt)
+	if took := c.Now().Sub(at); took != 1500*time.Millisecond {
+		t.Errorf("took %s on the clock, want 1.5s for 3 queries at 2 a second", took)
+	}
+}
+
+// TestBackfillChunk: a query reads a day at most, and fewer steps the more series it returns, a step at least.
+func TestBackfillChunk(t *testing.T) {
+	b := NewBackfill(nil, BackfillOptions{History: 54 * time.Hour, Step: time.Minute})
+	for _, c := range []struct {
+		series int
+		want   time.Duration
+	}{{1, 24 * time.Hour}, {347, 24 * time.Hour}, {1000, 500 * time.Minute}, {2_000_000, time.Minute}} {
+		if got := b.chunk(c.series); got != c.want {
+			t.Errorf("%d series: chunks of %s, want %s", c.series, got, c.want)
+		}
 	}
 }
 

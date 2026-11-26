@@ -17,9 +17,11 @@ type MetricML struct {
 	// Push is how the pushed series are taken.
 	Push MetricMLPush `yaml:"push"`
 	// Backfill is how much history a series new to Detective has read from the metrics store, once, so its models
-	// needn't learn for days; 0 reads none. BackfillRate is the most points a second those reads take.
-	Backfill     model.Duration `yaml:"backfill"`
-	BackfillRate float64        `yaml:"backfill_rate"`
+	// needn't learn for days; 0 reads none. BackfillRate is the most points a second those reads take, and
+	// BackfillQueryRate the most queries.
+	Backfill          model.Duration `yaml:"backfill"`
+	BackfillRate      float64        `yaml:"backfill_rate"`
+	BackfillQueryRate float64        `yaml:"backfill_query_rate"`
 	// Join is when an entity's anomalous series of one family make a signal that joins other detectors' candidates,
 	// as evidence; Open, when that signal may open a candidate of its own.
 	Join MetricMLConditions `yaml:"join"`
@@ -68,8 +70,9 @@ type MetricMLConditions struct {
 // own candidate at its strict one, at most 10 a day.
 func DefaultMetricML() MetricML {
 	return MetricML{
-		Backfill:     model.Duration(54 * time.Hour),
-		BackfillRate: 100_000,
+		Backfill:          model.Duration(54 * time.Hour),
+		BackfillRate:      100_000,
+		BackfillQueryRate: 2,
 		Join: MetricMLConditions{
 			Share: 0.3, MinAnomalous: 2, SustainedFor: model.Duration(10 * time.Minute), SustainedRatio: 4,
 			Established: model.Duration(24 * time.Hour),
@@ -129,6 +132,9 @@ func (m *MetricML) validate() error {
 	}
 	if m.Backfill > 0 && m.BackfillRate <= 0 {
 		errs = append(errs, errors.New("backfill_rate must be positive, such as 100000 points a second, or backfill 0 to read no history"))
+	}
+	if m.Backfill > 0 && m.BackfillQueryRate <= 0 {
+		errs = append(errs, errors.New("backfill_query_rate must be positive, such as 2 queries a second, or backfill 0 to read no history"))
 	}
 	if m.Push.Failover <= 0 {
 		errs = append(errs, errors.New("push.failover must be positive, such as 90s: longer than a replica's longest silence between requests"))
