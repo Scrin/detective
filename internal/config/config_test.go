@@ -186,7 +186,7 @@ func TestMetricMLKeepIntervals(t *testing.T) {
 	for _, tc := range []struct {
 		extra string
 		want  time.Duration
-	}{{"", 30 * 24 * time.Hour}, {", keep_intervals: 7d", 7 * 24 * time.Hour}, {", keep_intervals: 0s", 0}} {
+	}{{"", 7 * 24 * time.Hour}, {", keep_intervals: 30d", 30 * 24 * time.Hour}, {", keep_intervals: 0s", 0}} {
 		cfg, err := config.Parse([]byte(fmt.Sprintf(base, tc.extra)), ".")
 		if err != nil {
 			t.Fatalf("%q: %v", tc.extra, err)

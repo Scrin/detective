@@ -77,7 +77,8 @@ type MetricMLInterval struct {
 	To   time.Time `json:"to"`
 }
 
-// seriesIntervalsFor is how far back a series' page shows when it was anomalous.
+// seriesIntervalsFor is how far back a series' page shows when it was anomalous; metricml.keep_intervals keeps as
+// much by default.
 const seriesIntervalsFor = 7 * 24 * time.Hour
 
 // MetricMLOverview returns the models at a glance; see server.API.

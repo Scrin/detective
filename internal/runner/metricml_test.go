@@ -388,7 +388,7 @@ func TestMetricMLPrune(t *testing.T) {
 		var res detect.Result
 		ml.evaluate(t.Context(), at, &res)
 	}
-	if len(befores) != 2 || !befores[0].Equal(t0.Add(-30*24*time.Hour)) || !befores[1].Equal(t0.Add(-29*24*time.Hour)) {
-		t.Errorf("pruned before %v: want 30 days before the first evaluation, and again a day later", befores)
+	if len(befores) != 2 || !befores[0].Equal(t0.Add(-7*24*time.Hour)) || !befores[1].Equal(t0.Add(-6*24*time.Hour)) {
+		t.Errorf("pruned before %v: want 7 days before the first evaluation, and again a day later", befores)
 	}
 }

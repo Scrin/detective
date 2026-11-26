@@ -437,7 +437,7 @@ signal into them; it opens a candidate of its own when its family also meets the
 | `metricml.close_after` | `30m` | How long a signal's family must not meet the `join` conditions before the signal ends. |
 | `metricml.max_candidates_per_day` | `10` | The most candidates `metricml` signals open in 24 hours. Over it, they only join others (`detective_metricml_signals_total{tier="capped"}`). `0` means no cap. |
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
-| `metricml.keep_intervals` | `30d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI, which shows the last 7 days. Older ones are deleted at start and once a day. On a calm stack a series has about one a day, some 600 bytes with its indexes. At least `6h`, the training window a restart restores them from; `0` keeps them for good. |
+| `metricml.keep_intervals` | `7d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a series, 100 MB for 25,000 series. At least `6h`, the training window a restart restores them from; `0` keeps them for good. |
 
 ### Push with `remote_write`
 

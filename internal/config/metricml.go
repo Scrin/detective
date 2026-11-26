@@ -33,7 +33,8 @@ type MetricML struct {
 	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
 	Workers int `yaml:"workers"`
 	// KeepIntervals is how long the spans each series was anomalous in stay in the store, for its page in the web UI;
-	// 0 keeps them for good.
+	// 0 keeps them for good. The default is the 7 days the page shows (webapi's seriesIntervalsFor): older ones serve
+	// nothing.
 	KeepIntervals model.Duration `yaml:"keep_intervals"`
 }
 
@@ -81,7 +82,7 @@ func DefaultMetricML() MetricML {
 		CloseAfter:          model.Duration(30 * time.Minute),
 		MaxCandidatesPerDay: 10,
 		Push:                MetricMLPush{MaxSeries: 20000, Failover: model.Duration(90 * time.Second)},
-		KeepIntervals:       model.Duration(30 * 24 * time.Hour),
+		KeepIntervals:       model.Duration(7 * 24 * time.Hour),
 	}
 }
 
