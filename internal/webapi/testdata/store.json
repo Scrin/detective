@@ -9,6 +9,7 @@
     "judgements": 16384,
     "known_templates": 16384,
     "metricml_intervals": 16384,
+    "metricml_positions": 16384,
     "metricml_series": 16384,
     "snapshots": 16384,
     "templates": 16384
@@ -21,6 +22,7 @@
     "judgements": 1,
     "known_templates": 0,
     "metricml_intervals": 0,
+    "metricml_positions": 0,
     "metricml_series": 0,
     "snapshots": 0,
     "templates": 0

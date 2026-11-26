@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"runtime/debug"
 	runtimemetrics "runtime/metrics"
 	"slices"
 	"sync"
@@ -23,46 +22,39 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
-	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
 )
 
-// metricmlChunk is the most history one of the models' queries reads, at the warm start or after a pause; the warm
-// start reads less at a time with many series (sliceBudget).
-const metricmlChunk = 6 * time.Hour
-
-// mlState is the learned models in the live loop. The warm start runs in the background from the start, so the
-// other detectors don't wait for it; the loop takes the models over once it has finished, through ready.
+// mlState is the learned models in the live loop. They take their samples pushed, by remote_write; a start restores
+// what an earlier run saved, and where its series stood at its stop, and reads no history.
 type mlState struct {
-	live  *metricml.Live
-	ready chan warmResult
-	// warmStarted is when the warm start began, warmHours the history it reads, and warmFor metricml.warm_start;
-	// warm is how it ended, once the loop has taken the models over. A failure is forgotten once the models have
-	// learned from as much as a warm start reads.
-	warmStarted time.Time
-	warmHours   float64
-	warmFor     time.Duration
-	warm        warmResult
-	restored    int
-	capPerDay   int
-	// mu guards the models between the loop, which applies each evaluation's samples, and the displays, which read
-	// them; and on, whether the warm start has handed them over.
-	mu  sync.RWMutex
-	on  bool
-	m   *mlMetrics
-	log *slog.Logger
+	live *metricml.Live
+	// started is when the models were set up; restored, the series whose models the start restored, and resumed,
+	// those it put back where they stood at the last stop.
+	started   time.Time
+	restored  int
+	resumed   int
+	capPerDay int
+	// mu guards the models between the loop, which steps them each evaluation, the pushes, which feed them, and the
+	// displays, which read them; and stopping, set at a stop, from when pushes are refused.
+	mu       sync.RWMutex
+	stopping bool
+	m        *mlMetrics
+	log      *slog.Logger
 	// last and lastTiers are what the models had done at the last evaluation, for the counters' increments.
 	last      metricml.Totals
 	lastTiers metricml.TierStats
 	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
-	// one failed; unsaved are the intervals a failed checkpoint didn't write.
-	save    func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error
-	savedAt time.Time
-	saveAll bool
-	unsaved []metricml.Ended
+	// one failed; unsaved are the intervals a failed checkpoint didn't write. savePositions writes where the series
+	// stand, at a stop.
+	save          func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error
+	savePositions func(ctx context.Context, ps []metricml.Position, at time.Time) error
+	savedAt       time.Time
+	saveAll       bool
+	unsaved       []metricml.Ended
 	// lastSave is when a checkpoint last went through, and savedSeries how many series' states they saved.
 	lastSave    time.Time
 	savedSeries int
@@ -79,23 +71,19 @@ type mlState struct {
 	// displays' streams wait on it (Changes).
 	changesMu sync.Mutex
 	changed   chan struct{}
-	// With push: now is the clock; decoders, the decodes that may run at once; held, the samples pushed before the
-	// warm start finished, fed once it has (guarded by mu); taken, when a push last had a sample taken.
+	// now is the clock; decoders, the decodes that may run at once; taken, when a push last had a sample taken.
 	now      func() time.Time
 	decoders chan struct{}
-	held     [][]query.Series
-	heldN    int
 	taken    time.Time
 }
 
 // Limits on pushes: a request's body as sent and decoded; how many decode at once, and how long one waits for its
-// turn before it's told to come back; how many points the warm start's wait may hold.
+// turn before it's told to come back.
 const (
 	maxPushBody    = 10 << 20
 	maxPushDecoded = 64 << 20
 	pushDecoders   = 2
 	pushWait       = 10 * time.Second
-	maxHeldPoints  = 1_000_000
 	// pushSilent is how long push may take nothing before it's a problem, once the models have run as long.
 	pushSilent = 5 * time.Minute
 )
@@ -109,22 +97,14 @@ const checkpointEvery = 10 * time.Minute
 // pruneEvery is how often the intervals older than metricml.keep_intervals are deleted.
 const pruneEvery = 24 * time.Hour
 
-// warmResult is how the warm start ended: its error, how long it took, and when it ended.
-type warmResult struct {
-	err  error
-	took time.Duration
-	at   time.Time
-}
-
-// startMetricML sets the models up and starts their warm start, when the configuration turns them on.
-func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe query.Observer, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
+// startMetricML sets the models up, when the configuration turns them on: what an earlier run saved is restored, and
+// they take pushes from then on.
+func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
 	mc := r.cfg.MetricML
 	if !mc.Enabled {
 		return nil
 	}
 	log := r.logs.metricml
-	q := query.NewMetrics(pc, 2)
-	q.KeepName, q.Observe, q.Log = true, observe, r.logs.query
 	types := map[string]string{}
 	if md, err := pc.Metadata(ctx, "", ""); err != nil {
 		log.WarnContext(ctx, "no metric metadata: series are typed by their names alone", "err", err)
@@ -143,31 +123,31 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	cfg.Workers = mc.Workers
 	closeAfter := time.Duration(mc.CloseAfter)
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
-	var push *metricml.PushOptions
-	if mc.Push.Enabled {
-		push = &metricml.PushOptions{
+	live, err := metricml.NewLive(metricml.LiveOptions{
+		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now,
+		Push: metricml.PushOptions{
 			ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, Failover: time.Duration(mc.Push.Failover), MaxSeries: mc.Push.MaxSeries,
-		}
-		for _, s := range mc.Selectors {
-			sel, err := metricml.ParseSelector(s)
-			if err != nil {
-				return fmt.Errorf("metricml.selectors: %w; push matches the series it takes against them", err)
-			}
-			push.Selectors = append(push.Selectors, sel)
-		}
-	}
-	live, err := metricml.NewLive(q, metricml.LiveOptions{
-		Selectors: mc.Selectors, Step: step, Chunk: metricmlChunk, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers,
-		Push: push, Now: r.clk.Now,
+		},
 	})
 	if err != nil {
 		return err
 	}
 	ml := &mlState{
-		live: live, ready: make(chan warmResult, 1), m: newMLMetrics(r.reg), log: log, savedAt: now,
-		warmStarted: now, warmFor: time.Duration(mc.WarmStart), capPerDay: mc.MaxCandidatesPerDay,
+		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay,
 		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
 	}
+	r.storeMetricML(ml)
+	r.restoreMetricML(ctx, ml, cfg, now)
+	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "step", step)
+	r.metricml = ml
+	if r.api != nil {
+		r.api.SetMetricML(ml)
+	}
+	return nil
+}
+
+// storeMetricML gives the models the store to save to and prune.
+func (r *Runner) storeMetricML(ml *mlState) {
 	ml.prune = func(ctx context.Context, before time.Time) (int64, error) {
 		n, err := r.st.DeleteMetricMLIntervals(ctx, before)
 		if err != nil {
@@ -190,17 +170,26 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		}
 		return err
 	}
-	r.metricml = ml
-	if r.api != nil {
-		r.api.SetMetricML(ml)
+	ml.savePositions = func(ctx context.Context, ps []metricml.Position, at time.Time) error {
+		sp := make([]store.MetricMLPosition, len(ps))
+		for i, p := range ps {
+			sp[i] = store.MetricMLPosition{Key: p.Key, Data: p.Data}
+		}
+		err := r.st.SaveMetricMLPositions(ctx, sp, at)
+		if err != nil {
+			r.storeFailed(ctx, store.OpMetricML, err)
+		}
+		return err
 	}
-	to := now.Add(-time.Duration(r.cfg.Detect.Lag))
-	warm := time.Duration(mc.WarmStart)
-	from := to.Add(-warm)
-	// The models an earlier run saved spare learning again: the start reads only from its last checkpoint, and at
-	// least a training window, which the next trainings learn from.
-	saved, ended, err := r.st.MetricML(ctx, to.Add(-warm), to.Add(-cfg.TrainWindow))
-	restored := 0
+}
+
+// restoreMetricML restores the models an earlier run saved, those of a full ring's span at most, with the intervals
+// their training leaves out; and puts them back where they stood at its stop, from the positions it saved, which it
+// takes once. Without positions, as after a crash, each series' run starts again at its next sample. A failed read
+// starts the models without what it would have restored: the store's problem says so.
+func (r *Runner) restoreMetricML(ctx context.Context, ml *mlState, cfg metricml.Config, now time.Time) {
+	ring := time.Duration(cfg.Models) * cfg.TrainEvery
+	saved, ended, err := r.st.MetricML(ctx, now.Add(-ring), now.Add(-cfg.TrainWindow))
 	switch {
 	case err != nil:
 		r.storeFailed(ctx, store.OpMetricML, err)
@@ -215,47 +204,31 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		for i, e := range ended {
 			es[i] = metricml.Ended{Key: e.Key, From: e.From, To: e.To}
 		}
-		// How far the models had read at the checkpoint that saved them; a store from before the cursor gives the
-		// newest save, less the lag its data had.
-		through := newest.Add(-time.Duration(r.cfg.Detect.Lag))
+		// How far the models had got at the checkpoint that saved them; a store from before the cursor gives the
+		// newest save.
+		through := newest
 		if t, ok, err := r.st.Cursor(ctx, store.CursorMetricML); err != nil {
 			r.storeFailed(ctx, store.OpMetricML, err)
 		} else if ok {
 			through = t
 		}
-		restored = live.Restore(ss, es, through)
-		if restored > 0 {
-			from = later(from, newest)
-			if lastWindow := to.Add(-cfg.TrainWindow); lastWindow.Before(from) {
-				from = lastWindow
-			}
-		}
+		ml.restored = ml.live.Restore(ss, es, through)
 	}
-	ml.m.restored.Set(float64(restored))
-	hours := to.Sub(from).Hours()
-	ml.restored, ml.warmHours = restored, hours
-	log.Log(ctx, logging.LevelNotice, "warm start", "hours", hours, "restored", restored, "selectors", len(mc.Selectors), "step", step)
-	go func() {
-		ctx, span := tracing.Start(ctx, "metricml warm start", trace.WithNewRoot(),
-			trace.WithAttributes(attribute.Float64("detective.hours", hours), attribute.Int("detective.metricml.restored", restored)))
-		started := time.Now()
-		err := live.Warm(ctx, from, to)
-		// What the warm start read is garbage now, several times the models' size: give it back at once rather than
-		// as the runtime gets round to it.
-		debug.FreeOSMemory()
-		t := live.Totals()
-		span.SetAttributes(attribute.Int("detective.metricml.series", t.Series), attribute.Int("detective.metricml.models", t.Models))
-		tracing.End(span, &err)
-		took := time.Since(started)
-		ml.m.warmSeconds.Set(took.Seconds())
-		if err != nil {
-			log.WarnContext(ctx, "warm start failed: the models learn as they go", "err", err, "duration", took.Round(time.Second))
-		} else {
-			log.Log(ctx, logging.LevelNotice, "warm start done", "series", t.Series, "models", t.Models, "duration", took.Round(time.Second))
+	// Taken whether or not models were restored, so a later start can't put back this stop's.
+	ps, _, ok, err := r.st.TakeMetricMLPositions(ctx)
+	switch {
+	case err != nil:
+		r.storeFailed(ctx, store.OpMetricML, err)
+	case ok:
+		mp := make([]metricml.Position, len(ps))
+		for i, p := range ps {
+			mp[i] = metricml.Position{Key: p.Key, Data: p.Data}
 		}
-		ml.ready <- warmResult{err: err, took: took, at: r.clk.Now()}
-	}()
-	return nil
+		ml.resumed = ml.live.Resume(mp)
+	}
+	ml.m.restored.Set(float64(ml.restored))
+	ml.m.resumed.Set(float64(ml.resumed))
+	ml.m.ready.Set(1)
 }
 
 func rollupOf(c config.MetricMLConditions, closeAfter time.Duration) metricml.RollupConfig {
@@ -265,54 +238,16 @@ func rollupOf(c config.MetricMLConditions, closeAfter time.Duration) metricml.Ro
 	}
 }
 
-// evaluate runs the models up to to, once the warm start has finished, adding their signals and read errors to res.
-// It reads without the lock, so the displays wait only while the samples are applied.
+// evaluate steps the models' tiers to now, on the samples pushed so far, adding their signals to res; to is the
+// evaluation's time, which paces the checkpoints and pruning.
 func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Result) {
-	ml.mu.RLock()
-	on := ml.on
-	ml.mu.RUnlock()
-	if !on {
-		select {
-		case w := <-ml.ready:
-			// The warm start logged a failure; either way the models evaluate, learning as they go.
-			ml.warm = w
-			if w.err != nil {
-				ml.m.warmFailed.Set(1)
-			}
-			ml.mu.Lock()
-			ml.on = true
-			ml.mu.Unlock()
-			ml.m.ready.Set(1)
-		default:
-			return
-		}
-	}
-	if ml.warm.err != nil && to.Sub(ml.warm.at) >= ml.warmFor {
-		ml.warm.err = nil
-		ml.m.warmFailed.Set(0)
-	}
 	ctx, span := tracing.Start(ctx, "metricml evaluate")
 	defer span.End()
 	started := time.Now()
-	var mr metricml.Result
-	var pc metricml.PushCounts
-	if ml.live.Pushing() {
-		// The samples came as they were pushed, and push has none of the store's delay: the tiers step to now.
-		ml.mu.Lock()
-		ml.feedHeld()
-		var b []query.Series
-		b, pc = ml.live.LetGo(ml.now())
-		ml.live.Feed(b)
-		mr = ml.live.StepTo(ml.now())
-	} else {
-		b, err := ml.live.Read(ctx, to)
-		if err != nil {
-			res.Errors = append(res.Errors, &detect.ReadError{Part: "metricml", Err: err})
-			tracing.Fail(span, err)
-		}
-		ml.mu.Lock()
-		mr = ml.live.Apply(b)
-	}
+	ml.mu.Lock()
+	b, pc := ml.live.LetGo(ml.now())
+	ml.live.Feed(b)
+	mr := ml.live.StepTo(ml.now())
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
@@ -357,11 +292,9 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 }
 
 // RemoteWrite takes the body of a remote_write request: decoded with at most pushDecoders others at once, its
-// samples go to the models as they come, or wait for the warm start to finish. See server.API.
+// samples go to the models as they come. At a stop it's refused, so Prometheus keeps it for the next run. See
+// server.API.
 func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
-	if !ml.live.Pushing() {
-		return fmt.Errorf("%w: the learned models don't take pushes; set metricml.push.enabled", server.ErrNotFound)
-	}
 	ctx, span := tracing.Start(ctx, "metricml push", trace.WithSpanKind(trace.SpanKindInternal))
 	defer span.End()
 	wait := time.NewTimer(pushWait)
@@ -387,14 +320,13 @@ func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
 	}
 	now := ml.now()
 	ml.mu.Lock()
-	batch, c := ml.live.Take(now, req)
-	fed := ml.on && len(batch) > 0
-	if ml.on {
-		ml.feedHeld()
-		ml.live.Feed(batch)
-	} else {
-		ml.hold(batch, &c)
+	if ml.stopping {
+		ml.mu.Unlock()
+		return fmt.Errorf("%w: Detective is stopping; Prometheus sends it again to the next run", server.ErrBusy)
 	}
+	batch, c := ml.live.Take(now, req)
+	fed := len(batch) > 0
+	ml.live.Feed(batch)
 	if c.Samples[metricml.PushAccepted] > 0 {
 		ml.taken = now
 	}
@@ -415,39 +347,15 @@ func (ml *mlState) RemoteWrite(ctx context.Context, body []byte) error {
 	return nil
 }
 
-// hold keeps a batch pushed while the warm start runs, up to maxHeldPoints, for feedHeld; ml.mu must be held.
-func (ml *mlState) hold(batch []query.Series, c *metricml.PushCounts) {
-	n := 0
-	for _, s := range batch {
-		n += len(s.Points)
-	}
-	if ml.heldN+n > maxHeldPoints {
-		c.Samples[metricml.PushAccepted] -= n
-		c.Samples[metricml.PushOverCap] += n
-		return
-	}
-	ml.held, ml.heldN = append(ml.held, batch), ml.heldN+n
-}
-
-// feedHeld gives the models what was pushed during the warm start, in the order it came; ml.mu must be held.
-func (ml *mlState) feedHeld() {
-	for _, b := range ml.held {
-		ml.live.Feed(b)
-	}
-	ml.held, ml.heldN = nil, 0
-}
-
 // countPush adds a push's counts to the metrics.
 func (ml *mlState) countPush(c metricml.PushCounts) {
 	for result, n := range c.Samples {
 		ml.m.pushSamples.WithLabelValues(result).Add(float64(n))
 	}
 	ml.m.pushFailovers.Add(float64(c.Failovers))
-	if ml.live.Pushing() {
-		ml.mu.RLock()
-		ml.m.pushSeries.Set(float64(ml.live.PushSeries()))
-		ml.mu.RUnlock()
-	}
+	ml.mu.RLock()
+	ml.m.pushSeries.Set(float64(ml.live.PushSeries()))
+	ml.mu.RUnlock()
 }
 
 // record adds a point to the history, what changed since ml.last, and drops the points older than a day.
@@ -502,50 +410,53 @@ func (ml *mlState) closed(c correlate.Candidate) {
 	}
 }
 
-// stop saves what changed since the last checkpoint, once the models evaluate.
+// stop refuses pushes from now on, so Prometheus keeps them for the next run, then saves what changed since the last
+// checkpoint and where every series stands, for the next start to go on from without a gap.
 func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	if ml == nil {
 		return
 	}
 	ml.mu.Lock()
-	if !ml.on {
-		ml.mu.Unlock()
-		return
-	}
+	ml.stopping = true
 	saved, ended := ml.live.Checkpoint(ml.saveAll)
 	through := ml.live.Through()
+	ps := ml.live.Positions()
 	ml.mu.Unlock()
 	ml.checkpoint(ctx, at, through, saved, ended)
+	if ml.savePositions == nil {
+		return
+	}
+	started := time.Now()
+	if ml.savePositions(ctx, ps, at) != nil {
+		return // the store's problem logged it; the next start's runs start again
+	}
+	size := 0
+	for _, p := range ps {
+		size += len(p.Data)
+	}
+	ml.log.Log(ctx, logging.LevelNotice, "positions saved", "series", len(ps), "bytes", size, "duration", time.Since(started).Round(time.Millisecond))
 }
 
-// active returns the models' open signals, once they evaluate.
+// active returns the models' open signals.
 func (ml *mlState) active() []detect.Signal {
 	if ml == nil {
 		return nil
 	}
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
-	if !ml.on {
-		return nil
-	}
 	return ml.live.Active()
 }
 
 // MetricMLStats is the learned models now, for the Status page's card.
 type MetricMLStats struct {
-	// Ready is whether the warm start has finished and the models evaluate. WarmStarted and WarmHours are when it
-	// began and how much history it reads; WarmSeconds is how long it took, once done, and WarmError why it failed,
-	// while the models make up for it.
-	Ready       bool      `json:"ready"`
-	WarmStarted time.Time `json:"warm_started"`
-	WarmHours   float64   `json:"warm_hours"`
-	WarmSeconds float64   `json:"warm_seconds,omitempty"`
-	WarmError   string    `json:"warm_error,omitempty"`
-	// Restored is the series whose models the start restored from the store.
-	Restored  int `json:"restored"`
-	Series    int `json:"series"`
-	Models    int `json:"models"`
-	Anomalous int `json:"anomalous"`
+	// Started is when the models were set up; Restored, the series whose models the start restored from the store,
+	// and Resumed, those it put back where they stood at the last stop.
+	Started   time.Time `json:"started"`
+	Restored  int       `json:"restored"`
+	Resumed   int       `json:"resumed"`
+	Series    int       `json:"series"`
+	Models    int       `json:"models"`
+	Anomalous int       `json:"anomalous"`
 	// Open is the signals open now, by tier: join and open. Raised counts them since the start: join, open (those
 	// promoted) and capped (held back by CapPerDay; 0 is no cap).
 	Open      map[string]int `json:"open"`
@@ -568,7 +479,7 @@ func (ml *mlState) stats() *MetricMLStats {
 	}
 	t, ts := ml.last, ml.lastTiers
 	st := &MetricMLStats{
-		Ready: ml.on, WarmStarted: ml.warmStarted, WarmHours: ml.warmHours, Restored: ml.restored,
+		Started: ml.started, Restored: ml.restored, Resumed: ml.resumed,
 		Series: t.Series, Models: t.Models, Anomalous: t.Anomalous,
 		Open:      map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
 		Raised:    map[string]int{"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped},
@@ -576,28 +487,17 @@ func (ml *mlState) stats() *MetricMLStats {
 		Candidates: map[string]int{correlate.RoleAlone: 0, correlate.RoleLed: 0, correlate.RoleJoined: 0},
 	}
 	maps.Copy(st.Candidates, ml.candidates)
-	if ml.on {
-		st.WarmSeconds = ml.warm.took.Seconds()
-		if ml.warm.err != nil {
-			st.WarmError = ml.warm.err.Error()
-		}
-	}
 	if n := len(ml.history); n > 0 {
 		st.Seconds = ml.history[n-1].Seconds
 	}
 	return st
 }
 
-const (
-	// warmingTooLong is how long the warm start may run before it's a problem, as the shipped rule
-	// DetectiveMetricMLNotReady has it.
-	warmingTooLong = 30 * time.Minute
-	// slowOver is how many of the last evaluations' times the slow problem takes the median of.
-	slowOver = 10
-)
+// slowOver is how many of the last evaluations' times the slow problem takes the median of.
+const slowOver = 10
 
 // problems lists what's wrong with the models at now, for the Status page: evaluations taking more than half the
-// interval, a warm start running long, or one that failed.
+// interval, or push taking nothing.
 func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 	if ml == nil {
 		return nil
@@ -613,39 +513,22 @@ func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 			ps = append(ps, Problem{
 				Kind: ProblemMetricMLSlow, Metric: "detective_metricml_evaluation_seconds",
 				Text: fmt.Sprintf("The learned models take %.1f seconds an evaluation, more than half the %s between "+
-					"evaluations, so evaluations may fall behind. Their reads of the metrics store count: if those are slow, "+
-					"so is the store; otherwise select fewer series in metricml.selectors, or give Detective more CPUs.",
+					"evaluations, so evaluations may fall behind. Send them fewer series (Prometheus's write_relabel_configs, "+
+					"or metricml.push.max_series), or give Detective more CPUs.",
 					median, every(interval)),
 			})
 		}
 	}
-	if ml.live.Pushing() && ml.on && now.Sub(later(ml.taken, ml.warmStarted)) > pushSilent {
-		since := "the start"
+	if since := later(ml.taken, ml.started); now.Sub(since) > pushSilent {
+		from := "the start"
 		if !ml.taken.IsZero() {
-			since = ml.taken.UTC().Format("2 Jan 15:04") + " UTC"
+			from = ml.taken.UTC().Format("2 Jan 15:04") + " UTC"
 		}
 		ps = append(ps, Problem{
-			Kind: ProblemMetricMLPushSilent, Since: later(ml.taken, ml.warmStarted), Metric: "detective_metricml_push_samples_total",
+			Kind: ProblemMetricMLPushSilent, Since: since, Metric: "detective_metricml_push_samples_total",
 			Text: fmt.Sprintf("Push has taken no samples since %s, so the learned models learn nothing new and raise no "+
 				"signals. Prometheus's remote_write to /api/v1/write may be failing (its prometheus_remote_storage_* metrics "+
-				"say why), or the series it sends match none of metricml.selectors (detective_metricml_push_samples_total "+
-				"counts them as not_selected).", since),
-		})
-	}
-	switch {
-	case !ml.on && now.Sub(ml.warmStarted) > warmingTooLong:
-		ps = append(ps, Problem{
-			Kind: ProblemMetricMLWarming, Since: ml.warmStarted, Metric: "detective_metricml_ready",
-			Text: fmt.Sprintf("The learned models' warm start has run for %s, reading %.0f hours of history; they don't "+
-				"evaluate until it's done. The metrics store may be slow or refusing the reads: its query latency and "+
-				"errors on the prometheus backend show which.", minutes(now.Sub(ml.warmStarted)), ml.warmHours),
-		})
-	case ml.warm.err != nil:
-		ps = append(ps, Problem{
-			Kind: ProblemMetricMLWarmFailed, Since: ml.warm.at, Metric: "detective_metricml_warm_start_failed",
-			Text: fmt.Sprintf("The learned models' warm start failed: %s. They learn from new samples instead, so they're "+
-				"quiet for the first hours and less sure than they should be until %s UTC. Restart Detective once the "+
-				"metrics store answers, to read the history again.", ml.warm.err, ml.warm.at.Add(ml.warmFor).UTC().Format("2 Jan 15:04")),
+				"say why), or its write_relabel_configs send no series.", from),
 		})
 	}
 	return ps
@@ -659,9 +542,6 @@ func every(d time.Duration) string {
 	}
 	return minutes(d)
 }
-
-// errWarming is what the displays get while the warm start runs.
-var errWarming = fmt.Errorf("%w: the models are warming up: reading history to learn from", server.ErrUnavailable)
 
 // Changes returns a channel closed at the models' next change: a push fed, or an evaluation.
 func (ml *mlState) Changes() <-chan struct{} {
@@ -687,9 +567,6 @@ func (ml *mlState) notify() {
 func (ml *mlState) Wall(version int) (metricml.WallView, error) {
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
-	if !ml.on {
-		return metricml.WallView{}, errWarming
-	}
 	return ml.live.Wall(version), nil
 }
 
@@ -697,9 +574,6 @@ func (ml *mlState) Wall(version int) (metricml.WallView, error) {
 func (ml *mlState) Overview() (metricml.OverviewView, error) {
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
-	if !ml.on {
-		return metricml.OverviewView{}, errWarming
-	}
 	v := ml.live.Overview()
 	if len(ml.history) > 0 {
 		v.History = slices.Clone(ml.history)
@@ -711,9 +585,6 @@ func (ml *mlState) Overview() (metricml.OverviewView, error) {
 func (ml *mlState) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
-	if !ml.on {
-		return metricml.SeriesDetailView{}, errWarming
-	}
 	v, ok := ml.live.SeriesDetail(key)
 	if !ok {
 		return v, fmt.Errorf("%w: no series %s is modelled", server.ErrNotFound, key)
@@ -725,9 +596,6 @@ func (ml *mlState) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
 func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	ml.mu.RLock()
 	defer ml.mu.RUnlock()
-	if !ml.on {
-		return metricml.JuryView{}, errWarming
-	}
 	j, ok := ml.live.Jury(pin)
 	if !ok {
 		return j, fmt.Errorf("%w: no series has been scored yet", server.ErrUnavailable)
@@ -736,14 +604,14 @@ func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 }
 
 type mlMetrics struct {
-	ready, warmFailed, warmSeconds, evalSeconds, series, models, anomalous, restored prometheus.Gauge
-	samples, saved                                                                   prometheus.Counter
-	bits, trainings, retyped, signals, candidates                                    *prometheus.CounterVec
-	open                                                                             *prometheus.GaugeVec
-	pushSamples, pushBytes                                                           *prometheus.CounterVec
-	pushSeconds                                                                      prometheus.Histogram
-	pushSeries                                                                       prometheus.Gauge
-	pushFailovers                                                                    prometheus.Counter
+	ready, evalSeconds, series, models, anomalous, restored, resumed prometheus.Gauge
+	samples, saved                                                   prometheus.Counter
+	bits, trainings, retyped, signals, candidates                    *prometheus.CounterVec
+	open                                                             *prometheus.GaugeVec
+	pushSamples, pushBytes                                           *prometheus.CounterVec
+	pushSeconds                                                      prometheus.Histogram
+	pushSeries                                                       prometheus.Gauge
+	pushFailovers                                                    prometheus.Counter
 }
 
 func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
@@ -751,15 +619,13 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		return prometheus.NewGauge(prometheus.GaugeOpts{Name: name, Help: help})
 	}
 	m := &mlMetrics{
-		ready: g("detective_metricml_ready", "1 once the models' warm start has finished and they evaluate."),
-		warmFailed: g("detective_metricml_warm_start_failed",
-			"1 while the models make up for a failed warm start: until they've learned from as much as metricml.warm_start."),
-		warmSeconds: g("detective_metricml_warm_start_seconds", "How long the models' warm start took."),
-		evalSeconds: g("detective_metricml_evaluation_seconds", "How long the models took at the last evaluation, reads included."),
+		ready:       g("detective_metricml_ready", "1 once the start has restored the models and they take pushes."),
+		evalSeconds: g("detective_metricml_evaluation_seconds", "How long the models took at the last evaluation."),
 		series:      g("detective_metricml_series", "Series modelled."),
 		models:      g("detective_metricml_models", "Models in all the series' rings."),
 		anomalous:   g("detective_metricml_anomalous_series", "Series anomalous now."),
 		restored:    g("detective_metricml_restored_series", "Series the start restored from the store, their models saved by an earlier run."),
+		resumed:     g("detective_metricml_resumed_series", "Series the start put back where they stood at the last stop, their runs going on."),
 		saved: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_saved_series_total", Help: "Series' states saved to the store, at the checkpoints and at a stop.",
 		}),
@@ -787,7 +653,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		}, []string{"tier"}),
 		pushSamples: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_metricml_push_samples_total",
-			Help: "Pushed samples by result: accepted, duplicate, out_of_order, stale_marker, other_replica, not_selected, over_cap, unsupported or unpaired.",
+			Help: "Pushed samples by result: accepted, duplicate, out_of_order, stale_marker, other_replica, over_cap, unsupported or unpaired.",
 		}, []string{"result"}),
 		pushSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name: "detective_metricml_remote_write_seconds", Help: "How long a remote_write request took to decode and give to the models.",
@@ -801,7 +667,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_remote_write_bytes_total", Help: "Bytes of remote_write requests, by stage: compressed (as sent) or decoded.",
 		}, []string{"stage"}),
 	}
-	reg.MustRegister(m.ready, m.warmFailed, m.warmSeconds, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.samples, m.saved, m.bits,
+	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.samples, m.saved, m.bits,
 		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
 	for _, r := range metricml.PushResults {
 		m.pushSamples.WithLabelValues(r)

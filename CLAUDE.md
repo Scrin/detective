@@ -31,7 +31,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL and LogQL, and `Load`, Detective's record of its own requests, which triage gets as evidence; replays rebuild it from Detective's own metrics (`LoadFromMetrics`).
 - `internal/stats`: robust statistics (median, MAD, linear fits). Pure functions.
 - `internal/detect`: the signal catalogue (`catalogue.yaml`), the engine and its detectors over metrics and log volume, and the log intake (templates, signatures).
-- `internal/metricml`: learned models of metric series (Netdata's ML, written from its description): typing and transforms, features, k-means rings, the k-means and level bits, the rollup into `metricml` signals in two tiers (join-only, promoted to open candidates, capped a day), the live pull with its warm start, and the replay over history. Experimental: `detective run` runs it with `metricml.enabled` (`internal/runner/metricml.go`); `detective metricml replay` replays it over history.
+- `internal/metricml`: learned models of metric series (Netdata's ML, written from its description): typing and transforms, features, k-means rings, the k-means and level bits, the rollup into `metricml` signals in two tiers (join-only, promoted to open candidates, capped a day), the live models on samples pushed by `remote_write`, saving where each series stands at a stop for the next start (`position.go`), and the replay over history. Experimental: `detective run` runs it with `metricml.enabled` (`internal/runner/metricml.go`); `detective metricml replay` replays it over history.
 - `internal/logmine`: the Drain template miner, line preparation and the signature pack.
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
 - `internal/store`: PostgreSQL through pgx, with embedded migrations, and the lock that keeps one `detective run` per database; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
@@ -42,7 +42,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/webui`: serves the web UI's build, embedded with `-tags embed`; without the tag there's no UI and no need for Node.
 - `web`: the web UI, a Vite project with React, TypeScript, Tailwind, React Router and TanStack Query.
 - `docs`: the quickstart, the configuration reference and the metrics reference. Tests in `internal/config` fail when the configuration reference misses a config key or a shipped signal, when the metrics reference misses a metric or a label, and when a shipped alert rule uses a metric it doesn't describe.
-- `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process (with the learned models, warm-started, in the scenarios that ask for them), and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
+- `internal/inject`: the anomaly injector: a synthetic stack the evaluation scenarios run against in-process (with the learned models, fed history first, in the scenarios that ask for them), and a pusher of OTLP telemetry for `deploy/dev` and the CI integration tests.
 - `internal/agent`: what the LLM does: template classification, evidence packs, triage with tools, the verifier. Prompts are versioned files in `prompts/`.
 - `internal/redact`: secrets and personal data masked before anything reaches the LLM.
 - `internal/llm`: the OpenAI-compatible client (pacing, retries) and the endpoint probe.

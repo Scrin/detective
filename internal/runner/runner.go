@@ -333,7 +333,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	r.api = &webapi.API{
 		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels, Links: r.links,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
-		Pushes:     cfg.MetricML.Enabled && cfg.MetricML.Push.Enabled,
+		Pushes:     cfg.MetricML.Enabled,
 	}
 	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, r.api, webui.Handler(), r.logs.server)
 	if err != nil {
@@ -494,7 +494,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
-	if err := r.startMetricML(ctx, pc, observe, mapping, scrape, now); err != nil {
+	if err := r.startMetricML(ctx, pc, mapping, scrape, now); err != nil {
 		return fmt.Errorf("metricml: %w", err)
 	}
 	r.signalInfo = map[string]config.Signal{}

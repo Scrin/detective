@@ -410,16 +410,11 @@ export interface RunnerStats {
 
 /** The learned models now, for the Status page. */
 export interface MetricMLStats {
-  /** Whether the warm start has finished and the models evaluate. */
-  ready: boolean
-  /** When the warm start began, and how much history it reads. */
-  warm_started: string
-  warm_hours: number
-  /** How long the warm start took, once done; why it failed, while the models make up for it. */
-  warm_seconds?: number
-  warm_error?: string
-  /** Series whose models the start restored from the store. */
+  /** When the models were set up. */
+  started: string
+  /** Series whose models the start restored from the store, and those it put back where they stood at the last stop. */
   restored: number
+  resumed: number
   series: number
   models: number
   anomalous: number
@@ -466,8 +461,6 @@ export interface Problem {
     | 'signal_skipped'
     | 'plain_credential'
     | 'metricml_slow'
-    | 'metricml_warming'
-    | 'metricml_warm_start_failed'
     | 'metricml_push_silent'
     | 'memory_high'
   text: string

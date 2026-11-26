@@ -11,8 +11,8 @@ import (
 )
 
 // What a restart starts from: each series' identity, how it's modelled, its ring of models and its training's
-// bookkeeping. Its recent values, bits and state aren't saved: a start reads the hours since the last checkpoint, at
-// least a training window's, which rebuilds them.
+// bookkeeping, saved at each checkpoint. Where it stands, its recent values and state, is saved only at a stop
+// (position.go); its training window isn't saved.
 
 // stateFormat is the saved state's version: 2 leaves out the trimmed rule's fields, which only replays score and
 // which a restored model does without; 1, which has them, is still read. A state of another version isn't restored,

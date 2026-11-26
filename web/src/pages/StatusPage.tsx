@@ -447,21 +447,12 @@ function Delivery({ st, now, tz }: { st: RunnerStats; now: number; tz: string })
 function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string }) {
   return (
     <dl className="text-sm">
-      <Row label="Warm start">
-        {!ml.ready ? (
-          <span className="text-amber-300">
-            reading {Math.round(ml.warm_hours)} hours of history, started {formatAgo(ml.warm_started, now)}
-          </span>
-        ) : ml.warm_error ? (
-          <span className="text-amber-300" title={ml.warm_error}>
-            failed: learning as they go
-          </span>
-        ) : (
-          <>
-            {Math.round(ml.warm_hours)} hours in {seconds(ml.warm_seconds ?? 0)}
-          </>
-        )}
-        <span className="text-zinc-400">; {formatCount(ml.restored)} series restored from the store</span>
+      <Row label="Started">
+        {formatAgo(ml.started, now)}
+        <span className="text-zinc-400">
+          ; {formatCount(ml.restored)} series' models restored from the store, {formatCount(ml.resumed)} of them where
+          they stood at the last stop
+        </span>
       </Row>
       <Row label="Series modelled">
         {formatCount(ml.series)}
@@ -494,7 +485,7 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
           {formatCount(ml.candidates.joined)} joined
         </span>
       </Row>
-      <Row label="The last evaluation took">{ml.ready ? seconds(ml.seconds) : '—'}</Row>
+      <Row label="The last evaluation took">{seconds(ml.seconds)}</Row>
       <Row label="Last checkpoint">
         {ml.saved_at ? <span title={formatFull(ml.saved_at, tz)}>{formatAgo(ml.saved_at, now)}</span> : 'not yet'}
         <span className="text-zinc-400">; {formatCount(ml.saved)} states saved</span>

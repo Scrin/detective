@@ -19,20 +19,18 @@ const (
 	PushOutOfOrder   = "out_of_order"  // older than a sample already taken
 	PushStale        = "stale_marker"  // Prometheus marking the series gone
 	PushOtherReplica = "other_replica" // from an HA replica not elected
-	PushNotSelected  = "not_selected"  // a series no selector matches
 	PushOverCap      = "over_cap"      // a new series over max_series
 	PushUnsupported  = "unsupported"   // native histograms and exemplars
 	PushUnpaired     = "unpaired"      // a _sum or _count whose other half of the step didn't come
 )
 
 // PushResults are every push result, for counters to start at 0.
-var PushResults = []string{PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushNotSelected, PushOverCap, PushUnsupported, PushUnpaired}
+var PushResults = []string{PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired}
 
-// PushOptions are how pushed series are taken: the selectors one must match; the labels telling HA replicas apart,
-// so only one replica of each cluster is taken, the replica label left out of a series' identity, as the metrics
-// store's HA deduplication does; and how many series at most.
+// PushOptions are how pushed series are taken: every series pushed is, up to MaxSeries; the labels telling HA
+// replicas apart, so only one replica of each cluster is taken, the replica label left out of a series' identity, as
+// the metrics store's HA deduplication does.
 type PushOptions struct {
-	Selectors                  []Selector
 	ClusterLabel, ReplicaLabel string
 	MaxSeries                  int
 	// Failover is how long an elected replica may be silent before another takes over; 0 is 90 s. It must be longer
@@ -58,8 +56,8 @@ func (c *PushCounts) add(result string, n int) {
 }
 
 // pusher turns remote_write requests into batches for the models: each sample dated to the step at or after it, as a
-// range query reads it, so pushed values line up with those the warm start read; one replica of each cluster; the
-// selected series only, at most MaxSeries; each series' steps in order; and a histogram's or summary's _sum and _count
+// range query reads it, so pushed values line up with history read from the metrics store; one replica of each
+// cluster; at most MaxSeries series; each series' steps in order; and a histogram's or summary's _sum and _count
 // of a step put together, as the models' mean needs both and Prometheus sends them on different shards. It knows a
 // series by a hash of its labels, read straight from the request, and builds a labels map only for samples it takes.
 type pusher struct {
@@ -69,8 +67,8 @@ type pusher struct {
 	seeds [2]maphash.Seed
 	// elected is each cluster's replica and when it was last heard.
 	elected map[string]*replica
-	// series is each pushed series' state, by identity; taken, how many of them are selected. Series silent past forget
-	// are forgotten.
+	// series is each pushed series' state, by identity; taken, how many there are. Series silent past forget are
+	// forgotten.
 	series map[identity]pushedState
 	taken  int
 	// halves are the _sum and _count samples waiting for the other half of their step, by mean and step; paired, the
@@ -87,10 +85,9 @@ type pusher struct {
 // is beyond reckoning at any number of series.
 type identity [2]uint64
 
-// pushedState is a pushed series' newest step taken, or, for a series no selector matches, when it was last seen.
+// pushedState is a pushed series' newest step taken.
 type pushedState struct {
-	last     instant
-	selected bool
+	last instant
 }
 
 type replica struct {
@@ -146,22 +143,12 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 		id := p.identify(ls, "")
 		st, known := p.series[id]
 		var labels map[string]string
-		switch {
-		case known && !st.selected:
-			p.series[id] = pushedState{last: instantOf(now)}
-			c.add(PushNotSelected, len(rs.Samples))
-			continue
-		case !known:
-			labels = p.labels(ls)
-			if !p.selected(labels) {
-				p.series[id] = pushedState{last: instantOf(now)}
-				c.add(PushNotSelected, len(rs.Samples))
-				continue
-			}
+		if !known {
 			if p.o.MaxSeries > 0 && p.taken >= p.o.MaxSeries {
 				c.add(PushOverCap, len(rs.Samples))
 				continue
 			}
+			labels = p.labels(ls)
 		}
 		last := st.last
 		var points []query.Point
@@ -190,7 +177,7 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 		if _, had := p.series[id]; !had {
 			p.taken++
 		}
-		p.series[id] = pushedState{last: last, selected: true}
+		p.series[id] = pushedState{last: last}
 		if len(points) == 0 {
 			continue
 		}
@@ -328,15 +315,6 @@ func (p *pusher) fromElected(now time.Time, ls []remotewrite.Label, c *PushCount
 	return false
 }
 
-func (p *pusher) selected(labels map[string]string) bool {
-	for _, s := range p.o.Selectors {
-		if s.Matches(labels) {
-			return true
-		}
-	}
-	return len(p.o.Selectors) == 0
-}
-
 // pair holds a _sum's or _count's points until the other half of each step comes, and returns the steps both have.
 func (p *pusher) pair(now time.Time, e entry, ty typing, mean identity) []entry {
 	var out []entry
@@ -407,9 +385,7 @@ func (p *pusher) sweep(now time.Time) {
 	for id, st := range p.series {
 		if time.Duration(ni-st.last) > forget {
 			delete(p.series, id)
-			if st.selected {
-				p.taken--
-			}
+			p.taken--
 		}
 	}
 	for k, r := range p.elected {

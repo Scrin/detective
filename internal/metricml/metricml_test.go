@@ -621,31 +621,37 @@ func TestTiers(t *testing.T) {
 	}
 }
 
-// TestLive warms up on two and a half days of history, then evaluates minute by minute through a fault on h1: a
-// join-only signal opens at the fault, is promoted once it's lasted, and closes after it.
+// pull feeds l what src has at the step at, as Prometheus would push it, and steps the tiers to it.
+func pull(t *testing.T, l *Live, src Ranger, sel string, at time.Time) Result {
+	t.Helper()
+	ss, err := src.Range(t.Context(), sel, at, at, l.step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Feed(ss)
+	return l.StepTo(at)
+}
+
+// TestLive is fed two and a half days of history, then a sample a minute through a fault on h1: a join-only signal
+// opens at the fault, is promoted once it's lasted, and closes after it.
 func TestLive(t *testing.T) {
 	fault := t0.Add(56 * time.Hour)
 	open := DefaultRollup()
 	open.EscapeAfter, open.EscapeRatio, open.Hold = 30*time.Minute, 2, 5*time.Minute
-	l, err := NewLive(world{fault: fault}, LiveOptions{
-		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 2 * time.Hour, Config: DefaultConfig(), Mapping: compose(),
-		Tiers: NewTiers(DefaultRollup(), open, 10),
-	})
+	l, err := NewLive(LiveOptions{Step: time.Minute, Config: DefaultConfig(), Mapping: compose(), Tiers: NewTiers(DefaultRollup(), open, 10)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Warm(t.Context(), t0, fault.Add(-time.Hour)); err != nil {
+	src := world{fault: fault}
+	if err := l.FeedHistory(t.Context(), src, []string{`{job="app"}`}, t0, fault.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if tot := l.Totals(); tot.Series != 2 || tot.Models < 2*16 {
-		t.Fatalf("after the warm start: %+v, want both series with nearly full rings", tot)
+		t.Fatalf("after the history: %+v, want both series with nearly full rings", tot)
 	}
 	var opened, closed []detect.Signal
 	for at := fault.Add(-time.Hour + time.Minute); !at.After(fault.Add(4 * time.Hour)); at = at.Add(time.Minute) {
-		res, err := l.Evaluate(t.Context(), at)
-		if err != nil {
-			t.Fatal(err)
-		}
+		res := pull(t, l, src, `{job="app"}`, at)
 		opened, closed = append(opened, res.Opened...), append(closed, res.Closed...)
 	}
 	if len(opened) != 2 || !opened[0].JoinOnly || opened[1].JoinOnly || opened[0].Key() != opened[1].Key() || opened[0].Entity.Scope.Value != "h1" ||
@@ -895,7 +901,7 @@ func TestRestoreRecordsOnce(t *testing.T) {
 	b := New(cfg, compose(), nil)
 	b.Restore(saved, ended, stop)
 	run(b, labels, stop.Add(-cfg.TrainWindow), stop, fault(t0.Add(57*time.Hour)), nil)
-	// h2 wasn't restored: it learns from the whole warm start, and records its intervals, which nothing saved.
+	// h2 wasn't restored: it learns from all of its history, and records its intervals, which nothing saved.
 	h2 := gauge("h2")
 	run(b, h2, t0, stop, func(at time.Time) float64 {
 		if !at.Before(t0.Add(57*time.Hour)) && at.Before(t0.Add(57*time.Hour+30*time.Minute)) {
@@ -911,7 +917,7 @@ func TestRestoreRecordsOnce(t *testing.T) {
 		}
 	}
 	if len(again) == 0 || again[len(again)-1].Key != labelKey(h2, "queue_depth") || len(b.series[key].intervals) != 1 {
-		t.Errorf("after the warm start: %+v to save, h1 with %d in memory; want h2's fault, and h1's one restored", again, len(b.series[key].intervals))
+		t.Errorf("after the history: %+v to save, h1 with %d in memory; want h2's fault, and h1's one restored", again, len(b.series[key].intervals))
 	}
 	run(b, labels, stop, stop.Add(time.Hour), fault(stop.Add(10*time.Minute)), nil)
 	if _, ivs := b.Checkpoint(false); len(ivs) != 1 || !ivs[0].From.After(stop) {
@@ -1085,5 +1091,88 @@ func TestAutopilot(t *testing.T) {
 	}
 	if j := pick(64 * time.Second); j.Why != "tour" {
 		t.Errorf("none lit: %s %s, want a tour", j.Labels["host"], j.Why)
+	}
+}
+
+// TestPositions: a detector restored from a stop's checkpoint and positions scores the next samples exactly as the
+// one that went on without stopping, until the next training, which learns from a shorter window; restored without
+// the positions, its runs start again, unscored for their first samples; a position of another format, or without its
+// series, is left out.
+func TestPositions(t *testing.T) {
+	cfg := DefaultConfig()
+	d := New(cfg, compose(), nil)
+	hosts := []string{"h1", "h2"}
+	value := daily
+	end := t0.Add(60 * time.Hour)
+	for _, h := range hosts {
+		run(d, gauge(h), t0, end, func(at time.Time) float64 { return value(h, at) }, nil)
+	}
+	// The next training of either series: compared up to it.
+	nextTrain := func() time.Time {
+		next := forever
+		for _, s := range d.series {
+			if n := s.lastTrain.asTime().Add(cfg.TrainEvery); n.Before(next) {
+				next = n
+			}
+		}
+		return next
+	}
+	for nextTrain().Sub(end) < 40*time.Minute {
+		for _, h := range hosts {
+			run(d, gauge(h), end, end.Add(time.Hour), func(at time.Time) float64 { return value(h, at) }, nil)
+		}
+		end = end.Add(time.Hour)
+	}
+	saved, ended := d.Checkpoint(true)
+	ps := d.Positions()
+	restore := func(positions []Position) (*Detector, int) {
+		r := New(cfg, compose(), nil)
+		if n := r.Restore(saved, ended, end); n != len(hosts) {
+			t.Fatalf("restored %d series, want %d", n, len(hosts))
+		}
+		return r, r.Resume(positions)
+	}
+	resumed, n := restore(ps)
+	if n != len(hosts) {
+		t.Fatalf("resumed %d series, want %d", n, len(hosts))
+	}
+	cold, _ := restore(nil)
+
+	// h1 steps up 15 minutes in, so the verdicts have bits to agree on.
+	value = func(h string, at time.Time) float64 {
+		if h == "h1" && !at.Before(end.Add(15*time.Minute)) {
+			return daily(h, at) + 300
+		}
+		return daily(h, at)
+	}
+	stop := nextTrain()
+	lit := false
+	for at := end; at.Before(stop); at = at.Add(time.Minute) {
+		for _, h := range hosts {
+			batch := []query.Series{{Labels: gauge(h), Points: []query.Point{{T: at, V: value(h, at)}}}}
+			for _, x := range []*Detector{d, resumed, cold} {
+				x.Ingest(batch)
+			}
+		}
+		for _, h := range hosts {
+			key := labelKey(gauge(h), "queue_depth")
+			want, got, c := d.series[key], resumed.series[key], cold.series[key]
+			if got.last != want.last || got.state != want.state || got.tapeKM != want.tapeKM || got.tapeLV != want.tapeLV {
+				t.Fatalf("%s at %s: resumed %+v %+v, want %+v %+v as without a stop", h, at, got.last, got.state, want.last, want.state)
+			}
+			lit = lit || want.last.kmeans || want.last.level
+			if since := at.Sub(end) / time.Minute; since < history-1 && c.last.scored {
+				t.Fatalf("%s at %s: scored without its position, %d samples in", h, at, since+1)
+			}
+		}
+	}
+	if !lit {
+		t.Error("nothing lit: the comparison saw no bits")
+	}
+
+	// A position of another format, and one without its series, are left out.
+	odd := []Position{{Key: ps[0].Key, Data: append([]byte{99}, ps[0].Data[1:]...)}, {Key: "no such series", Data: ps[1].Data}}
+	if _, n := restore(odd); n != 0 {
+		t.Errorf("put back %d odd positions, want none", n)
 	}
 }

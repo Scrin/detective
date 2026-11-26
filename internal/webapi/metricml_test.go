@@ -73,27 +73,29 @@ func (v liveViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	return j, nil
 }
 
-// TestMetricMLViews writes the displays' golden files from real models: warmed up on two and a half days of two
+// TestMetricMLViews writes the displays' golden files from real models: fed two and a half days of two
 // hosts, then a few minutes into a fault on the first.
 func TestMetricMLViews(t *testing.T) {
 	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 	fault := t0.Add(56 * time.Hour)
-	l, err := metricml.NewLive(stack{t0: t0, fault: fault}, metricml.LiveOptions{
-		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 6 * time.Hour, Config: metricml.DefaultConfig(),
-		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
-		Tiers:   metricml.NewTiers(metricml.DefaultRollup(), metricml.DefaultRollup(), 10),
+	now := fault.Add(-30 * time.Minute)
+	l, err := metricml.NewLive(metricml.LiveOptions{
+		Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
+		Tiers: metricml.NewTiers(metricml.DefaultRollup(), metricml.DefaultRollup(), 10), Now: func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Warm(t.Context(), t0, fault.Add(-30*time.Minute)); err != nil {
+	src, sel := stack{t0: t0, fault: fault}, []string{`{job="app"}`}
+	if err := l.FeedHistory(t.Context(), src, sel, t0, now); err != nil {
 		t.Fatal(err)
 	}
-	for at := fault.Add(-29 * time.Minute); !at.After(fault.Add(4 * time.Minute)); at = at.Add(time.Minute) {
-		if _, err := l.Evaluate(t.Context(), at); err != nil {
+	for now = fault.Add(-29 * time.Minute); !now.After(fault.Add(4 * time.Minute)); now = now.Add(time.Minute) {
+		if _, err := l.FeedTo(t.Context(), src, sel, now); err != nil {
 			t.Fatal(err)
 		}
 	}
+	now = fault.Add(4 * time.Minute)
 	api := &webapi.API{}
 	if _, err := api.MetricMLWall(-1); !errors.Is(err, server.ErrUnavailable) {
 		t.Errorf("without the models: %v, want unavailable", err)

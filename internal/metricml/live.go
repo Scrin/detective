@@ -11,55 +11,46 @@ import (
 	"github.com/Scrin/detective/internal/query"
 )
 
-// Live runs the models over a metrics store as Detective's loop does: Warm reads history at a start, so the models
-// are ready in minutes, then each Evaluate reads the samples since the last and steps the tiers through them. With
-// Push set, samples are pushed instead, by remote_write: Take reads a request, Feed gives its samples to the models
-// as they come, and StepTo steps the tiers each evaluation; the store is read only by Warm.
+// Live runs the models as Detective's loop does, on the samples pushed to it by remote_write: Take reads a request,
+// Feed gives its samples to the models as they come, and StepTo steps the tiers each evaluation. It reads no metrics
+// store: a start restores what an earlier run saved (Restore, Resume).
 type Live struct {
-	d         *Detector
-	src       Ranger
-	selectors []string
-	step      time.Duration
-	chunk     time.Duration
-	tiers     *Tiers
-	// read is the newest step read, or the tiers stepped to.
+	d     *Detector
+	step  time.Duration
+	tiers *Tiers
+	// read is the newest step the tiers stepped to.
 	read time.Time
 	push *pusher
 	now  func() time.Time
 }
 
-// LiveOptions are what a Live reads and how it raises signals.
+// LiveOptions are how a Live takes its samples and raises signals.
 type LiveOptions struct {
-	Selectors []string
-	// Step is the scrape interval the series are read at; Chunk, how much history one query reads.
-	Step, Chunk time.Duration
-	Config      Config
-	Mapping     inventory.Mapping
-	Types       map[string]string
-	Tiers       *Tiers
-	// Push takes the samples by remote_write rather than reading the store each evaluation; Now is the clock, for the
-	// displays, which with push show the models as they stand.
-	Push *PushOptions
-	Now  func() time.Time
+	// Step is the evaluation step: the tiers step by it, and pushed samples are put on it.
+	Step    time.Duration
+	Config  Config
+	Mapping inventory.Mapping
+	Types   map[string]string
+	Tiers   *Tiers
+	Push    PushOptions
+	// Now is the clock the displays show the models at.
+	Now func() time.Time
 }
 
-// NewLive returns a Live reading src.
-func NewLive(src Ranger, o LiveOptions) (*Live, error) {
-	if o.Step <= 0 || o.Chunk < o.Step || len(o.Selectors) == 0 || o.Tiers == nil {
-		return nil, fmt.Errorf("metricml: live models need selectors, tiers, a step, and a chunk of at least a step")
+// catchUp is the most an evaluation steps the tiers through after a pause: the newest of it.
+const catchUp = 6 * time.Hour
+
+// NewLive returns a Live.
+func NewLive(o LiveOptions) (*Live, error) {
+	if o.Step <= 0 || o.Tiers == nil {
+		return nil, fmt.Errorf("metricml: live models need tiers and a step")
 	}
-	l := &Live{d: New(o.Config, o.Mapping, o.Types), src: src, selectors: o.Selectors, step: o.Step, chunk: o.Chunk, tiers: o.Tiers, now: o.Now}
-	if o.Push != nil {
-		l.push = newPusher(*o.Push, o.Step, o.Types)
-	}
+	l := &Live{d: New(o.Config, o.Mapping, o.Types), step: o.Step, tiers: o.Tiers, push: newPusher(o.Push, o.Step, o.Types), now: o.Now}
 	if l.now == nil {
 		l.now = time.Now
 	}
 	return l, nil
 }
-
-// Pushing reports whether the samples are pushed, not read.
-func (l *Live) Pushing() bool { return l.push != nil }
 
 // Take reads a remote_write request that came at now into a batch to Feed, and counts what it did with each sample.
 // It doesn't touch the models, so it may run while they're read; it's not safe for concurrent use with itself or
@@ -76,12 +67,7 @@ func (l *Live) LetGo(now time.Time) ([]query.Series, PushCounts) {
 }
 
 // PushSeries is how many pushed series are taken now.
-func (l *Live) PushSeries() int {
-	if l.push == nil {
-		return 0
-	}
-	return l.push.taken
-}
+func (l *Live) PushSeries() int { return l.push.taken }
 
 // Feed gives a batch from Take to the models.
 func (l *Live) Feed(batch []query.Series) {
@@ -90,9 +76,9 @@ func (l *Live) Feed(batch []query.Series) {
 	}
 }
 
-// StepTo steps the tiers to to, a step at a time since the last, on the models as they stand: with push, the
-// samples are fed as they come, and the evaluation only raises the signals. After a long pause it steps at most a
-// chunk, the newest.
+// StepTo steps the tiers to to, a step at a time since the last, on the models as they stand: the samples are fed as
+// they come, and the evaluation only raises the signals. The first steps only to; after a long pause it steps at
+// most catchUp, the newest.
 func (l *Live) StepTo(to time.Time) Result {
 	var res Result
 	end := to.Truncate(l.step)
@@ -100,8 +86,11 @@ func (l *Live) StepTo(to time.Time) Result {
 		return res
 	}
 	start := l.read.Add(l.step)
-	if l.read.IsZero() || end.Sub(start) > l.chunk {
-		start = end.Add(-l.chunk + l.step)
+	switch {
+	case l.read.IsZero():
+		start = end
+	case end.Sub(start) > catchUp:
+		start = end.Add(-catchUp + l.step)
 	}
 	for t := start; !t.After(end); t = t.Add(l.step) {
 		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
@@ -112,22 +101,18 @@ func (l *Live) StepTo(to time.Time) Result {
 	return res
 }
 
-// at is the time the displays show the models at: the newest step read, or with push, now.
-func (l *Live) at() time.Time {
-	if l.push != nil {
-		return l.now()
-	}
-	return l.read
-}
+// historyChunk is the most one of FeedHistory's queries reads.
+const historyChunk = 6 * time.Hour
 
-// Warm reads from from to to and feeds it to the models, without signals: each series' samples in one go, since
-// nothing is grouped until the end. It's meant for a start, before the first Evaluate.
-func (l *Live) Warm(ctx context.Context, from, to time.Time) error {
+// FeedHistory reads the series selectors pick from src, from from to to, and feeds them to the models as if they
+// had been pushed then, without signals; the tiers then step from to. It's for the scenarios and tests, which have a
+// synthetic metrics store but no Prometheus to push from.
+func (l *Live) FeedHistory(ctx context.Context, src Ranger, selectors []string, from, to time.Time) error {
 	from, to = from.Truncate(l.step), to.Truncate(l.step)
-	o := ReplayOptions{Selectors: l.selectors, From: from, To: to, Step: l.step, Chunk: l.chunk}
+	o := ReplayOptions{Selectors: selectors, From: from, To: to, Step: l.step, Chunk: historyChunk}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	for c := range readAhead(ctx, l.src, o) {
+	for c := range readAhead(ctx, src, o) {
 		if c.err != nil {
 			return c.err
 		}
@@ -140,84 +125,60 @@ func (l *Live) Warm(ctx context.Context, from, to time.Time) error {
 	return nil
 }
 
-// Result is one evaluation's signals.
-type Result struct {
-	Opened, Closed []detect.Signal
-}
-
-// Evaluate reads the samples after the last read up to to, a step at a time as the replay does, and returns the
-// signals that opened and closed. After a long pause it reads at most a chunk, the newest.
-func (l *Live) Evaluate(ctx context.Context, to time.Time) (Result, error) {
-	b, err := l.Read(ctx, to)
-	if err != nil {
-		return Result{}, err
-	}
-	return l.Apply(b), nil
-}
-
-// Batch is the samples one evaluation read, to apply.
-type Batch struct {
-	start, end time.Time
-	series     []query.Series
-}
-
-// Read reads the samples after the last read up to to. It changes nothing, so it may run while the views are read;
-// Apply then takes them in.
-func (l *Live) Read(ctx context.Context, to time.Time) (Batch, error) {
+// FeedTo reads the samples selectors pick from src after the tiers' last step up to to, and feeds them a step at a
+// time, stepping the tiers after each, as pushes a step apart and an evaluation each step would. It's for the
+// scenarios and tests; after a long pause it reads at most catchUp, the newest.
+func (l *Live) FeedTo(ctx context.Context, src Ranger, selectors []string, to time.Time) (Result, error) {
+	var res Result
 	end := to.Truncate(l.step)
 	if !end.After(l.read) {
-		return Batch{}, nil
+		return res, nil
 	}
 	start := l.read.Add(l.step)
-	if l.read.IsZero() || end.Sub(start) > l.chunk {
-		start = end.Add(-l.chunk + l.step)
+	if l.read.IsZero() || end.Sub(start) > catchUp {
+		start = end.Add(-catchUp + l.step)
 	}
-	b := Batch{start: start, end: end}
-	for _, sel := range l.selectors {
-		ss, err := l.src.Range(ctx, sel, start, end, l.step)
+	var batch []query.Series
+	for _, sel := range selectors {
+		ss, err := src.Range(ctx, sel, start, end, l.step)
 		if err != nil {
-			return Batch{}, fmt.Errorf("metricml: reading %s: %w", sel, err)
+			return res, fmt.Errorf("metricml: reading %s: %w", sel, err)
 		}
-		b.series = append(b.series, ss...)
+		batch = append(batch, ss...)
 	}
-	return b, nil
-}
-
-// Apply feeds a batch to the models a step at a time, and returns the signals that opened and closed.
-func (l *Live) Apply(b Batch) Result {
-	var res Result
-	if b.end.IsZero() {
-		return res
-	}
-	feeds := l.d.prepare(b.series)
-	for t := b.start; !t.After(b.end); t = t.Add(l.step) {
+	feeds := l.d.prepare(batch)
+	for t := start; !t.After(end); t = t.Add(l.step) {
 		l.d.feedUntil(feeds, t)
 		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
 		res.Opened = append(res.Opened, opened...)
 		res.Closed = append(res.Closed, closed...)
 	}
-	l.read = b.end
-	return res
+	l.read = end
+	return res, nil
 }
 
-// Wall returns the LED wall as of the newest step read: its frame, and its layout when version isn't the current
-// one.
+// Result is one evaluation's signals.
+type Result struct {
+	Opened, Closed []detect.Signal
+}
+
+// Wall returns the LED wall now: its frame, and its layout when version isn't the current one.
 func (l *Live) Wall(version int) WallView {
 	open := []WallSignal{}
 	for _, s := range l.tiers.Active() {
 		open = append(open, WallSignal{Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
 	}
-	return l.d.Wall(l.at(), version, open)
+	return l.d.Wall(l.now(), version, open)
 }
 
-// Overview returns the models at a glance, as of the newest step read: see Detector.Overview.
-func (l *Live) Overview() OverviewView { return l.d.Overview(l.at()) }
+// Overview returns the models at a glance, now: see Detector.Overview.
+func (l *Live) Overview() OverviewView { return l.d.Overview(l.now()) }
 
 // SeriesDetail returns the series with key in detail: see Detector.SeriesDetail.
 func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
 
-// Jury returns the jury on the series at pixel in the layout version, or one autopilot picks: see Detector.Jury.
-func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.at(), pin) }
+// Jury returns the jury on the series pinned, or one autopilot picks: see Detector.Jury.
+func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.now(), pin) }
 
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
@@ -226,12 +187,18 @@ func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
 // Detector.Checkpoint.
 func (l *Live) Checkpoint(all bool) ([]Saved, []Ended) { return l.d.Checkpoint(all) }
 
-// Restore puts back saved states before the warm start: see Detector.Restore.
+// Restore puts back saved states before anything is fed: see Detector.Restore.
 func (l *Live) Restore(saved []Saved, ended []Ended, through time.Time) int {
 	return l.d.Restore(saved, ended, through)
 }
 
-// Through is how far the models have read: what a checkpoint taken now covers.
+// Positions returns where every series stands, to save at a stop: see Detector.Positions.
+func (l *Live) Positions() []Position { return l.d.Positions() }
+
+// Resume puts back where the series stood at the stop that saved ps, after Restore: see Detector.Resume.
+func (l *Live) Resume(ps []Position) int { return l.d.Resume(ps) }
+
+// Through is how far the tiers have stepped: what a checkpoint taken now covers.
 func (l *Live) Through() time.Time { return l.read }
 
 // Totals counts the series and models, and what they've done.

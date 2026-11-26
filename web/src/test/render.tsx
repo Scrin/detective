@@ -145,11 +145,9 @@ export const fixtures = {
       },
       logged: { INFO: 40, NOTICE: 2 },
       metricml: {
-        ready: true,
-        warm_started: '2026-11-06T09:00:05Z',
-        warm_hours: 6.5,
-        warm_seconds: 41,
+        started: '2026-11-06T09:00:05Z',
         restored: 15200,
+        resumed: 15100,
         series: 15600,
         models: 263000,
         anomalous: 12,

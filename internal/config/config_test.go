@@ -168,8 +168,11 @@ func TestParseErrors(t *testing.T) {
 		{"a rule's bad end", "suppress: [{ name: x, template: 1, action: quiet, until: soon, reason: r }]\n", `x: until "soon"`},
 		{"a rule's bad regexp", "suppress: [{ name: x, template: 1, entity: { host: '=~(' }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: entity.host"},
 		{"two rules of one name", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31, reason: r }, { name: x, template: 2, action: quiet, until: 2026-12-31, reason: r }]\n", "x: the name is used twice"},
-		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
-		{"no failover", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}'], push: { enabled: true, failover: 0s } }\n", "push.failover must be positive"},
+		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
+		{"no failover", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, push: { failover: 0s } }\n", "push.failover must be positive"},
+		{"selectors, gone", "metricml: { enabled: true, selectors: ['{job=\"node\"}'] }\n", "metricml.selectors is gone: the learned models take every series pushed"},
+		{"warm_start, gone", "metricml: { enabled: true, warm_start: 54h }\n", "metricml.warm_start is gone: a start reads no history"},
+		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := config.Parse([]byte(tc.yaml), ".")
@@ -182,7 +185,7 @@ func TestParseErrors(t *testing.T) {
 
 // The learned models' intervals stay 30 days unless the configuration says otherwise, and 0 keeps them for good.
 func TestMetricMLKeepIntervals(t *testing.T) {
-	const base = "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, selectors: ['{job=\"node\"}']%s }\n"
+	const base = "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true%s }\n"
 	for _, tc := range []struct {
 		extra string
 		want  time.Duration

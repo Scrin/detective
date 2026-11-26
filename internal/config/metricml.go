@@ -9,18 +9,13 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-// MetricML is the learned models of metric series (internal/metricml): which series they learn, how much history a
-// start reads, and when their anomalous series make signals. Off by default.
+// MetricML is the learned models of metric series (internal/metricml): how they take the series pushed to them, and
+// when their anomalous series make signals. Off by default. On, every series Prometheus's remote_write sends to the
+// server's /api/v1/write is modelled: what's sent is chosen on Prometheus's side, by write_relabel_configs.
 type MetricML struct {
 	Enabled bool `yaml:"enabled"`
-	// Selectors pick the series, read from the metrics store each evaluation, such as {job="docker-stats"}; with
-	// Push, the pushed series taken, and those the warm start reads.
-	Selectors []string `yaml:"selectors"`
-	// Push takes the series by Prometheus's remote_write, on the server's /api/v1/write, instead of reading the store
-	// each evaluation.
+	// Push is how the pushed series are taken.
 	Push MetricMLPush `yaml:"push"`
-	// WarmStart is how much history a start reads, so the models are ready in minutes, not days.
-	WarmStart model.Duration `yaml:"warm_start"`
 	// Join is when an entity's anomalous series of one family make a signal that joins other detectors' candidates,
 	// as evidence; Open, when that signal may open a candidate of its own.
 	Join MetricMLConditions `yaml:"join"`
@@ -38,12 +33,11 @@ type MetricML struct {
 	KeepIntervals model.Duration `yaml:"keep_intervals"`
 }
 
-// MetricMLPush is how the learned models take pushed series: whether they do, the labels telling the replicas of an
-// HA pair apart (the replica's samples are taken from one replica of each cluster, and the replica label left out of
-// the series, as the metrics store's HA deduplication does), how long the taken replica may be silent before
-// another's are taken, and how many series at most.
+// MetricMLPush is how the learned models take pushed series: the labels telling the replicas of an HA pair apart
+// (the replica's samples are taken from one replica of each cluster, and the replica label left out of the series, as
+// the metrics store's HA deduplication does), how long the taken replica may be silent before another's are taken,
+// and how many series at most.
 type MetricMLPush struct {
-	Enabled      bool           `yaml:"enabled"`
 	ClusterLabel string         `yaml:"cluster_label"`
 	ReplicaLabel string         `yaml:"replica_label"`
 	Failover     model.Duration `yaml:"failover"`
@@ -66,11 +60,10 @@ type MetricMLConditions struct {
 	Hold           model.Duration `yaml:"hold"`
 }
 
-// DefaultMetricML returns the defaults: off; on, a warm start of the models' memory (18 models trained every 3 hours);
-// signals that join at L0's default rollup; signals that open their own candidate at its strict one, at most 10 a day.
+// DefaultMetricML returns the defaults: off; on, signals that join at L0's default rollup, and signals that open their
+// own candidate at its strict one, at most 10 a day.
 func DefaultMetricML() MetricML {
 	return MetricML{
-		WarmStart: model.Duration(54 * time.Hour),
 		Join: MetricMLConditions{
 			Share: 0.3, MinAnomalous: 2, SustainedFor: model.Duration(10 * time.Minute), SustainedRatio: 4,
 			Established: model.Duration(24 * time.Hour),
@@ -86,11 +79,36 @@ func DefaultMetricML() MetricML {
 	}
 }
 
+// removedMetricML are the keys earlier versions had, each with what replaces it: strict decoding alone would only
+// call them unknown.
+var removedMetricML = []struct{ key, why string }{
+	{"selectors", "the learned models take every series pushed to /api/v1/write; choose the series in Prometheus's " +
+		"write_relabel_configs, and take selectors out"},
+	{"warm_start", "a start reads no history: the models an earlier run saved are restored, and history is read only " +
+		"for series new to Detective; take warm_start out"},
+	{"push.enabled", "with enabled, the learned models always take pushes; take push.enabled out"},
+}
+
+func (m *MetricML) UnmarshalYAML(unmarshal func(any) error) error {
+	var keys map[string]any
+	if err := unmarshal(&keys); err == nil {
+		push, _ := keys["push"].(map[string]any)
+		for _, r := range removedMetricML {
+			_, here := keys[r.key]
+			if name, ok := strings.CutPrefix(r.key, "push."); ok {
+				_, here = push[name]
+			}
+			if here {
+				return fmt.Errorf("metricml.%s is gone: %s", r.key, r.why)
+			}
+		}
+	}
+	type plain MetricML
+	return unmarshal((*plain)(m))
+}
+
 func (m *MetricML) validate() error {
 	if !m.Enabled {
-		if m.Push.Enabled {
-			return errors.New("push.enabled needs enabled: the pushed series go to the learned models")
-		}
 		return nil
 	}
 	var errs []error
@@ -102,17 +120,6 @@ func (m *MetricML) validate() error {
 	}
 	if m.Push.Failover <= 0 {
 		errs = append(errs, errors.New("push.failover must be positive, such as 90s: longer than a replica's longest silence between requests"))
-	}
-	if len(m.Selectors) == 0 {
-		errs = append(errs, errors.New("selectors: at least one is needed, such as '{job=\"node-exporter\"}'"))
-	}
-	for _, s := range m.Selectors {
-		if strings.TrimSpace(s) == "" || !PlainSelector(s) {
-			errs = append(errs, fmt.Errorf("selectors: %q isn't a series selector such as {job=\"node\"}: the models take raw samples, so no functions or ranges", s))
-		}
-	}
-	if m.WarmStart < 0 {
-		errs = append(errs, errors.New("warm_start must not be negative"))
 	}
 	errs = append(errs, m.Join.validate("join"), m.Open.validate("open"))
 	if m.CloseAfter <= 0 {

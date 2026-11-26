@@ -125,7 +125,7 @@ type chunk struct {
 	err        error
 }
 
-// sliceBudget is how many points one slice of history may hold, all its series together. The warm start and a replay
+// sliceBudget is how many points one slice of history may hold, all its series together. FeedHistory and a replay
 // read history a slice at a time, every series' stretch of it, and read the next while they feed one, so they hold
 // two at most: about 64 MB of points each, whatever the number of series. With few series a slice is the chunk; with
 // many, fewer hours. The first slice is an hour at most, to count the series.

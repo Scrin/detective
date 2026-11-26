@@ -34,8 +34,6 @@ const (
 	ProblemPlainCredential      = "plain_credential" //nolint:gosec // a kind of problem, not a credential
 	ProblemSignalSkipped        = "signal_skipped"
 	ProblemMetricMLSlow         = "metricml_slow"
-	ProblemMetricMLWarming      = "metricml_warming"
-	ProblemMetricMLWarmFailed   = "metricml_warm_start_failed"
 	ProblemMetricMLPushSilent   = "metricml_push_silent"
 	ProblemMemoryHigh           = "memory_high"
 )

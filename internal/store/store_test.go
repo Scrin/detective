@@ -576,3 +576,27 @@ func TestMetricML(t *testing.T) {
 		t.Errorf("intervals left %+v: want the newer one", left)
 	}
 }
+
+// TestMetricMLPositions: the positions saved at a stop replace those of an earlier one, and a start takes them once,
+// with when they were taken; after that there are none, as after a crash.
+func TestMetricMLPositions(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	if ps, _, ok, err := s.TakeMetricMLPositions(ctx); err != nil || ok || len(ps) != 0 {
+		t.Fatalf("before any stop: %+v %v %v, want none", ps, ok, err)
+	}
+	if err := s.SaveMetricMLPositions(ctx, []store.MetricMLPosition{{Key: "a", Data: []byte{1}}, {Key: "b", Data: []byte{2}}}, t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveMetricMLPositions(ctx, []store.MetricMLPosition{{Key: "a", Data: []byte{3}}}, t0); err != nil {
+		t.Fatal(err)
+	}
+	ps, at, ok, err := s.TakeMetricMLPositions(ctx)
+	if err != nil || !ok || !at.Equal(t0) || len(ps) != 1 || ps[0].Key != "a" || string(ps[0].Data) != "\x03" {
+		t.Fatalf("taken %+v at %s (%v, %v): want the last stop's alone", ps, at, ok, err)
+	}
+	if ps, _, ok, err := s.TakeMetricMLPositions(ctx); err != nil || ok || len(ps) != 0 {
+		t.Errorf("taken again: %+v %v %v, want none", ps, ok, err)
+	}
+}

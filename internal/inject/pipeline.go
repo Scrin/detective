@@ -30,12 +30,12 @@ type MetricML struct {
 	Cap        int
 }
 
-// warmStart is the history the learned models read before `from`: what they remember.
-const warmStart = 54 * time.Hour
+// mlHistory is the history the learned models are fed before `from`: what they remember, as a full ring's worth.
+const mlHistory = 54 * time.Hour
 
 // Pipeline runs the detectors, the log intake and the correlator over w from `from` to `to`, a day at a time, as a
 // backtest does over real history. Log templates are learned from seed before `from`. With ml, the learned models
-// run too, after a warm start on the history before `from`.
+// run too, fed the world's samples a step at a time as pushes would, after the history before `from`.
 func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping inventory.Mapping, signals []config.Signal, scopes []config.Scope, from, to time.Time, seed time.Duration, ml *MetricML) (Outcome, error) {
 	signals = append(signals, detect.ScopeSignals(scopes)...)
 	engine := detect.New(set, detect.Sources{Metrics: w, Logs: w}, mapping, signals, nil)
@@ -49,14 +49,13 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 	var live *metricml.Live
 	if ml != nil {
 		var err error
-		live, err = metricml.NewLive(named{w}, metricml.LiveOptions{
-			Selectors: ml.Metrics, Step: time.Minute, Chunk: 6 * time.Hour, Config: metricml.DefaultConfig(), Mapping: mapping,
-			Tiers: metricml.NewTiers(ml.Join, ml.Open, ml.Cap),
+		live, err = metricml.NewLive(metricml.LiveOptions{
+			Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: mapping, Tiers: metricml.NewTiers(ml.Join, ml.Open, ml.Cap),
 		})
 		if err != nil {
 			return Outcome{}, err
 		}
-		if err := live.Warm(ctx, from.Add(-warmStart), from); err != nil {
+		if err := live.FeedHistory(ctx, named{w}, ml.Metrics, from.Add(-mlHistory), from); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -76,7 +75,7 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			res.Errors = append(res.Errors, lr.Errors...)
 		}
 		if live != nil {
-			mr, err := live.Evaluate(ctx, next)
+			mr, err := live.FeedTo(ctx, named{w}, ml.Metrics, next)
 			if err != nil {
 				return out, err
 			}

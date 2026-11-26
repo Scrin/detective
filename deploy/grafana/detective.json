@@ -6195,7 +6195,7 @@
     {
       "type": "stat",
       "title": "Ready",
-      "description": "Whether the learned models' warm start has finished and they evaluate.",
+      "description": "Whether the learned models are set up and take pushes.",
       "id": 89,
       "datasource": {
         "type": "prometheus",
@@ -6245,7 +6245,7 @@
               "type": "value",
               "options": {
                 "0": {
-                  "text": "warming up"
+                  "text": "starting"
                 },
                 "1": {
                   "text": "yes"
@@ -6274,7 +6274,7 @@
     {
       "type": "stat",
       "title": "Series modelled",
-      "description": "Series the selectors in metricml.selectors match, each with its own models.",
+      "description": "Series the learned models take, each with its own models: those Prometheus sends them.",
       "id": 90,
       "datasource": {
         "type": "prometheus",
@@ -6459,8 +6459,8 @@
     },
     {
       "type": "stat",
-      "title": "Warm start",
-      "description": "How long the last start's warm start took: reading history and learning from it.",
+      "title": "Resumed at start",
+      "description": "Series the last start put back where they stood at the stop before it, their runs going on: 0 after a crash.",
       "id": 93,
       "datasource": {
         "type": "prometheus",
@@ -6478,7 +6478,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(detective_metricml_warm_start_seconds{job=\"$job\", instance=~\"$instance\"})",
+          "expr": "sum(detective_metricml_resumed_series{job=\"$job\", instance=~\"$instance\"})",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -6487,7 +6487,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "none",
           "color": {
             "mode": "thresholds"
           },
@@ -7161,7 +7161,7 @@
     {
       "type": "timeseries",
       "title": "Series modelled",
-      "description": "A jump: the selectors match more, such as a new host or containers.",
+      "description": "A jump: Prometheus sends more, such as a new host or containers.",
       "id": 101,
       "datasource": {
         "type": "prometheus",

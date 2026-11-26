@@ -24,25 +24,16 @@ func at(t time.Time, v float64) remotewrite.Sample {
 	return remotewrite.Sample{Value: v, Timestamp: t.UnixMilli()}
 }
 
-func pushOptions(t *testing.T, max int, selectors ...string) PushOptions {
-	t.Helper()
-	o := PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__", MaxSeries: max}
-	for _, s := range selectors {
-		sel, err := ParseSelector(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		o.Selectors = append(o.Selectors, sel)
-	}
-	return o
+func pushOptions(max int) PushOptions {
+	return PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__", MaxSeries: max}
 }
 
 // TestPushTakes: one replica of each cluster is taken, the replica label left out of the series, the other's
-// samples counted, and it takes over once the first is silent past the failover; only selected series, at most
-// MaxSeries; samples dated to the step at or after them, in order, duplicates and out-of-order ones and stale markers
+// samples counted, and it takes over once the first is silent past the failover; every series, up to MaxSeries;
+// samples dated to the step at or after them, in order, duplicates and out-of-order ones and stale markers
 // dropped and counted; native histograms and exemplars counted.
 func TestPushTakes(t *testing.T) {
-	p := newPusher(pushOptions(t, 2, `{job="app"}`), time.Minute, nil)
+	p := newPusher(pushOptions(2), time.Minute, nil)
 	now := t0.Add(10 * time.Minute)
 	scraped := now.Add(-53 * time.Second) // 00:09:07, read by a range query at 00:10:00
 	labels := func(host, replica string) []string {
@@ -51,12 +42,11 @@ func TestPushTakes(t *testing.T) {
 	batch, c := p.take(now, remotewrite.Request{Series: []remotewrite.Series{
 		rw(labels("h1", "a"), at(scraped, 1)),
 		rw(labels("h1", "b"), at(scraped, 1)),
-		rw([]string{"__name__", "queue_depth", "job", "web", "host", "h1", "zone", "z1", "__replica__", "a"}, at(scraped, 5)),
 		rw(labels("h2", "a"), at(scraped, 2), at(scraped.Add(10*time.Second), 3), at(scraped.Add(-time.Minute), 4)),
 		rw(labels("h3", "a"), at(scraped, 6)),
 		{Labels: rw(labels("h1", "a")).Labels, Histograms: 2, Exemplars: 1},
 	}})
-	want := map[string]int{PushAccepted: 2, PushOtherReplica: 1, PushNotSelected: 1, PushDuplicate: 1, PushOutOfOrder: 1, PushOverCap: 1, PushUnsupported: 3}
+	want := map[string]int{PushAccepted: 2, PushOtherReplica: 1, PushDuplicate: 1, PushOutOfOrder: 1, PushOverCap: 1, PushUnsupported: 3}
 	if !equalCounts(c.Samples, want) || c.Failovers != 0 {
 		t.Errorf("counts %+v, want %+v", c, want)
 	}
@@ -86,10 +76,7 @@ func TestPushTakes(t *testing.T) {
 // mean; a half whose other never comes is taken as a counter, as a range query's lone half is; one whose mean has had
 // both before is dropped once it's waited two steps.
 func TestPushPairsHalves(t *testing.T) {
-	l, err := NewLive(world{}, LiveOptions{
-		Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: time.Hour, Config: DefaultConfig(), Mapping: compose(),
-		Tiers: NewTiers(DefaultRollup(), DefaultRollup(), 10), Push: &PushOptions{},
-	})
+	l, err := NewLive(LiveOptions{Step: time.Minute, Config: DefaultConfig(), Mapping: compose(), Tiers: NewTiers(DefaultRollup(), DefaultRollup(), 10)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,34 +100,30 @@ func TestPushPairsHalves(t *testing.T) {
 	}
 }
 
-// TestPushMatchesPull: after the same warm start, samples pushed at their scrape times, from two replicas of which
-// one is taken and the other takes over midway (losing the step within the failover, as the store's HA deduplication
-// would), give the same signals as the same samples read each evaluation, and the wall shows them between evaluations.
+// TestPushMatchesPull: after the same history, samples pushed at their scrape times, from two replicas of which one is
+// taken and the other takes over midway (losing the step within the failover, as the store's HA deduplication would),
+// give the same signals as the same samples read from the store each evaluation, and the wall shows them between
+// evaluations.
 func TestPushMatchesPull(t *testing.T) {
 	fault := t0.Add(56 * time.Hour)
-	live := func(push *PushOptions) *Live {
+	src := world{fault: fault}
+	live := func(push PushOptions) *Live {
 		open := DefaultRollup()
 		open.EscapeAfter, open.EscapeRatio, open.Hold = 30*time.Minute, 2, 5*time.Minute
-		l, err := NewLive(world{fault: fault}, LiveOptions{
-			Selectors: []string{`{job="app"}`}, Step: time.Minute, Chunk: 2 * time.Hour, Config: DefaultConfig(), Mapping: compose(),
-			Tiers: NewTiers(DefaultRollup(), open, 10), Push: push,
-		})
+		l, err := NewLive(LiveOptions{Step: time.Minute, Config: DefaultConfig(), Mapping: compose(), Tiers: NewTiers(DefaultRollup(), open, 10), Push: push})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Warm(t.Context(), t0, fault.Add(-time.Hour)); err != nil {
+		if err := l.FeedHistory(t.Context(), src, []string{`{job="app"}`}, t0, fault.Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		return l
 	}
-	pulled, pushed := live(nil), live(&PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"})
+	pulled, pushed := live(PushOptions{}), live(PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"})
 	var pullSignals, pushSignals []detect.Signal
 	lit, failovers := false, 0
 	for step := fault.Add(-time.Hour + time.Minute); !step.After(fault.Add(4 * time.Hour)); step = step.Add(time.Minute) {
-		res, err := pulled.Evaluate(t.Context(), step)
-		if err != nil {
-			t.Fatal(err)
-		}
+		res := pull(t, pulled, src, `{job="app"}`, step)
 		pullSignals = append(pullSignals, res.Opened...)
 		pullSignals = append(pullSignals, res.Closed...)
 
@@ -156,7 +139,7 @@ func TestPushMatchesPull(t *testing.T) {
 				if r == "a" && step.After(fault.Add(time.Hour)) {
 					continue
 				}
-				// No zone: the warm start's series have none, and the cluster is then "".
+				// No zone: the history's series have none, and the cluster is then "".
 				req.Series = append(req.Series, rw([]string{"__name__", "queue_depth", "host", h, "job", "app", "__replica__", r}, at(scraped, v)))
 			}
 		}
@@ -206,22 +189,22 @@ func equalCounts(got, want map[string]int) bool {
 	return true
 }
 
-// TestPushIdentity: a series is known by its labels whatever order they come in; one no selector matches stays
-// refused without counting against MaxSeries; a series silent past forget is forgotten, freeing its place.
+// TestPushIdentity: a series is known by its labels whatever order they come in; one over MaxSeries stays refused
+// without counting against it; a series silent past forget is forgotten, freeing its place.
 func TestPushIdentity(t *testing.T) {
-	p := newPusher(pushOptions(t, 1, `{job="app"}`), time.Minute, nil)
+	p := newPusher(pushOptions(1), time.Minute, nil)
 	now := t0.Add(time.Hour)
 	sorted := []string{"__name__", "queue_depth", "host", "h1", "job", "app"}
 	shuffled := []string{"job", "app", "host", "h1", "__name__", "queue_depth"}
 	other := []string{"__name__", "queue_depth", "host", "h1", "job", "web"}
 	_, c := p.take(now, remotewrite.Request{Series: []remotewrite.Series{rw(sorted, at(now, 1)), rw(other, at(now, 1))}})
-	if c.Samples[PushAccepted] != 1 || c.Samples[PushNotSelected] != 1 || p.taken != 1 {
-		t.Fatalf("counts %+v, %d taken: want h1 of app taken, web's refused and not counted", c, p.taken)
+	if c.Samples[PushAccepted] != 1 || c.Samples[PushOverCap] != 1 || p.taken != 1 {
+		t.Fatalf("counts %+v, %d taken: want h1 of app taken, web's refused over the cap and not counted", c, p.taken)
 	}
 	batch, c := p.take(now.Add(10*time.Second), remotewrite.Request{Series: []remotewrite.Series{
 		rw(shuffled, at(now, 2), at(now.Add(time.Minute), 3)), rw(other, at(now.Add(time.Minute), 1)),
 	}})
-	if c.Samples[PushDuplicate] != 1 || c.Samples[PushAccepted] != 1 || c.Samples[PushNotSelected] != 1 || c.Samples[PushOverCap] != 0 ||
+	if c.Samples[PushDuplicate] != 1 || c.Samples[PushAccepted] != 1 || c.Samples[PushOverCap] != 1 ||
 		len(batch) != 1 || batch[0].Points[0].V != 3 {
 		t.Fatalf("labels in another order: %+v, batch %+v; want the same series, its step again a duplicate", c, batch)
 	}
