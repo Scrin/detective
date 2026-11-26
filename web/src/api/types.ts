@@ -430,6 +430,22 @@ export interface MetricMLStats {
   /** When a checkpoint last went through, and the series' states saved since the start. */
   saved_at?: string
   saved: number
+  /** The reads of new series' history, with metricml.backfill. */
+  backfill?: BackfillStats
+}
+
+/**
+ * The backfill now: the series waiting, and since when the one that has waited longest has; since the start, the
+ * series found in the metrics store, those not found and those whose read failed; and the last failure, while the
+ * reads fail.
+ */
+export interface BackfillStats {
+  waiting: number
+  oldest?: string
+  found: number
+  not_found: number
+  failed: number
+  error?: string
 }
 
 /**
@@ -462,6 +478,8 @@ export interface Problem {
     | 'plain_credential'
     | 'metricml_slow'
     | 'metricml_push_silent'
+    | 'metricml_backfill_failing'
+    | 'metricml_backfill_behind'
     | 'memory_high'
   text: string
   since?: string

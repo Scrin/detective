@@ -158,6 +158,7 @@ export const fixtures = {
         seconds: 0.62,
         saved_at: '2026-11-06T12:30:00Z',
         saved: 31000,
+        backfill: { waiting: 400, oldest: '2026-11-06T12:20:00Z', found: 1200, not_found: 30, failed: 0 },
       },
     },
   } satisfies Status,

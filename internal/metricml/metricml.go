@@ -85,6 +85,9 @@ type Detector struct {
 	generation int
 	wallMu     sync.Mutex
 	wall       *wallOrder
+	// recordNew has lookup record in made the series it makes, for a backfill (Live.TakeNew).
+	recordNew bool
+	made      []*series
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time
 	// feeds counts the feeds, each series' fed the one that last gave it a sample; autopilot is the jury's pick when
@@ -240,6 +243,9 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	d.series[key] = s
 	d.shards[s.shard] = append(d.shards[s.shard], s)
 	d.generation++
+	if d.recordNew {
+		d.made = append(d.made, s)
+	}
 	return s
 }
 

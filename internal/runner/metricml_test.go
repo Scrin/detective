@@ -57,7 +57,7 @@ func newMLState(t *testing.T, t0, fault, fed time.Time, mc config.MetricML) (*ml
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
 		Tiers: metricml.NewTiers(rollupOf(mc.Join, time.Duration(mc.CloseAfter)), rollupOf(mc.Open, time.Duration(mc.CloseAfter)), mc.MaxCandidatesPerDay),
-		Push:  metricml.PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"}, Now: clock,
+		Push:  metricml.PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"}, Now: clock, Backfill: mc.Backfill > 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +239,63 @@ func TestMetricMLProblems(t *testing.T) {
 	}
 	if ps := ml.problems(t0.Add(time.Minute), 2*time.Minute); len(ps) != 0 {
 		t.Errorf("40 seconds an evaluation every 2 minutes: %v, want none", kinds(ps))
+	}
+}
+
+// TestMetricMLBackfill: a series new to the models is queued at the next evaluation and takes what its history
+// taught; the metrics and the Status page count it; failing reads are a problem until a read goes through, and so is
+// a series waiting an hour longer than the queue at metricml.backfill_rate should take.
+func TestMetricMLBackfill(t *testing.T) {
+	start := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	mc := config.DefaultMetricML()
+	ml, _ := newMLState(t, start, start.Add(100*time.Hour), start, mc)
+	c := clock.NewManual(start)
+	ml.backfill = metricml.NewBackfill(queueWorld{t0: start, fault: start.Add(100 * time.Hour)}, metricml.BackfillOptions{
+		History: time.Duration(mc.Backfill), Step: time.Minute, Config: metricml.DefaultConfig(),
+		Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}), Clock: c, Observe: ml.backfilled,
+	})
+	ml.bfPoints, ml.bfRate = float64(time.Duration(mc.Backfill)/time.Minute+1), mc.BackfillRate
+	ctx := t.Context()
+
+	if err := pushQueue(t, ml, start, start.Add(100*time.Hour), start); err != nil {
+		t.Fatal(err)
+	}
+	ml.evaluate(ctx, start, &detect.Result{})
+	if n, oldest := ml.backfill.Waiting(); n != 1 || !oldest.Equal(start) || read(ml.m.backfillWaiting) != 1 {
+		t.Fatalf("%d waiting since %v, gauge %v: want the pushed series queued", n, oldest, read(ml.m.backfillWaiting))
+	}
+	if !ml.backfill.Step(ctx, ml.adopt) {
+		t.Fatal("nothing backfilled")
+	}
+	points := float64(time.Duration(mc.Backfill)/time.Minute + 1)
+	if tot := ml.live.Totals(); tot.Models < 16 {
+		t.Errorf("%d models after %s of history, want a ring nearly full", tot.Models, time.Duration(mc.Backfill))
+	}
+	if found, got := read(ml.m.backfilled.WithLabelValues("found")), read(ml.m.backfillPoints); found != 1 || got != points {
+		t.Errorf("found %v, %v points: want 1, %v", found, got, points)
+	}
+	if b := ml.stats().Backfill; b == nil || b.Waiting != 0 || b.Found != 1 || b.Error != "" {
+		t.Errorf("Status: %+v, want none waiting, one found", b)
+	}
+
+	// Failing reads: a problem until one goes through.
+	ml.backfilled(metricml.BackfillReport{Query: "q", Series: 3, Err: errors.New("the metrics store answered 503"), Waiting: 3})
+	if ps := ml.backfillProblems(start); len(ps) != 1 || ps[0].Kind != ProblemMetricMLBackfillFailing || read(ml.m.backfilled.WithLabelValues("failed")) != 3 {
+		t.Errorf("after a failed read: %+v, %v failed: want it failing, 3 failed", ps, read(ml.m.backfilled.WithLabelValues("failed")))
+	}
+	ml.backfilled(metricml.BackfillReport{Query: "q", Series: 3, Found: 3})
+	if ps := ml.backfillProblems(start); len(ps) != 0 {
+		t.Errorf("after a read went through: %+v, want none", ps)
+	}
+
+	// Behind: a series waiting more than an hour longer than reading it at the rate takes is a problem.
+	ml.backfill.Add([]metricml.NewSeries{{Key: "k", Query: `{__name__="queue_depth", job="web"}`}})
+	pace := time.Duration(points / mc.BackfillRate * float64(time.Second))
+	if ps := ml.backfillProblems(start.Add(pace + time.Hour)); len(ps) != 0 {
+		t.Errorf("waiting an hour past its pace: %+v, want none yet", ps)
+	}
+	if ps := ml.backfillProblems(start.Add(pace + time.Hour + time.Minute)); len(ps) != 1 || ps[0].Kind != ProblemMetricMLBackfillBehind {
+		t.Errorf("waiting longer: %+v, want it behind", ps)
 	}
 }
 

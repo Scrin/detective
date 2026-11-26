@@ -16,6 +16,10 @@ type MetricML struct {
 	Enabled bool `yaml:"enabled"`
 	// Push is how the pushed series are taken.
 	Push MetricMLPush `yaml:"push"`
+	// Backfill is how much history a series new to Detective has read from the metrics store, once, so its models
+	// needn't learn for days; 0 reads none. BackfillRate is the most points a second those reads take.
+	Backfill     model.Duration `yaml:"backfill"`
+	BackfillRate float64        `yaml:"backfill_rate"`
 	// Join is when an entity's anomalous series of one family make a signal that joins other detectors' candidates,
 	// as evidence; Open, when that signal may open a candidate of its own.
 	Join MetricMLConditions `yaml:"join"`
@@ -64,6 +68,8 @@ type MetricMLConditions struct {
 // own candidate at its strict one, at most 10 a day.
 func DefaultMetricML() MetricML {
 	return MetricML{
+		Backfill:     model.Duration(54 * time.Hour),
+		BackfillRate: 100_000,
 		Join: MetricMLConditions{
 			Share: 0.3, MinAnomalous: 2, SustainedFor: model.Duration(10 * time.Minute), SustainedRatio: 4,
 			Established: model.Duration(24 * time.Hour),
@@ -85,7 +91,7 @@ var removedMetricML = []struct{ key, why string }{
 	{"selectors", "the learned models take every series pushed to /api/v1/write; choose the series in Prometheus's " +
 		"write_relabel_configs, and take selectors out"},
 	{"warm_start", "a start reads no history: the models an earlier run saved are restored, and history is read only " +
-		"for series new to Detective; take warm_start out"},
+		"for series new to Detective, as much as backfill says; take warm_start out"},
 	{"push.enabled", "with enabled, the learned models always take pushes; take push.enabled out"},
 }
 
@@ -117,6 +123,12 @@ func (m *MetricML) validate() error {
 		errs = append(errs, errors.New("push.cluster_label needs replica_label: the cluster label only groups the replicas the replica label tells apart"))
 	case m.Push.MaxSeries < 0:
 		errs = append(errs, errors.New("push.max_series must not be negative (0 means no cap)"))
+	}
+	if m.Backfill < 0 {
+		errs = append(errs, errors.New("backfill must not be negative (0 reads no history)"))
+	}
+	if m.Backfill > 0 && m.BackfillRate <= 0 {
+		errs = append(errs, errors.New("backfill_rate must be positive, such as 100000 points a second, or backfill 0 to read no history"))
 	}
 	if m.Push.Failover <= 0 {
 		errs = append(errs, errors.New("push.failover must be positive, such as 90s: longer than a replica's longest silence between requests"))

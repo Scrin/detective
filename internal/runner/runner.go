@@ -494,7 +494,7 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.log.Info("scrape interval", "detected", scrape, "evaluation_interval", r.set.Interval)
 	mapping := inventory.NewMapping(cfg.Entities)
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
-	if err := r.startMetricML(ctx, pc, mapping, scrape, now); err != nil {
+	if err := r.startMetricML(ctx, pc, observe, mapping, scrape, now); err != nil {
 		return fmt.Errorf("metricml: %w", err)
 	}
 	r.signalInfo = map[string]config.Signal{}

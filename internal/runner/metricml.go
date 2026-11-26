@@ -22,6 +22,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/prom"
 	"github.com/Scrin/detective/internal/store"
@@ -29,9 +30,17 @@ import (
 )
 
 // mlState is the learned models in the live loop. They take their samples pushed, by remote_write; a start restores
-// what an earlier run saved, and where its series stood at its stop, and reads no history.
+// what an earlier run saved, and where its series stood at its stop, and reads no history. A series new to them has
+// its history read once, in the background, by backfill.
 type mlState struct {
 	live *metricml.Live
+	// backfill reads the history of new series, nil when metricml.backfill is 0; bf is what it has done, under bfMu,
+	// as it runs on its own.
+	backfill *metricml.Backfill
+	bfMu     sync.Mutex
+	bf       backfillState
+	// bfPoints is how many points one series' backfill reads, and bfRate how many a second it reads at most.
+	bfPoints, bfRate float64
 	// started is when the models were set up; restored, the series whose models the start restored, and resumed,
 	// those it put back where they stood at the last stop.
 	started   time.Time
@@ -97,9 +106,18 @@ const checkpointEvery = 10 * time.Minute
 // pruneEvery is how often the intervals older than metricml.keep_intervals are deleted.
 const pruneEvery = 24 * time.Hour
 
+// backfillState is what the backfill has done since the start: series found in the metrics store and not, series
+// whose read failed, and the last failure, while the reads fail; and whether a backlog is being read.
+type backfillState struct {
+	found, notFound, failed int
+	err                     string
+	failingSince            time.Time
+	busy                    bool
+}
+
 // startMetricML sets the models up, when the configuration turns them on: what an earlier run saved is restored, and
-// they take pushes from then on.
-func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
+// they take pushes from then on; the backfill of new series runs until ctx is done.
+func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe query.Observer, mapping inventory.Mapping, scrape time.Duration, now time.Time) error {
 	mc := r.cfg.MetricML
 	if !mc.Enabled {
 		return nil
@@ -124,7 +142,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, mapping inv
 	closeAfter := time.Duration(mc.CloseAfter)
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
 	live, err := metricml.NewLive(metricml.LiveOptions{
-		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now,
+		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
 		Push: metricml.PushOptions{
 			ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, Failover: time.Duration(mc.Push.Failover), MaxSeries: mc.Push.MaxSeries,
 		},
@@ -138,12 +156,79 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, mapping inv
 	}
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
-	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "step", step)
+	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "step", step,
+		"backfill", time.Duration(mc.Backfill), "backfill_rate", mc.BackfillRate)
 	r.metricml = ml
 	if r.api != nil {
 		r.api.SetMetricML(ml)
 	}
+	if mc.Backfill > 0 {
+		// One query at a time: the backfill paces itself, and its reads count with the rest of the backend's.
+		q := query.NewMetrics(pc, 1)
+		q.KeepName, q.Observe, q.Log = true, observe, r.logs.query
+		ml.backfill = metricml.NewBackfill(q, metricml.BackfillOptions{
+			History: time.Duration(mc.Backfill), Rate: mc.BackfillRate, Step: step, Config: cfg, Mapping: mapping, Types: types,
+			Clock: r.clk, Observe: ml.backfilled,
+			Trace: func(ctx context.Context, q string) (context.Context, func(error)) {
+				ctx, span := tracing.Start(ctx, "metricml backfill", trace.WithNewRoot(), trace.WithAttributes(tracing.Query.String(q)))
+				return ctx, func(err error) { tracing.End(span, &err) }
+			},
+		})
+		ml.bfPoints, ml.bfRate = float64(time.Duration(mc.Backfill)/step+1), mc.BackfillRate
+		go ml.backfill.Run(ctx, ml.adopt)
+	}
 	return nil
+}
+
+// adopt has the live models take what a group's history taught, under their lock.
+func (ml *mlState) adopt(ln *metricml.Learned) (found, notFound int) {
+	ml.mu.Lock()
+	found, notFound = ml.live.Adopt(ln)
+	ml.mu.Unlock()
+	if found > 0 {
+		ml.notify()
+	}
+	return found, notFound
+}
+
+// backfilled counts and logs a group the backfill read.
+func (ml *mlState) backfilled(rep metricml.BackfillReport) {
+	ctx := context.Background()
+	ml.m.backfillPoints.Add(float64(rep.Points))
+	ml.m.backfillWaiting.Set(float64(rep.Waiting))
+	ml.m.backfillOldest.Set(rep.OldestWaitingFor.Seconds())
+	ml.bfMu.Lock()
+	defer ml.bfMu.Unlock()
+	if rep.Err != nil {
+		ml.m.backfilled.WithLabelValues("failed").Add(float64(rep.Series))
+		ml.bf.failed += rep.Series
+		if ml.bf.err == "" {
+			ml.bf.failingSince = ml.now()
+		}
+		ml.bf.err = rep.Err.Error()
+		ml.log.WarnContext(ctx, "backfill failed", "query", rep.Query, "series", rep.Series, "err", rep.Err, "retry", rep.Retry.UTC())
+		return
+	}
+	ml.m.backfilled.WithLabelValues("found").Add(float64(rep.Found))
+	ml.m.backfilled.WithLabelValues("not_found").Add(float64(rep.NotFound))
+	ml.bf.found += rep.Found
+	ml.bf.notFound += rep.NotFound
+	if ml.bf.err != "" {
+		ml.log.InfoContext(ctx, "backfill reads again", "failed_for", ml.now().Sub(ml.bf.failingSince).Round(time.Second))
+	}
+	ml.bf.err = ""
+	if ml.log.Enabled(ctx, slog.LevelDebug) {
+		ml.log.DebugContext(ctx, "backfilled", "query", rep.Query, "series", rep.Series, "found", rep.Found, "not_found", rep.NotFound,
+			"points", rep.Points, "duration", rep.Took, "waiting", rep.Waiting)
+	}
+	switch {
+	case rep.Waiting > 0 && !ml.bf.busy:
+		ml.bf.busy = true
+		ml.log.InfoContext(ctx, "backfilling", "waiting", rep.Waiting)
+	case rep.Waiting == 0 && ml.bf.busy:
+		ml.bf.busy = false
+		ml.log.InfoContext(ctx, "backfill caught up", "found", ml.bf.found, "not_found", ml.bf.notFound)
+	}
 }
 
 // storeMetricML gives the models the store to save to and prune.
@@ -248,6 +333,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	b, pc := ml.live.LetGo(ml.now())
 	ml.live.Feed(b)
 	mr := ml.live.StepTo(ml.now())
+	made := ml.live.TakeNew()
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
@@ -258,6 +344,15 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	}
 	ml.mu.Unlock()
 	ml.countPush(pc)
+	if ml.backfill != nil {
+		ml.backfill.Add(made)
+		n, oldest := ml.backfill.Waiting()
+		ml.m.backfillWaiting.Set(float64(n))
+		if oldest.IsZero() {
+			oldest = ml.now()
+		}
+		ml.m.backfillOldest.Set(ml.now().Sub(oldest).Seconds())
+	}
 	if due {
 		ml.checkpoint(ctx, to, through, saved, ended)
 	}
@@ -470,6 +565,20 @@ type MetricMLStats struct {
 	// SavedAt is when a checkpoint last went through, and Saved the series' states saved since the start.
 	SavedAt time.Time `json:"saved_at,omitzero"`
 	Saved   int       `json:"saved"`
+	// Backfill is the reads of new series' history, with metricml.backfill.
+	Backfill *BackfillStats `json:"backfill,omitempty"`
+}
+
+// BackfillStats is the backfill now: the series waiting and since when the one that has waited longest has; since the
+// start, the series found in the metrics store, those not found, and those whose read failed; and the last failure,
+// while the reads fail.
+type BackfillStats struct {
+	Waiting  int       `json:"waiting"`
+	Oldest   time.Time `json:"oldest,omitzero"`
+	Found    int       `json:"found"`
+	NotFound int       `json:"not_found"`
+	Failed   int       `json:"failed"`
+	Error    string    `json:"error,omitempty"`
 }
 
 // stats returns the models now, for the Status page; nil without them. Only the loop calls it.
@@ -487,6 +596,12 @@ func (ml *mlState) stats() *MetricMLStats {
 		Candidates: map[string]int{correlate.RoleAlone: 0, correlate.RoleLed: 0, correlate.RoleJoined: 0},
 	}
 	maps.Copy(st.Candidates, ml.candidates)
+	if ml.backfill != nil {
+		n, oldest := ml.backfill.Waiting()
+		ml.bfMu.Lock()
+		st.Backfill = &BackfillStats{Waiting: n, Oldest: oldest, Found: ml.bf.found, NotFound: ml.bf.notFound, Failed: ml.bf.failed, Error: ml.bf.err}
+		ml.bfMu.Unlock()
+	}
 	if n := len(ml.history); n > 0 {
 		st.Seconds = ml.history[n-1].Seconds
 	}
@@ -497,7 +612,9 @@ func (ml *mlState) stats() *MetricMLStats {
 const slowOver = 10
 
 // problems lists what's wrong with the models at now, for the Status page: evaluations taking more than half the
-// interval, or push taking nothing.
+// interval, push taking nothing, and the backfill failing or falling behind.
+//
+//nolint:gocyclo // a list of checks
 func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 	if ml == nil {
 		return nil
@@ -519,6 +636,7 @@ func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 			})
 		}
 	}
+	ps = append(ps, ml.backfillProblems(now)...)
 	if since := later(ml.taken, ml.started); now.Sub(since) > pushSilent {
 		from := "the start"
 		if !ml.taken.IsZero() {
@@ -529,6 +647,44 @@ func (ml *mlState) problems(now time.Time, interval time.Duration) []Problem {
 			Text: fmt.Sprintf("Push has taken no samples since %s, so the learned models learn nothing new and raise no "+
 				"signals. Prometheus's remote_write to /api/v1/write may be failing (its prometheus_remote_storage_* metrics "+
 				"say why), or its write_relabel_configs send no series.", from),
+		})
+	}
+	return ps
+}
+
+// backfillBehind is how much longer than its pace says it should the backfill's oldest series may wait before it's a
+// problem.
+const backfillBehind = time.Hour
+
+// backfillProblems are the backfill's: its reads failing, or its oldest series waiting longer than the queue at
+// metricml.backfill_rate should take, and an hour.
+func (ml *mlState) backfillProblems(now time.Time) []Problem {
+	if ml.backfill == nil {
+		return nil
+	}
+	var ps []Problem
+	ml.bfMu.Lock()
+	err, since := ml.bf.err, ml.bf.failingSince
+	ml.bfMu.Unlock()
+	if err != "" {
+		ps = append(ps, Problem{
+			Kind: ProblemMetricMLBackfillFailing, Since: since, Metric: "detective_metricml_backfilled_series_total",
+			Text: fmt.Sprintf("The backfill can't read new series' history from the metrics store: %s. They learn from their "+
+				"pushes meanwhile, and the reads are tried again, a minute and up to half an hour apart; the prometheus "+
+				"backend's errors say why.", err),
+		})
+	}
+	n, oldest := ml.backfill.Waiting()
+	if n == 0 || ml.bfRate <= 0 {
+		return ps
+	}
+	pace := time.Duration(float64(n) * ml.bfPoints / ml.bfRate * float64(time.Second))
+	if waited := now.Sub(oldest); waited > pace+backfillBehind {
+		ps = append(ps, Problem{
+			Kind: ProblemMetricMLBackfillBehind, Since: oldest.Add(pace + backfillBehind), Metric: "detective_metricml_backfill_oldest_seconds",
+			Text: fmt.Sprintf("%d new %s for their history, the oldest for %s, longer than reading them at "+
+				"metricml.backfill_rate should take (about %s): the metrics store may be slow to answer. They learn from their "+
+				"pushes meanwhile.", n, plural(n, "series waits", "series wait"), minutes(waited), minutes(pace)),
 		})
 	}
 	return ps
@@ -605,6 +761,9 @@ func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 
 type mlMetrics struct {
 	ready, evalSeconds, series, models, anomalous, restored, resumed prometheus.Gauge
+	backfillWaiting, backfillOldest                                  prometheus.Gauge
+	backfilled                                                       *prometheus.CounterVec
+	backfillPoints                                                   prometheus.Counter
 	samples, saved                                                   prometheus.Counter
 	bits, trainings, retyped, signals, candidates                    *prometheus.CounterVec
 	open                                                             *prometheus.GaugeVec
@@ -619,13 +778,21 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		return prometheus.NewGauge(prometheus.GaugeOpts{Name: name, Help: help})
 	}
 	m := &mlMetrics{
-		ready:       g("detective_metricml_ready", "1 once the start has restored the models and they take pushes."),
-		evalSeconds: g("detective_metricml_evaluation_seconds", "How long the models took at the last evaluation."),
-		series:      g("detective_metricml_series", "Series modelled."),
-		models:      g("detective_metricml_models", "Models in all the series' rings."),
-		anomalous:   g("detective_metricml_anomalous_series", "Series anomalous now."),
-		restored:    g("detective_metricml_restored_series", "Series the start restored from the store, their models saved by an earlier run."),
-		resumed:     g("detective_metricml_resumed_series", "Series the start put back where they stood at the last stop, their runs going on."),
+		ready:           g("detective_metricml_ready", "1 once the start has restored the models and they take pushes."),
+		evalSeconds:     g("detective_metricml_evaluation_seconds", "How long the models took at the last evaluation."),
+		series:          g("detective_metricml_series", "Series modelled."),
+		models:          g("detective_metricml_models", "Models in all the series' rings."),
+		anomalous:       g("detective_metricml_anomalous_series", "Series anomalous now."),
+		restored:        g("detective_metricml_restored_series", "Series the start restored from the store, their models saved by an earlier run."),
+		resumed:         g("detective_metricml_resumed_series", "Series the start put back where they stood at the last stop, their runs going on."),
+		backfillWaiting: g("detective_metricml_backfill_waiting", "Series new to the models waiting for their history to be read."),
+		backfillOldest:  g("detective_metricml_backfill_oldest_seconds", "How long the series that has waited longest for its history has waited; 0 when none waits."),
+		backfilled: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_backfilled_series_total", Help: "Series whose history the backfill read, by result: found, not_found or failed.",
+		}, []string{"result"}),
+		backfillPoints: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_metricml_backfill_points_total", Help: "Points the backfill read from the metrics store.",
+		}),
 		saved: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_saved_series_total", Help: "Series' states saved to the store, at the checkpoints and at a stop.",
 		}),
@@ -667,13 +834,17 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_remote_write_bytes_total", Help: "Bytes of remote_write requests, by stage: compressed (as sent) or decoded.",
 		}, []string{"stage"}),
 	}
-	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.samples, m.saved, m.bits,
+	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest,
+		m.backfilled, m.backfillPoints, m.samples, m.saved, m.bits,
 		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
 	for _, r := range metricml.PushResults {
 		m.pushSamples.WithLabelValues(r)
 	}
 	for _, s := range []string{"compressed", "decoded"} {
 		m.pushBytes.WithLabelValues(s)
+	}
+	for _, r := range []string{"found", "not_found", "failed"} {
+		m.backfilled.WithLabelValues(r)
 	}
 	for _, role := range []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined} {
 		m.candidates.WithLabelValues(role)

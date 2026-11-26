@@ -419,6 +419,8 @@ no other signal into them; it opens a candidate of its own when its family also 
 | `metricml.push.replica_label` | none | The label telling an HA pair's replicas apart, such as `__replica__`. Only one replica of each cluster is taken, and another once it has been silent for longer than `failover`; the label is left out of the series, as the metrics store's HA deduplication leaves it out. Without it, every replica's series are taken as series of their own. |
 | `metricml.push.failover` | `90s` | How long the taken replica of a cluster may be silent before another's samples are taken. Make it longer than a replica's longest silence between requests: with a scrape interval of a minute, and only some series sent, that can be most of a minute. Shorter, the replicas take turns, and as they scrape at different moments, a counter's rate jumps at each turn. The metrics store's own HA failover timeout, such as Mimir's `ha_tracker_failover_timeout`, is a good value. |
 | `metricml.push.max_series` | `20000` | The most pushed series taken; a series silent for 15 minutes leaves room. Over it, new series are counted (`detective_metricml_push_samples_total{result="over_cap"}`), not taken. `0` means no cap. |
+| `metricml.backfill` | `54h` | How much of a new series' history is read from the metrics store, once, so the series is scored within minutes rather than learning for days (see below). 54 hours trains most of a ring of 18 models, one every 3 hours. `0` reads nothing: new series learn from their pushes alone. |
+| `metricml.backfill_rate` | `100000` | The most points a second the backfill reads, one query at a time. 54 hours at a minute's step is 3,241 points a series, so some 30 series a second: a million new series take about 9 hours. Lower it if the metrics store feels the reads. |
 | `metricml.join.share` | `0.3` | The share of a family's scored series on one entity anomalous at once that makes a signal that joins candidates. |
 | `metricml.join.min_anomalous` | `2` | How many of them at least, so one series of a small family, which is a large share of it, must meet the sustained conditions instead. |
 | `metricml.join.sustained_for` | `10m` | How long one series must be anomalous to make a signal on its own. |
@@ -438,11 +440,11 @@ no other signal into them; it opens a candidate of its own when its family also 
 
 ### Push with `remote_write`
 
-Prometheus sends the samples as it scrapes them, so the models make no queries to the metrics store, and score each
-sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a `remote_write` to the
-Prometheus servers that scrape the series, pointing at Detective's server with its credential. Every series it sends
-is modelled, up to `push.max_series`, so choose them there, with `write_relabel_configs`; leave out histograms'
-buckets, which the models don't use:
+Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history,
+and score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
+`remote_write` to the Prometheus servers that scrape the series, pointing at Detective's server with its credential.
+Every series it sends is modelled, up to `push.max_series`, so choose them there, with `write_relabel_configs`; leave
+out histograms' buckets, which the models don't use:
 
 ```yaml
 remote_write:
@@ -471,13 +473,25 @@ The models are saved in the store every 10 minutes and at a stop, and a start re
 stop also saves where each series stands, its last values and its state, and refuses pushes from then on, so
 Prometheus keeps them; the next start puts the series back where they stood, and Prometheus sends what it kept, so
 no series misses a beat. After a crash the series start their run again at their next sample, unscored for about 9
-minutes. A series new to Detective learns from its pushes: it's scored once it has models of its own, about 70 minutes
-after its first sample, and its models fill their ring over two days. The first training after a start learns from
-what came since the start, as the window of values it trains on isn't saved.
+minutes. The first training after a start learns from what came since the start, as the window of values it trains on
+isn't saved.
+
+A series new to Detective, one no start restored, such as one Prometheus has just been told to send, has its history
+read from the metrics store once, `metricml.backfill` of it, through the `prometheus` backend's connection. Its first
+pushed sample queues it, in the background, with a query for its metric family, `job` and `instance` that its
+neighbours queued meanwhile share, read 6 hours at a time and paced to `metricml.backfill_rate` points a second, so a
+million new series at once are a steady trickle to the metrics store rather than a burst. The history trains models
+aside, as the pushes would have, and the series takes them, its training window and the time it was first seen, so
+it's scored from its next sample. Until then it learns from its pushes, as does a series the metrics store doesn't
+have: scored once it has models of its own, about 70 minutes after its first sample, its ring full in two days. A read
+that fails is tried again a minute later, then two, and up to half an hour apart. The reads count with Detective's
+others (`detective_queries_total{backend="prometheus"}`), as triage sees them.
 
 The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
-say when push has taken nothing for 5 minutes, and when the models take more than half the evaluation interval. The
-shipped rules alert on the latter (`DetectiveMetricMLSlow`), and on signals held back by the daily cap
+say when push has taken nothing for 5 minutes, when the models take more than half the evaluation interval, when the
+backfill's reads fail, and when a new series has waited for its history an hour longer than reading the queue at
+`metricml.backfill_rate` takes. The shipped rules alert on the first three (`DetectiveMetricMLPushSilent`,
+`DetectiveMetricMLSlow`, `DetectiveMetricMLBackfillFailing`), and on signals held back by the daily cap
 (`DetectiveMetricMLCapHit`).
 
 ## Memory

@@ -122,13 +122,17 @@ compares with `detective_memory_limit_bytes`.
 
 ## Metric ML
 
-With `metricml.enabled`. The models take their samples pushed, by `remote_write`; they make no queries to the metrics store.
+With `metricml.enabled`. The models take their samples pushed, by `remote_write`; they query the metrics store only for the history of series new to them, with `metricml.backfill`.
 
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
 | `detective_metricml_ready` | gauge | — | 1 once the start has restored the models and they take pushes, seconds after it |
 | `detective_metricml_restored_series` | gauge | — | Series whose models the start restored from the store. Well under `detective_metricml_series` after a restart: the saved states were too old (over two days) or couldn't be read, and those series learn again |
 | `detective_metricml_resumed_series` | gauge | — | Series the start put back where they stood at the last stop, their runs going on. 0 after a crash, or a stop whose save failed: each series is then unscored for its first 9 samples. Well under `detective_metricml_restored_series`: the stop saved only some (its log's `positions saved` line says how many) |
+| `detective_metricml_backfill_waiting` | gauge | — | Series new to the models waiting for their history to be read, with `metricml.backfill`. A jump when Prometheus sends new series, back to 0 as the backfill reads them |
+| `detective_metricml_backfill_oldest_seconds` | gauge | — | How long the series that has waited longest for its history has waited; 0 when none waits. Rising while the waiting fall: a large backlog read at `metricml.backfill_rate`. Rising while they don't: the reads fail (`detective_metricml_backfilled_series_total{result="failed"}`) |
+| `detective_metricml_backfilled_series_total` | counter | `result`: `found` (its history read and taken), `not_found` (the metrics store has none of it: the series learns from its pushes), `failed` (its group's read failed, counted at each try) | What became of the new series' backfill. `not_found` for most: the series' labels as pushed differ from the store's, such as relabelled ones; `failed` rising: the metrics store errs or times out, and the Status page says why |
+| `detective_metricml_backfill_points_total` | counter | — | Points the backfill read from the metrics store. Its rate stays under `metricml.backfill_rate` |
 | `detective_metricml_saved_series_total` | counter | — | Series' states saved to the store, every 10 minutes and at a stop: each series about once a training, every 3 hours. `detective_store_errors_total{op="metricml"}` counts the checkpoints that failed |
 | `detective_metricml_evaluation_seconds` | gauge | — | How long the models took at the last evaluation. Over half the evaluation interval for ten evaluations, the Status page says so: too many series for the CPUs |
 | `detective_metricml_push_samples_total` | counter | `result`: `accepted` (taken for the models), `duplicate` (a step's sample again, or a second sample in one step), `out_of_order` (older than one taken), `stale_marker` (Prometheus marking a series gone), `other_replica` (from an HA replica not elected), `over_cap` (a new series over `metricml.push.max_series`), `unsupported` (native histogram samples and exemplars), `unpaired` (a `_sum` or `_count` whose other half of the scrape didn't come) | What became of the pushed samples. `accepted` at about the series' scrape rate; `other_replica` about as much again for an HA pair; `over_cap` above 0: raise `max_series` or send fewer series |

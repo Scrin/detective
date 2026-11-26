@@ -490,6 +490,25 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
         {ml.saved_at ? <span title={formatFull(ml.saved_at, tz)}>{formatAgo(ml.saved_at, now)}</span> : 'not yet'}
         <span className="text-zinc-400">; {formatCount(ml.saved)} states saved</span>
       </Row>
+      {ml.backfill && (
+        <Row label="New series' history">
+          {ml.backfill.waiting > 0 ? `${formatCount(ml.backfill.waiting)} waiting` : 'none waiting'}
+          {ml.backfill.oldest && (
+            <span className="text-zinc-400" title={formatFull(ml.backfill.oldest, tz)}>
+              , the oldest for {formatDuration(now - new Date(ml.backfill.oldest).getTime())}
+            </span>
+          )}
+          <span className="text-zinc-400">
+            ; since the start {formatCount(ml.backfill.found)} read, {formatCount(ml.backfill.not_found)} not in the
+            metrics store
+          </span>
+          {ml.backfill.failed > 0 && (
+            <span className="text-amber-300" title={ml.backfill.error}>
+              , {formatCount(ml.backfill.failed)} failed
+            </span>
+          )}
+        </Row>
+      )}
     </dl>
   )
 }

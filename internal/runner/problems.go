@@ -22,20 +22,22 @@ type Problem struct {
 
 // The kinds of Problem.
 const (
-	ProblemStalled              = "stalled"
-	ProblemReadsFailing         = "reads_failing"
-	ProblemAnnotationsOff       = "annotations_off"
-	ProblemAnnotationsUnwritten = "annotations_unwritten"
-	ProblemLLMFailing           = "llm_failing"
-	ProblemTriageBehind         = "triage_behind"
-	ProblemNotificationsUnsent  = "notifications_unsent"
-	ProblemClassificationBehind = "classification_behind"
-	ProblemStoreFailing         = "store_failing"
-	ProblemPlainCredential      = "plain_credential" //nolint:gosec // a kind of problem, not a credential
-	ProblemSignalSkipped        = "signal_skipped"
-	ProblemMetricMLSlow         = "metricml_slow"
-	ProblemMetricMLPushSilent   = "metricml_push_silent"
-	ProblemMemoryHigh           = "memory_high"
+	ProblemStalled                 = "stalled"
+	ProblemReadsFailing            = "reads_failing"
+	ProblemAnnotationsOff          = "annotations_off"
+	ProblemAnnotationsUnwritten    = "annotations_unwritten"
+	ProblemLLMFailing              = "llm_failing"
+	ProblemTriageBehind            = "triage_behind"
+	ProblemNotificationsUnsent     = "notifications_unsent"
+	ProblemClassificationBehind    = "classification_behind"
+	ProblemStoreFailing            = "store_failing"
+	ProblemPlainCredential         = "plain_credential" //nolint:gosec // a kind of problem, not a credential
+	ProblemSignalSkipped           = "signal_skipped"
+	ProblemMetricMLSlow            = "metricml_slow"
+	ProblemMetricMLPushSilent      = "metricml_push_silent"
+	ProblemMetricMLBackfillFailing = "metricml_backfill_failing"
+	ProblemMetricMLBackfillBehind  = "metricml_backfill_behind"
+	ProblemMemoryHigh              = "memory_high"
 )
 
 const (

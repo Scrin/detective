@@ -35,6 +35,8 @@ type LiveOptions struct {
 	Push    PushOptions
 	// Now is the clock the displays show the models at.
 	Now func() time.Time
+	// Backfill records the series made on their first pushed sample, for TakeNew.
+	Backfill bool
 }
 
 // catchUp is the most an evaluation steps the tiers through after a pause: the newest of it.
@@ -49,6 +51,7 @@ func NewLive(o LiveOptions) (*Live, error) {
 	if l.now == nil {
 		l.now = time.Now
 	}
+	l.d.recordNew = o.Backfill
 	return l, nil
 }
 
