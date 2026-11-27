@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -55,9 +56,10 @@ type mlState struct {
 	last      metricml.Totals
 	lastTiers metricml.TierStats
 	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
-	// one failed; unsaved are the intervals a failed checkpoint didn't write. savePositions writes where the series
-	// stand, at a stop.
+	// one failed; unsaved are the intervals a failed checkpoint didn't write. saveTiers writes where the daily cap
+	// stands, with each checkpoint; savePositions writes where the series stand, at a stop.
 	save          func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error
+	saveTiers     func(ctx context.Context, st metricml.TierState, at time.Time) error
 	savePositions func(ctx context.Context, ps []metricml.Position, at time.Time) error
 	savedAt       time.Time
 	saveAll       bool
@@ -155,7 +157,8 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	}
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
-	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "step", step,
+	promotions := r.restoreTiers(ctx, ml, now)
+	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "promotions_today", promotions, "step", step,
 		"backfill", time.Duration(mc.Backfill), "backfill_rate", mc.BackfillRate, "backfill_query_rate", mc.BackfillQueryRate)
 	r.metricml = ml
 	if r.api != nil {
@@ -257,6 +260,17 @@ func (r *Runner) storeMetricML(ml *mlState) {
 		}
 		return err
 	}
+	ml.saveTiers = func(ctx context.Context, st metricml.TierState, at time.Time) error {
+		data, err := json.Marshal(st)
+		if err != nil {
+			return err
+		}
+		snap := detect.Snapshot{Name: store.MetricMLTiersSnapshot, Fingerprint: tiersFormat, Until: at, Data: data}
+		if err = r.st.SaveSnapshots(ctx, store.MetricMLTiersSnapshot, []detect.Snapshot{snap}, r.clk.Now()); err != nil {
+			r.storeFailed(ctx, store.OpMetricML, err)
+		}
+		return err
+	}
 	ml.savePositions = func(ctx context.Context, ps []metricml.Position, at time.Time) error {
 		sp := make([]store.MetricMLPosition, len(ps))
 		for i, p := range ps {
@@ -268,6 +282,32 @@ func (r *Runner) storeMetricML(ml *mlState) {
 		}
 		return err
 	}
+}
+
+// tiersFormat is the saved cap's format, its snapshot's fingerprint: another is left, and the cap starts afresh.
+const tiersFormat = "1"
+
+// restoreTiers puts back where an earlier run's daily cap stood, so a restart neither promotes again what it promoted
+// nor lets through what the cap held back. It returns how many promotions of the last day count against the cap.
+func (r *Runner) restoreTiers(ctx context.Context, ml *mlState, now time.Time) int {
+	snaps, err := r.st.Snapshots(ctx, store.MetricMLTiersSnapshot)
+	if err != nil {
+		r.storeFailed(ctx, store.OpMetricML, err)
+		return 0
+	}
+	for _, sn := range snaps {
+		if sn.Name != store.MetricMLTiersSnapshot || sn.Fingerprint != tiersFormat {
+			continue
+		}
+		var st metricml.TierState
+		if err := json.Unmarshal(sn.Data, &st); err != nil {
+			ml.log.WarnContext(ctx, "the saved cap can't be read: it starts afresh", "err", err)
+			return 0
+		}
+		ml.live.RestoreTiers(st, now)
+		return len(ml.live.TierState().Promotions)
+	}
+	return 0
 }
 
 // restoreMetricML restores the models an earlier run saved, those of a full ring's span at most, with the intervals
@@ -339,10 +379,12 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
+	var tiers metricml.TierState
 	through := ml.live.Through()
 	due := to.Sub(ml.savedAt) >= checkpointEvery
 	if due {
 		saved, ended = ml.live.Checkpoint(ml.saveAll)
+		tiers = ml.live.TierState()
 	}
 	ml.mu.Unlock()
 	ml.countPush(pc)
@@ -357,7 +399,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		ml.m.backfillRemaining.Set(ml.backfill.Takes().Seconds())
 	}
 	if due {
-		ml.checkpoint(ctx, to, through, saved, ended)
+		ml.checkpoint(ctx, to, through, saved, ended, tiers)
 	}
 	if ml.keep > 0 && ml.prune != nil && to.Sub(ml.prunedAt) >= pruneEvery {
 		// A failure waits for the next day too: it costs only space, and the store's problem says so meanwhile.
@@ -479,7 +521,7 @@ func (ml *mlState) record(at time.Time, t metricml.Totals, ts metricml.TierStats
 
 // checkpoint writes what changed by through, how far the models have read, outside the lock. After a failure the
 // next checkpoint saves every series, and the intervals this one didn't write go with it.
-func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended) {
+func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended, tiers metricml.TierState) {
 	if ml.save == nil {
 		return // nowhere to save to
 	}
@@ -487,6 +529,9 @@ func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved 
 	if err := ml.save(ctx, through, saved, ended); err != nil {
 		ml.saveAll, ml.unsaved = true, ended
 		return
+	}
+	if ml.saveTiers != nil {
+		_ = ml.saveTiers(ctx, tiers, at) // the store's problem says when it fails; the next checkpoint tries again
 	}
 	ml.savedAt, ml.saveAll, ml.unsaved, ml.lastSave = at, false, nil, at
 	ml.savedSeries += len(saved)
@@ -517,10 +562,11 @@ func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	ml.mu.Lock()
 	ml.stopping = true
 	saved, ended := ml.live.Checkpoint(ml.saveAll)
+	tiers := ml.live.TierState()
 	through := ml.live.Through()
 	ps := ml.live.Positions()
 	ml.mu.Unlock()
-	ml.checkpoint(ctx, at, through, saved, ended)
+	ml.checkpoint(ctx, at, through, saved, ended, tiers)
 	if ml.savePositions == nil {
 		return
 	}

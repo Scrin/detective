@@ -621,6 +621,58 @@ func TestTiers(t *testing.T) {
 	}
 }
 
+// TestTiersRestore: tiers restored from an earlier run's state carry on with its cap. The signal it promoted opens
+// again sent as promoted, without counting again; the one its cap held back stays join-only though the cap has room
+// now; the day's promotion still counts against the cap; a restored signal that doesn't open again within the grace
+// is forgotten.
+func TestTiersRestore(t *testing.T) {
+	ent := func(h string) inventory.Entity {
+		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: h}, Group: inventory.Ref{Label: "job", Value: "app"}}
+	}
+	bad := func(h string, n int) Group {
+		var vs []SeriesView
+		for i := range n {
+			vs = append(vs, SeriesView{Key: h + strconv.Itoa(i), Labels: gauge(h), Ratio: 2, Since: t0, KMeans: true, Established: 48 * time.Hour})
+		}
+		return Group{Entity: ent(h), Family: "queue_depth", Scored: 4, Anomalous: vs}
+	}
+	open := DefaultRollup()
+	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
+	before := NewTiers(DefaultRollup(), open, 1)
+	for m := range 12 {
+		before.Step(t0.Add(time.Duration(m)*time.Minute), []Group{bad("h1", 3), bad("h2", 3)})
+	}
+	state := before.State()
+	if len(state.Promotions) != 1 || len(state.Promoted) != 1 || len(state.Capped) != 1 {
+		t.Fatalf("state %+v: want h1 promoted, h2 capped", state)
+	}
+	state.Promoted = append(state.Promoted, "metricml/queue_depth/host=gone/job=app")
+
+	// The restart: the cap now has room for one more, as h2 still meets the open conditions.
+	restart := t0.Add(20 * time.Minute)
+	after := NewTiers(DefaultRollup(), open, 2)
+	after.Restore(state, restart)
+	var sent []detect.Signal
+	for m := range 12 {
+		o, _ := after.Step(restart.Add(time.Duration(m)*time.Minute), []Group{bad("h1", 3), bad("h2", 3), bad("h3", 3)})
+		sent = append(sent, o...)
+	}
+	how := map[string]bool{}
+	for _, s := range sent {
+		how[s.Entity.Scope.Value] = !s.JoinOnly
+	}
+	if !how["h1"] || how["h2"] || !how["h3"] {
+		t.Errorf("after the restart, promoted: %v; want h1 as it was, h2 held back as it was, and h3 in the cap's room", how)
+	}
+	if st := after.Stats(); st.Promoted != 1 || st.OpenPromoted != 2 || len(after.State().Promotions) != 2 {
+		t.Errorf("stats %+v, %d promotions: want one promotion since the restart, h3's, two open promoted, two in the day", st, len(after.State().Promotions))
+	}
+	after.Step(restart.Add(restoreGrace), []Group{bad("h1", 3), bad("h2", 3), bad("h3", 3)})
+	if got := after.State().Promoted; slices.Contains(got, "metricml/queue_depth/host=gone/job=app") || len(got) != 2 {
+		t.Errorf("promoted %v an hour after the restart: want the signal that didn't open again forgotten", got)
+	}
+}
+
 // pull feeds l what src has at the step at, as Prometheus would push it, and steps the tiers to it.
 func pull(t *testing.T, l *Live, src Ranger, sel string, at time.Time) Result {
 	t.Helper()

@@ -156,6 +156,55 @@ type Tiers struct {
 	capped     map[string]bool
 	promotions []time.Time
 	stats      TierStats
+	// restoredAt is when Restore put back an earlier run's promoted and capped signals: those that haven't opened
+	// again by restoreGrace after it are forgotten, as their episodes ended while nothing watched.
+	restoredAt time.Time
+}
+
+// restoreGrace is how long a signal an earlier run promoted or capped has to open again after a restart to stay so:
+// long enough for the rollup to raise it again from the series as they stood at the stop.
+const restoreGrace = time.Hour
+
+// TierState is where the tiers' daily cap stands, for a restart to carry on from: when each promotion of the last day
+// was, and the open signals promoted and those the cap held back.
+type TierState struct {
+	Promotions []time.Time `json:"promotions"`
+	Promoted   []string    `json:"promoted,omitempty"`
+	Capped     []string    `json:"capped,omitempty"`
+}
+
+// State returns where the tiers' cap stands.
+func (ts *Tiers) State() TierState {
+	s := TierState{Promotions: slices.Clone(ts.promotions)}
+	for id := range ts.promoted {
+		s.Promoted = append(s.Promoted, id)
+	}
+	for id := range ts.capped {
+		s.Capped = append(s.Capped, id)
+	}
+	slices.Sort(s.Promoted)
+	slices.Sort(s.Capped)
+	return s
+}
+
+// Restore puts back where an earlier run's cap stood, before the first Step, so a restart neither promotes again
+// what it promoted nor lets through what its cap held back: the promotions of the day before now count against the
+// cap, a promoted signal that opens again is sent as promoted without counting, and a capped one stays join-only.
+func (ts *Tiers) Restore(s TierState, now time.Time) {
+	cut := now.Add(-24 * time.Hour)
+	for _, p := range s.Promotions {
+		if !p.Before(cut) && !p.After(now) {
+			ts.promotions = append(ts.promotions, p)
+		}
+	}
+	slices.SortFunc(ts.promotions, time.Time.Compare)
+	for _, id := range s.Promoted {
+		ts.promoted[id] = true
+	}
+	for _, id := range s.Capped {
+		ts.capped[id] = true
+	}
+	ts.restoredAt = now
 }
 
 // TierStats count what the tiers did.
@@ -188,6 +237,27 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 	}
 	cut := t.Add(-24 * time.Hour)
 	ts.promotions = slices.DeleteFunc(ts.promotions, func(p time.Time) bool { return p.Before(cut) })
+	// A signal an earlier run promoted, open again after the restart, is sent as promoted, as it was: its candidate
+	// goes on, and it doesn't count against the cap again.
+	for i, s := range opened {
+		if o := ts.join.open[s.ID]; o != nil && ts.promoted[s.ID] {
+			o.sig.JoinOnly = false
+			opened[i] = o.sig
+		}
+	}
+	if !ts.restoredAt.IsZero() && t.Sub(ts.restoredAt) >= restoreGrace {
+		for id := range ts.promoted {
+			if ts.join.open[id] == nil {
+				delete(ts.promoted, id)
+			}
+		}
+		for id := range ts.capped {
+			if ts.join.open[id] == nil {
+				delete(ts.capped, id)
+			}
+		}
+		ts.restoredAt = time.Time{}
+	}
 	for _, g := range groups {
 		id := signalID(g)
 		o := ts.join.open[id]
@@ -232,7 +302,12 @@ func (ts *Tiers) Active() []detect.Signal { return ts.join.Open() }
 // Stats returns what the tiers have done.
 func (ts *Tiers) Stats() TierStats {
 	s := ts.stats
-	s.Open, s.OpenPromoted = len(ts.join.open), len(ts.promoted)
+	s.Open = len(ts.join.open)
+	for id := range ts.promoted {
+		if ts.join.open[id] != nil {
+			s.OpenPromoted++
+		}
+	}
 	return s
 }
 

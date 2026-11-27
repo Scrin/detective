@@ -186,6 +186,12 @@ func (l *Live) Pixel(version, pixel int) (PixelView, bool) { return l.d.Pixel(ve
 // Jury returns the jury on the series pinned, or one autopilot picks: see Detector.Jury.
 func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.now(), pin) }
 
+// TierState returns where the tiers' daily cap stands, to save: see Tiers.State.
+func (l *Live) TierState() TierState { return l.tiers.State() }
+
+// RestoreTiers puts back where an earlier run's cap stood, before the first step: see Tiers.Restore.
+func (l *Live) RestoreTiers(s TierState, now time.Time) { l.tiers.Restore(s, now) }
+
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
 

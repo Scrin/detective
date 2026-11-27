@@ -515,8 +515,11 @@ func (s *Store) inTx(ctx context.Context, f func(pgx.Tx) error) error {
 func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect.Snapshot, now time.Time) (err error) {
 	// The log intake's rates go with its templates; the runner counts their failures as the templates'.
 	op := OpTemplates
-	if prefix == detect.BaselinePrefix {
+	switch prefix {
+	case detect.BaselinePrefix:
 		op = OpBaselines
+	case MetricMLTiersSnapshot:
+		op = OpMetricML
 	}
 	ctx, end := s.call(ctx, op, "snapshots")
 	defer end(&err)

@@ -320,16 +320,28 @@ func TestMetricMLRestart(t *testing.T) {
 	ml, _ := newMLState(t, t0, fault, stop, mc)
 	r.storeMetricML(ml)
 	ml.saveAll = true
+	// Where the daily cap stood: two promotions in the last day, one a day and a half ago, a signal promoted and one
+	// held back.
+	held := metricml.TierState{
+		Promotions: []time.Time{stop.Add(-36 * time.Hour), stop.Add(-3 * time.Hour), stop.Add(-time.Hour)},
+		Promoted:   []string{"metricml/queue_depth/host=h1/job=app"}, Capped: []string{"metricml/queue_depth/host=h2/job=app"},
+	}
+	ml.live.RestoreTiers(held, stop)
 	ml.stop(ctx, stop)
 
+	var promotions int
 	start := func() *mlState {
 		next, _ := newMLState(t, t0, fault, stop, mc)
 		r.restoreMetricML(ctx, next, metricml.DefaultConfig(), stop.Add(2*time.Minute))
+		promotions = r.restoreTiers(ctx, next, stop.Add(2*time.Minute))
 		return next
 	}
 	next := start()
 	if next.restored != 1 || next.resumed != 1 || read(next.m.resumed) != 1 {
 		t.Fatalf("restored %d, resumed %d: want the series, and where it stood", next.restored, next.resumed)
+	}
+	if got := next.live.TierState(); promotions != 2 || !slices.Equal(got.Promoted, held.Promoted) || !slices.Equal(got.Capped, held.Capped) {
+		t.Errorf("the cap after the restart: %d promotions, %+v; want the last day's two, and the promoted and capped signals", promotions, got)
 	}
 	if again := start(); again.restored != 1 || again.resumed != 0 {
 		t.Errorf("a start after that: restored %d, resumed %d; want the models, and no positions", again.restored, again.resumed)
