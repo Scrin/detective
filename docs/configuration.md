@@ -412,8 +412,8 @@ YAML. Nothing is added by itself: read the findings behind a suggestion before a
 Learned models of metric series: each series Prometheus pushes to Detective gets a ring of small models of how it has
 behaved lately, and a series that stops behaving as it has is anomalous. An entity's anomalous series of one metric
 family make a `metricml` signal. It starts as one that only joins other detectors' candidates, as evidence, and draws
-no other signal into them; it opens a candidate of its own when its family also meets the `open` conditions, at most
-`max_candidates_per_day` a day. Experimental, and off by default.
+no other signal into them; it's promoted to open a candidate of its own when its family also meets the `open`
+conditions, at most `max_candidates_per_day` signals a day. Experimental, and off by default.
 
 | Key | Default | What it does |
 |---|---|---|
@@ -438,7 +438,7 @@ no other signal into them; it opens a candidate of its own when its family also 
 | `metricml.open.established` | `24h` | As `join.established`, to open a candidate. |
 | `metricml.open.hold` | `15m` | As `join.hold`, to open a candidate. |
 | `metricml.close_after` | `30m` | How long a signal's family must not meet the `join` conditions before the signal ends. |
-| `metricml.max_candidates_per_day` | `10` | The most candidates `metricml` signals open in 24 hours. Over it, they only join others (`detective_metricml_signals_total{tier="capped"}`). `0` means no cap. A restart carries on where the cap stood, saved with each checkpoint: the last day's promotions still count, a signal promoted before it is still promoted, and one the cap held back still waits. |
+| `metricml.max_candidates_per_day` | `10` | The most `metricml` signals promoted to open candidates in 24 hours. It counts signals, not candidates: one event that makes several families' signals on one entity at once, such as a filesystem's free, available and size bytes, takes one each, though they end up in one candidate. Over it, they only join others (`detective_metricml_signals_total{tier="capped"}`). `0` means no cap. A restart carries on where the cap stood, saved with each checkpoint: the last day's promotions still count, a signal promoted before it is still promoted, and one the cap held back still waits. |
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
 | `metricml.keep_intervals` | `7d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a series, 100 MB for 25,000 series. At least `6h`, the training window a restart restores them from; `0` keeps them for good. |
 | `metricml.forget_after` | `24h` | How long a series may send nothing, while the rest of its data comes, before its models are let go, with their memory and saved state. Until then a series that comes back, such as a machine off overnight, scores again at once; after, it's a new series, and the backfill reads its history again. Only time data comes counts: while Detective is stopped, nothing reaches it, or an HA cluster (`push.cluster_label`) sends nothing for 15 minutes or more, no series grows more silent, so an outage doesn't let go of every series at once. Where series are replaced, such as containers recreated, the models hold the last `forget_after` of them besides those sending. At least `1h`; `0` keeps every series. |

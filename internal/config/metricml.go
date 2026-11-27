@@ -28,7 +28,8 @@ type MetricML struct {
 	Open MetricMLConditions `yaml:"open"`
 	// CloseAfter is how long a signal's family must not meet the join conditions before the signal ends.
 	CloseAfter model.Duration `yaml:"close_after"`
-	// MaxCandidatesPerDay caps the candidates metricml's signals open in 24 hours; over it, they only join. 0 means
+	// MaxCandidatesPerDay caps the signals promoted to open candidates in 24 hours, counting signals, not candidates:
+	// several families' signals of one event on one entity take one each. Over it, they only join. 0 means
 	// no cap.
 	MaxCandidatesPerDay int `yaml:"max_candidates_per_day"`
 	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
