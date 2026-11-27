@@ -211,12 +211,12 @@ func (b *Builder) fieldsText(lines []query.LogLine, truncated bool, frag string,
 			return values[i] < values[j]
 		})
 		if len(values) == 1 {
-			same = append(same, k+"="+short(values[0]))
+			same = append(same, k+"="+short(b.Redact.Label("", k, values[0])))
 			continue
 		}
 		f := field{key: k, n: n, top: vs[values[0]]}
 		for _, v := range values[:min(len(values), fieldsValues)] {
-			f.values = append(f.values, fmt.Sprintf("%d× %s", vs[v], short(v)))
+			f.values = append(f.values, fmt.Sprintf("%d× %s", vs[v], short(b.Redact.Label("", k, v))))
 		}
 		if len(values) > fieldsValues {
 			f.values = append(f.values, fmt.Sprintf("and %d more values", len(values)-fieldsValues))

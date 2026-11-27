@@ -1,6 +1,6 @@
-// Package redact masks what mustn't reach the LLM. Secrets are always replaced. IPs, emails, URLs and patterns of the
-// user's own are replaced with stable placeholders such as ip_3fa1, so the model can still tell that two lines name
-// the same client or link without learning who or what it is.
+// Package redact masks what mustn't reach the LLM. Secrets are always replaced. IPs, emails, URLs, patterns of the
+// user's own and the values of the labels named are replaced with stable placeholders such as ip_3fa1, so the model
+// can still tell that two lines name the same client, link or sensor without learning who or what it is.
 package redact
 
 import (
@@ -74,11 +74,12 @@ type Mask struct {
 
 // Redactor masks secrets and the configured personal data.
 type Redactor struct {
-	key   []byte
-	masks []Mask
-	ip    bool
-	email bool
-	url   bool
+	key    []byte
+	masks  []Mask
+	labels *labelMask
+	ip     bool
+	email  bool
+	url    bool
 	// Counted, when set, is told about each value masked: secret, ip, email, url, or a pattern's name. Redactors
 	// are used at once from several goroutines, so it must be safe for that.
 	Counted func(mask string)
@@ -110,6 +111,25 @@ func New(builtins []string, patterns map[string]string) (*Redactor, error) {
 	return r, nil
 }
 
+// MaskLabels has r mask the values of the labels in jobs wherever they're written, as a selector or a list of labels
+// writes them, or as JSON keys: a label such as a home automation entity's friendly name, which may name a person or
+// a place. Each label is masked in the jobs given, and in every job without any. The job is the job label beside the
+// value, in the same braces or else on the same line; a value the text gives no job for is masked. It returns r.
+func (r *Redactor) MaskLabels(jobs map[string][]string) *Redactor {
+	r.labels = newLabelMask(jobs)
+	return r
+}
+
+// Label returns value as the LLM may see it as the label name's in job ("" when it isn't known): its placeholder when
+// r masks the label there, as it is otherwise. It's for text that lists a label's values without naming the label at
+// each, such as a breakdown by it.
+func (r *Redactor) Label(job, name, value string) string {
+	if r == nil || r.labels == nil || value == "" || !r.labels.masks(name, job) {
+		return value
+	}
+	return r.placeholder(name, value)
+}
+
 // ForConfig returns a redactor with redact's masks and every scope's: what the LLM sees mixes scopes, so a mask
 // declared for one applies to all.
 func ForConfig(cfg *config.Config) (*Redactor, error) {
@@ -124,7 +144,11 @@ func ForConfig(cfg *config.Config) (*Redactor, error) {
 		}
 		maps.Copy(patterns, sc.MaskPatterns)
 	}
-	return New(builtins, patterns)
+	r, err := New(builtins, patterns)
+	if err != nil {
+		return nil, err
+	}
+	return r.MaskLabels(cfg.Redact.LabelJobs()), nil
 }
 
 // Secrets returns s with the secrets replaced, and nothing else: for text kept outside the LLM's path, such as a log
@@ -143,7 +167,11 @@ func (r *Redactor) String(s string) string {
 	if r == nil {
 		return s
 	}
-	// The user's patterns go first: one such as a Matrix ID can contain a host name or address of its own.
+	// Label values go first, each whole, though one may hold an address or match a pattern of the user's.
+	if r.labels != nil {
+		s = r.labels.mask(s, r.placeholder)
+	}
+	// The user's patterns go next: one such as a Matrix ID can contain a host name or address of its own.
 	for _, m := range r.masks {
 		s = m.Pattern.ReplaceAllStringFunc(s, func(v string) string { return r.placeholder(m.Name, v) })
 	}

@@ -8,8 +8,10 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel/attribute"
 
@@ -434,9 +436,19 @@ func labelText(labels map[string]string) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+"="+labels[k])
+		parts = append(parts, k+"="+labelValue(labels[k]))
 	}
 	return strings.Join(parts, " ")
+}
+
+// labelValue writes v as a label's value for the LLM: bare when it's a plain word, quoted otherwise, so that where a
+// value ends is never in doubt, for the model nor for redact's masks of labels.
+func labelValue(v string) string {
+	plain := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_.:-", r) }
+	if v != "" && strings.IndexFunc(v, func(r rune) bool { return !plain(r) }) < 0 {
+		return v
+	}
+	return strconv.Quote(v)
 }
 
 // addNeighbours lists the other open candidates on the same scopes.

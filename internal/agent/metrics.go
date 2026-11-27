@@ -101,7 +101,7 @@ func (t *Tools) listMetrics(ctx context.Context, word, labels string) (string, e
 			count = "at least " + count
 		}
 		fmt.Fprintf(&b, "%s: %s series", n, count)
-		if desc := describeLabels(ss); desc != "" {
+		if desc := describeLabels(ss, t.Redact.Label); desc != "" {
 			b.WriteString("; labels: " + desc)
 		}
 		b.WriteString("\n")
@@ -145,12 +145,13 @@ func labelSuffix(labels string) string {
 	return ", " + labels
 }
 
-// describeLabels names each label of series, but the metric name, with how many values it has and a few of them.
-func describeLabels(series []map[string]string) string {
+// describeLabels names each label of series, but the metric name, with how many values it has and a few of them, each
+// as mask writes it in its series' job.
+func describeLabels(series []map[string]string, mask func(job, label, value string) string) string {
 	values := map[string][]string{}
 	for _, s := range series {
 		for k, v := range s {
-			if k != "__name__" && !slices.Contains(values[k], v) {
+			if v = mask(s["job"], k, v); k != "__name__" && !slices.Contains(values[k], v) {
 				values[k] = append(values[k], v)
 			}
 		}

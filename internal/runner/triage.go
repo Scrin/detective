@@ -101,7 +101,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 		w.classifier = agent.NewClassifier(client, cfg.LLM, red)
 		w.classifier.Log = r.logs.classify
 	}
-	tools := &agent.Tools{Sources: r.sources, Scopes: cfg.Scopes, Alertmanagers: ams, Now: r.clk.Now, Location: cfg.Location}
+	tools := &agent.Tools{Sources: r.sources, Scopes: cfg.Scopes, Alertmanagers: ams, Now: r.clk.Now, Location: cfg.Location, Redact: red}
 	if r.logsQ != nil {
 		tools.Lines = r.logsQ
 	}

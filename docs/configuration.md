@@ -259,6 +259,9 @@ labels, trace attributes and log lines reach the LLM as they are.
 |---|---|---|
 | `redact.mask` | none | Built-in masks: `ip`, `email` and `url` (whole links, also JSON-escaped or percent-encoded inside another URL). What they match is replaced with a stable placeholder, such as `ip_3fa1`, before anything reaches the LLM. `[ip, email]` suits most setups; `url` also hides the upstream addresses in proxy errors, which triage often needs to tell what failed. |
 | `redact.mask_patterns` | none | Masks of your own, as a placeholder name and a regular expression, such as `customer_id: 'cust-[0-9]{6,}'`. A pattern that matches empty text is refused. |
+| `redact.mask_labels` | none | Labels whose values may name a person or a place, masked wherever they're written for the LLM, each value with a stable placeholder named after its label, such as `friendly_name_3fa1`: in the series and selectors of the evidence, signal summaries, query results and alerts, and in JSON. For example `[{ label: friendly_name, jobs: [home] }, { label: name, jobs: [sensors] }]`. |
+| `redact.mask_labels[].label` | — | The label, such as a home automation entity's `friendly_name` and `entity`, or a sensor tag's `name`. Not `job`. |
+| `redact.mask_labels[].jobs` | every job | The jobs whose series the label is masked in. A value's job is the `job` label beside it, in the same braces or else on the same line, as in a signal's summary that ends with its entity; where the text gives none, as in a breakdown by the label or a log line's fields, the value is masked. Without `jobs`, a common label such as `name` is masked in every job's series, such as containers' names. |
 
 These and every scope's masks apply together. A placeholder is the same for the same value for as long as
 Detective runs, so triage can still see that two lines are about the same address, and it's keyed with a random key,

@@ -109,7 +109,7 @@ func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, so
 		return nil, err
 	}
 	r := &replayer{cfg: cfg, selfFrom: sources.Metrics, selfViews: map[int64]agent.SelfLoad{}}
-	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location}
+	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location, Redact: red}
 	if eps.Tempo != nil {
 		tools.Tempo = tempo.New(eps.Tempo)
 	}

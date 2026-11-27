@@ -81,8 +81,12 @@ func TestSustainedSummaryNames(t *testing.T) {
 		t.Errorf("summary %q: want the series named by its first three labels", s.Summary)
 	}
 	g.Anomalous[0].Name = []NameLabel{{"name", long}}
-	if s := newSignal(t0.Add(time.Hour), "id", g, WhySustained); !strings.Contains(s.Summary, "(name="+strings.Repeat("x", maxNameValue-1)+"…)") {
+	if s := newSignal(t0.Add(time.Hour), "id", g, WhySustained); !strings.Contains(s.Summary, `(name="`+strings.Repeat("x", maxNameValue-1)+`…")`) {
 		t.Errorf("summary %q: want a long value cut at %d characters", s.Summary, maxNameValue)
+	}
+	g.Anomalous[0].Name = []NameLabel{{"friendly_name", "Hall window sensor"}, {"entity", "sensor.hall_window"}}
+	if s := newSignal(t0.Add(time.Hour), "id", g, WhySustained); !strings.Contains(s.Summary, `(friendly_name="Hall window sensor" entity=sensor.hall_window)`) {
+		t.Errorf("summary %q: want a value with spaces quoted, a plain one bare", s.Summary)
 	}
 	g.Anomalous[0].Name = nil
 	if s := newSignal(t0.Add(time.Hour), "id", g, WhySustained); !strings.Contains(s.Summary, "one series of tag_temperature on ") {

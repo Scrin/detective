@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -76,12 +77,17 @@ func (p *proxy) SeriesLabels(context.Context, []string, time.Time, time.Time) ([
 	return out, false, nil
 }
 
-func breakdown(t *testing.T, p *proxy) string {
+func breakdown(t *testing.T, p *proxy, masked ...string) string {
+	jobs := map[string][]string{}
+	for _, l := range masked {
+		jobs[l] = []string{"proxy"}
+	}
 	t.Helper()
 	red, err := redact.New(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	red.MaskLabels(jobs)
 	split := func(name, label string) (string, bool) {
 		if name != "span_latency" {
 			return "", false
@@ -106,6 +112,21 @@ func breakdown(t *testing.T, p *proxy) string {
 		}
 	}
 	return ""
+}
+
+// TestBreakdownMasked: a breakdown by a label redact masks writes each part as its placeholder, which the label isn't
+// written beside.
+func TestBreakdownMasked(t *testing.T) {
+	start := time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC)
+	got := breakdown(t, &proxy{
+		start:  start,
+		before: map[string]float64{"chat.example.com": 10, "shop.example.com": 0.05, "api.example.com": 0.04},
+		during: map[string]float64{"chat.example.com": 10.5, "shop.example.com": 0.05, "api.example.com": 0.04},
+		total:  [2]float64{0.05, 1},
+	}, "http_host")
+	if strings.Contains(got, "example.com") || !regexp.MustCompile(`\n  http_host_[0-9a-f]{4}: 10 → 10\.5\n`).MatchString(got) {
+		t.Errorf("got\n%s\nwant each part masked", got)
+	}
 }
 
 // TestBreakdownMix checks a percentile that rose because more of its requests were long polls, slow by design: no

@@ -174,6 +174,8 @@ func TestParseErrors(t *testing.T) {
 		{"warm_start, gone", "metricml: { enabled: true, warm_start: 54h }\n", "metricml.warm_start is gone: a start reads no history"},
 		{"backfill without a rate", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, backfill_rate: 0 }\n", "backfill_rate must be positive"},
 		{"backfill without a query rate", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, backfill_query_rate: 0 }\n", "backfill_query_rate must be positive"},
+		{"a label to mask that isn't one", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: friendly_name, jobs: [home] }, { label: 'friendly name' }] }\n", `mask_labels[1].label: "friendly name" isn't a label that can be masked`},
+		{"a label to mask in an empty job", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: name, jobs: [''] }] }\n", `mask_labels[0].jobs: an empty job`},
 		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

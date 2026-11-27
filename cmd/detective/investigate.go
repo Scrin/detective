@@ -111,6 +111,7 @@ func runInvestigate(ctx context.Context, args []string, stdout io.Writer) (err e
 	if err != nil {
 		return err
 	}
+	tools.Redact = red
 	card := ""
 	if cfg.SystemCard != "" {
 		b, err := os.ReadFile(cfg.SystemCard)

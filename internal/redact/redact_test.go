@@ -156,3 +156,17 @@ func TestCounted(t *testing.T) {
 		t.Errorf("counting changed what's masked:\n%s\n%s", a, b)
 	}
 }
+
+// TestForConfigMasksLabels: the configuration's mask_labels reach the redactor, each in its jobs or every job's.
+func TestForConfigMasksLabels(t *testing.T) {
+	r, err := redact.ForConfig(&config.Config{Redact: config.Redact{MaskLabels: []config.MaskLabel{
+		{Label: "friendly_name", Jobs: []string{"home"}}, {Label: "name", Jobs: []string{"bridge"}}, {Label: "owner"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.String(`up{friendly_name="John's phone", job="home"} up{name="Sauna", job="bridge"} up{name="orders", owner="Anna", job="app"}`)
+	if strings.Contains(got, "John") || strings.Contains(got, "Sauna") || strings.Contains(got, "Anna") || !strings.Contains(got, `name="orders"`) {
+		t.Errorf("got %s: want the friendly name, the bridge's name and the owner masked, the app's name kept", got)
+	}
+}

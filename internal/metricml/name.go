@@ -3,7 +3,9 @@ package metricml
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 	"unique"
 )
 
@@ -90,7 +92,17 @@ func nameText(n []NameLabel) string {
 		if r := []rune(v); len(r) > maxNameValue {
 			v = string(r[:maxNameValue-1]) + "…"
 		}
-		parts = append(parts, l.Label+"="+v)
+		parts = append(parts, l.Label+"="+labelValue(v))
 	}
 	return strings.Join(parts, " ")
+}
+
+// labelValue writes v as a label's value for the LLM: bare when it's a plain word, quoted otherwise, so that where a
+// value ends is never in doubt, for the model nor for redact's masks of labels.
+func labelValue(v string) string {
+	plain := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_.:-", r) }
+	if v != "" && strings.IndexFunc(v, func(r rune) bool { return !plain(r) }) < 0 {
+		return v
+	}
+	return strconv.Quote(v)
 }

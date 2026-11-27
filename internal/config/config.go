@@ -605,6 +605,14 @@ func (c *Config) Validate() error {
 	add("custom_signals", validateSignals(c.CustomSignals))
 	add("scopes", validateScopes(c.Scopes))
 	add("redact", errors.Join(validateMasks("", c.Redact.Mask, c.Redact.MaskPatterns)...))
+	for i, m := range c.Redact.MaskLabels {
+		if !labelNameRE.MatchString(m.Label) || m.Label == "__name__" || m.Label == "job" {
+			add("redact", fmt.Errorf("mask_labels[%d].label: %q isn't a label that can be masked; want a label's name, such as friendly_name", i, m.Label))
+		}
+		if slices.Contains(m.Jobs, "") {
+			add("redact", fmt.Errorf("mask_labels[%d].jobs: an empty job; leave jobs out to mask %s in every job", i, m.Label))
+		}
+	}
 	if len(c.Scopes) > 0 && c.Sources.Loki == nil {
 		add("scopes", errors.New("scopes need sources.loki"))
 	}

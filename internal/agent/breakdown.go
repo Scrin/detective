@@ -228,7 +228,8 @@ func (b *Builder) partsText(label string, ss []query.Series, total window, total
 		if !w.hasBefore && !w.hasDuring {
 			continue
 		}
-		name := q.Labels[label]
+		// A masked label's part is its placeholder: in the series' job, or in any when the split drops the job.
+		name := b.Redact.Label(q.Labels["job"], label, q.Labels[label])
 		if name == "" {
 			name = "(none)"
 		}

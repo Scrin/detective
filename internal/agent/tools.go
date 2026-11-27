@@ -16,6 +16,7 @@ import (
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
 	"github.com/Scrin/detective/internal/stats"
@@ -33,6 +34,9 @@ type Tools struct {
 	Catalogue MetricCatalogue
 	Now       func() time.Time
 	Location  *time.Location
+	// Redact masks the values of masked labels where a result lists them without naming the label at each; the
+	// triager redacts the whole result after.
+	Redact *redact.Redactor
 }
 
 // Limits on what one tool call returns.

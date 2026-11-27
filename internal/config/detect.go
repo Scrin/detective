@@ -256,6 +256,38 @@ type Redact struct {
 	Mask []string `yaml:"mask"`
 	// MaskPatterns adds masks of your own, as a placeholder name and a regular expression.
 	MaskPatterns map[string]string `yaml:"mask_patterns"`
+	// MaskLabels lists labels whose values are masked wherever they're written, such as a home automation entity's
+	// friendly name, which may name a person or a place: each in the jobs given, or every job's.
+	MaskLabels []MaskLabel `yaml:"mask_labels"`
+}
+
+// MaskLabel is a label whose values are masked: in the series of the jobs listed, or of every job without any.
+type MaskLabel struct {
+	Label string   `yaml:"label"`
+	Jobs  []string `yaml:"jobs"`
+}
+
+// LabelJobs returns each masked label's jobs, nil for a label masked in every job, as one entry without jobs makes it.
+func (r Redact) LabelJobs() map[string][]string {
+	if len(r.MaskLabels) == 0 {
+		return nil
+	}
+	out := map[string][]string{}
+	var every []string
+	for _, m := range r.MaskLabels {
+		if len(m.Jobs) == 0 {
+			every = append(every, m.Label)
+		}
+		for _, j := range m.Jobs {
+			if !slices.Contains(out[m.Label], j) {
+				out[m.Label] = append(out[m.Label], j)
+			}
+		}
+	}
+	for _, l := range every {
+		out[l] = nil
+	}
+	return out
 }
 
 // BuiltinMasks are the masks redact and a scope can name in mask.
@@ -264,6 +296,7 @@ var BuiltinMasks = []string{"ip", "email", "url"}
 var (
 	scopeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	maskNameRE  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	matcherRE   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"`)
 )
 
