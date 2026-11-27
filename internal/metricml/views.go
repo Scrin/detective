@@ -422,6 +422,34 @@ func (d *Detector) juryOf(s *series, pixel, version int, why string) JuryView {
 	return v
 }
 
+// PixelView is the series at one of the wall's pixels, for its hover card: what the layout doesn't say, its key and
+// name.
+type PixelView struct {
+	Layout int         `json:"layout"`
+	Pixel  int         `json:"pixel"`
+	Key    string      `json:"key"`
+	Family string      `json:"family"`
+	Entity string      `json:"entity"`
+	Name   []NameLabel `json:"name,omitempty"`
+}
+
+// Pixel returns the series at pixel in the layout version, the current one or the one before it, as a hover may come
+// before a new layout reached the viewer; false when there's none.
+func (d *Detector) Pixel(version, pixel int) (PixelView, bool) {
+	o := d.layoutNow()
+	var s *series
+	switch {
+	case version == o.layout.Version && pixel >= 0 && pixel < len(o.series):
+		s = o.series[pixel]
+	case version == o.prevVersion && pixel >= 0 && pixel < len(o.prev):
+		s = o.prev[pixel]
+	}
+	if s == nil || d.series[s.key] != s {
+		return PixelView{}, false
+	}
+	return PixelView{Layout: version, Pixel: pixel, Key: s.key, Family: s.family, Entity: s.entity.Value().String(), Name: d.nameOf(s)}, true
+}
+
 func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	l := s.last
 	v := JuryView{

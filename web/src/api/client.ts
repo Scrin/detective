@@ -4,16 +4,17 @@ import type {
   Detail,
   Feedback,
   Finding,
-  LogLevels,
-  LogState,
-  Overview,
-  Settings,
   JuryPin,
   JuryView,
+  LogLevels,
+  LogState,
   MetricMLOverview,
   MetricMLSeries,
-  Status,
+  Overview,
+  PixelView,
   RulesReport,
+  Settings,
+  Status,
   StoreInfo,
   WallView,
 } from './types'
@@ -75,6 +76,8 @@ export const api = {
   metricmlSeries: (key: string) => get<MetricMLSeries>(`/api/metricml/series?key=${encodeURIComponent(key)}`),
   /** The wall's frame, with its layout when layout (a version) isn't the current one. */
   wall: (layout?: number) => get<WallView>(`/api/metricml/wall${layout === undefined ? '' : `?layout=${layout}`}`),
+  /** The series at a pixel of the wall's layout, for its hover card. */
+  pixel: (layout: number, pixel: number) => get<PixelView>(`/api/metricml/pixel?layout=${layout}&pixel=${pixel}`),
   /** The jury on the series pinned, by its key when it's known, or the one autopilot picks without a pin. */
   jury: (pin?: JuryPin) => {
     const q = new URLSearchParams()

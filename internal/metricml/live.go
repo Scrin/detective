@@ -180,6 +180,9 @@ func (l *Live) Overview() OverviewView { return l.d.Overview(l.now()) }
 // SeriesDetail returns the series with key in detail: see Detector.SeriesDetail.
 func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
 
+// Pixel returns the series at one of the wall's pixels: see Detector.Pixel.
+func (l *Live) Pixel(version, pixel int) (PixelView, bool) { return l.d.Pixel(version, pixel) }
+
 // Jury returns the jury on the series pinned, or one autopilot picks: see Detector.Jury.
 func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.now(), pin) }
 

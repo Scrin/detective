@@ -76,6 +76,14 @@ func (v liveViews) RemoteWrite(context.Context, []byte) error { return server.Er
 
 func (v liveViews) Changes() <-chan struct{} { return nil }
 
+func (v liveViews) Pixel(version, pixel int) (metricml.PixelView, error) {
+	p, ok := v.l.Pixel(version, pixel)
+	if !ok {
+		return p, server.ErrNotFound
+	}
+	return p, nil
+}
+
 func (v liveViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	j, ok := v.l.Jury(pin)
 	if !ok {
@@ -141,6 +149,16 @@ func TestMetricMLViews(t *testing.T) {
 	}
 	golden(t, "metricml-wall.json", wall)
 	golden(t, "metricml-jury.json", jury)
+	// The hover card's series: the jury's pixel is h1's orders queue, named; a layout gone has none.
+	j := jury.(metricml.JuryView)
+	px, err := api.MetricMLPixel(j.Layout, j.Pixel)
+	if p, ok := px.(metricml.PixelView); err != nil || !ok || p.Key != j.Key || !reflect.DeepEqual(p.Name, j.Name) {
+		t.Fatalf("pixel %d: %+v %v, want the jury's series and name", j.Pixel, px, err)
+	}
+	golden(t, "metricml-pixel.json", px)
+	if _, err := api.MetricMLPixel(j.Layout+100, j.Pixel); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("a layout gone: %v, want not found", err)
+	}
 
 	// The store has a candidate a deviation opened on h1's queue, which the models' signal on its family joined, and
 	// its finding, marked useful.

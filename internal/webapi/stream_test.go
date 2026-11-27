@@ -39,6 +39,10 @@ func (v *streamViews) Wall(version int) (metricml.WallView, error) {
 }
 
 // Jury pins the one series there is by its key, or by any pixel in the current layout; else it tours.
+func (v *streamViews) Pixel(int, int) (metricml.PixelView, error) {
+	return metricml.PixelView{}, server.ErrNotFound
+}
+
 func (v *streamViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

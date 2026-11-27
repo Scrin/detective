@@ -754,6 +754,17 @@ func (ml *mlState) SeriesDetail(key string) (metricml.SeriesDetailView, error) {
 	return v, nil
 }
 
+// Pixel returns the series at pixel in the layout version, for the wall's hover card.
+func (ml *mlState) Pixel(version, pixel int) (metricml.PixelView, error) {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+	v, ok := ml.live.Pixel(version, pixel)
+	if !ok {
+		return v, fmt.Errorf("%w: no series at pixel %d of layout %d; the wall has been laid out again", server.ErrNotFound, pixel, version)
+	}
+	return v, nil
+}
+
 // Jury returns the jury on the series at pixel in the layout version, or one autopilot picks.
 func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 	ml.mu.RLock()

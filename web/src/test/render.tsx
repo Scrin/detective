@@ -12,6 +12,7 @@ import type {
   MetricMLOverview,
   MetricMLSeries,
   Overview,
+  PixelView,
   RulesReport,
   Settings,
   Status,
@@ -28,6 +29,7 @@ import log from '../../../internal/webapi/testdata/log.json'
 import jury from '../../../internal/webapi/testdata/metricml-jury.json'
 import mlOverview from '../../../internal/webapi/testdata/metricml-overview.json'
 import mlSeries from '../../../internal/webapi/testdata/metricml-series.json'
+import pixel from '../../../internal/webapi/testdata/metricml-pixel.json'
 import wall from '../../../internal/webapi/testdata/metricml-wall.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
 import rules from '../../../internal/webapi/testdata/rules.json'
@@ -35,6 +37,7 @@ import settings from '../../../internal/webapi/testdata/settings.json'
 import store from '../../../internal/webapi/testdata/store.json'
 
 export const fixtures = {
+  pixel: pixel as unknown as PixelView,
   findings: findings as unknown as Finding[],
   detail: detail as unknown as Detail,
   candidates: candidates as unknown as CandidateItem[],
@@ -216,6 +219,11 @@ export function mockApi(
       if (init?.method === 'POST') return new Response(null, { status: 204 })
       if (init?.method === 'PUT' || init?.method === 'DELETE') return Response.json(fixtures.log)
       if (instead.displays && url.startsWith('/api/metricml/')) return instead.displays.clone()
+      // Any pixel asked for is the fixture's series, so a hover anywhere on the wall has a name.
+      if (url.startsWith('/api/metricml/pixel?')) {
+        const q = new URLSearchParams(url.split('?')[1])
+        return Response.json({ ...fixtures.pixel, layout: Number(q.get('layout')), pixel: Number(q.get('pixel')) })
+      }
       const body = bodies[url.split('?')[0] ?? '']
       return body ? Response.json(body) : new Response('no such finding', { status: 404 })
     }),

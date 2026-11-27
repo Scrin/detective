@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { usePixel } from '../api/queries'
 import type { WallFrame, WallLayout } from '../api/types'
 import { useReducedMotion } from '../lib/motion'
 import {
@@ -407,6 +408,16 @@ export default function LedWall({
   }
   const hovered = hover && hover.pixel >= 0 ? describePixel(layout, hover.pixel) : undefined
   const hp = hover ? pixels[hover.pixel] : undefined
+  // The hovered series' name, which the layout doesn't hold: asked for once the pointer rests on a pixel a moment.
+  const [settled, setSettled] = useState<number>()
+  const hoverPixel = hover?.pixel
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(hoverPixel !== undefined && hoverPixel >= 0 ? hoverPixel : undefined), 150)
+    return () => clearTimeout(t)
+  }, [hoverPixel])
+  const named = usePixel(settled === undefined ? undefined : layout.version, settled)
+  const hoveredName =
+    named.data && named.data.layout === layout.version && named.data.pixel === hoverPixel ? named.data.name : undefined
 
   return (
     <div ref={box} className="relative w-full" style={{ height }}>
@@ -429,6 +440,17 @@ export default function LedWall({
           style={{ left: Math.min(hover.x + 16, width - 320), top: Math.min(hover.y + 16, height - 80) }}
         >
           <div className="font-mono text-slate-50">{hovered.family}</div>
+          {hoveredName && hoveredName.length > 0 && (
+            <div className="font-mono break-words text-slate-200">
+              {hoveredName.map((l, i) => (
+                <span key={l.label}>
+                  {i > 0 && <span className="text-slate-600"> · </span>}
+                  <span className="text-slate-500">{l.label}=</span>
+                  {l.value}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="text-slate-400">{hovered.entity}</div>
           <div className="mt-0.5">
             <span className="text-slate-500">{hovered.kind}</span> · {stateText(hp)}

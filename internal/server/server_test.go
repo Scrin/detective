@@ -151,6 +151,16 @@ func (f *fakeAPI) MetricMLSeries(_ context.Context, key string) (any, error) {
 	return map[string]string{"key": key}, nil
 }
 
+func (f *fakeAPI) MetricMLPixel(version, pixel int) (any, error) {
+	if !f.metricml {
+		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
+	}
+	if version != 7 {
+		return nil, fmt.Errorf("%w: laid out again", server.ErrNotFound)
+	}
+	return map[string]any{"layout": version, "pixel": pixel}, nil
+}
+
 func (f *fakeAPI) MetricMLJury(pin server.JuryPin) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
@@ -373,12 +383,13 @@ func TestMetricMLDisplays(t *testing.T) {
 		"/api/metricml/jury?layout=7&pixel=1234": `"pixel": 1234`,
 		"/api/metricml/jury":                     `"pixel": -1`,
 		"/api/metricml/jury?key=load%2Chost%3Da": `"key": "load,host=a"`,
+		"/api/metricml/pixel?layout=7&pixel=12":  `"pixel": 12`,
 	} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, want) {
 			t.Errorf("%s: %d %s, want %s", path, r.StatusCode, r.Body, want)
 		}
 	}
-	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3", "/api/metricml/series"} {
+	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3", "/api/metricml/series", "/api/metricml/pixel?layout=7"} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", path, r.StatusCode)
 		}
@@ -389,6 +400,9 @@ func TestMetricMLDisplays(t *testing.T) {
 	// A key holds commas and equals signs, escaped in the URL.
 	if r := send(t, c, "GET", base+"/api/metricml/series?key="+url.QueryEscape(`cpu,host=a`), "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, `"key": "cpu,host=a"`) {
 		t.Errorf("series: %d %s", r.StatusCode, r.Body)
+	}
+	if r := send(t, c, "GET", base+"/api/metricml/pixel?layout=6&pixel=12", "", "", nil); r.StatusCode != http.StatusNotFound {
+		t.Errorf("a pixel of a layout gone: %d, want 404", r.StatusCode)
 	}
 	if r := send(t, c, "GET", base+"/api/metricml/series?key=missing", "", "", nil); r.StatusCode != http.StatusNotFound {
 		t.Errorf("a series not modelled: %d, want 404", r.StatusCode)

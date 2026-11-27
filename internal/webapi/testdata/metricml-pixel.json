@@ -1,0 +1,13 @@
+{
+  "layout": 5,
+  "pixel": 1,
+  "key": "queue_depth,host=h1.example.com,job=app,queue=orders",
+  "family": "queue_depth",
+  "entity": "host=h1.example.com/job=app",
+  "name": [
+    {
+      "label": "queue",
+      "value": "orders"
+    }
+  ]
+}

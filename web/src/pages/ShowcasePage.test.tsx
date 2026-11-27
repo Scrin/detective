@@ -7,6 +7,22 @@ describe('ShowcasePage', () => {
     vi.unstubAllGlobals()
   })
 
+  it("names a light's series on hover, once the pointer rests on it, from the pixel the wall asks for", async () => {
+    const calls = mockApi()
+    renderAt('/showcase')
+    const wall = await screen.findByRole('img', { name: /LED wall/ })
+    // Somewhere on the wall there's a light: move over it until the hover card shows.
+    found: for (let y = 20; y < 560; y += 12) {
+      for (let x = 20; x < 960; x += 12) {
+        fireEvent.mouseMove(wall, { clientX: x, clientY: y })
+        if (screen.queryByText('click to put it on trial')) break found
+      }
+    }
+    const card = screen.getByText('click to put it on trial').parentElement!
+    await waitFor(() => expect(card).toHaveTextContent('queue=orders'), { timeout: 2000 })
+    expect(calls.filter((c) => c.url.startsWith('/api/metricml/pixel?'))).toHaveLength(1)
+  })
+
   it('shows the wall, the jury on the newest unusual series, and the ticker', async () => {
     const calls = mockApi()
     renderAt('/showcase')

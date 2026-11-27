@@ -698,6 +698,16 @@ export interface NameLabel {
   value: string
 }
 
+/** The series at one of the wall's pixels, for its hover card: what the layout doesn't say. */
+export interface PixelView {
+  layout: number
+  pixel: number
+  key: string
+  family: string
+  entity: string
+  name?: NameLabel[]
+}
+
 export interface JuryView {
   pixel: number
   layout: number

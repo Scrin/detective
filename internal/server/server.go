@@ -70,6 +70,9 @@ type API interface {
 	// picks. Both are ErrUnavailable where the models don't run.
 	MetricMLWall(version int) (any, error)
 	MetricMLJury(pin JuryPin) (any, error)
+	// MetricMLPixel returns the series at a pixel of the wall's layout version, for its hover card: ErrNotFound when
+	// the wall has been laid out again since.
+	MetricMLPixel(version, pixel int) (any, error)
 	// RemoteWrite takes a remote_write request's body, snappy-compressed protobuf, for the learned models: ErrNotFound
 	// when they don't take pushes, ErrInvalid for a body that isn't one, ErrTooLarge and ErrBusy.
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -382,6 +385,18 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			v, err := api.MetricMLWall(version)
+			answer(w, v, err)
+		})))
+		mux.Handle("GET /api/metricml/pixel", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pin, ok := juryPin(w, r, "", "layout")
+			if !ok {
+				return
+			}
+			if pin.Layout < 0 || pin.Pixel < 0 {
+				http.Error(w, "layout and pixel: want both, as the wall's layout gave them", http.StatusBadRequest)
+				return
+			}
+			v, err := api.MetricMLPixel(pin.Layout, pin.Pixel)
 			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml/jury", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

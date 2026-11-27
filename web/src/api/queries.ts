@@ -86,6 +86,18 @@ export const useMetricMLSeries = (key: string) =>
     retry: false,
   })
 
+/** The series at a pixel of the wall's layout version, once both are given: a pixel is the same series for as long
+ * as the layout lasts, so the answer is kept. */
+export function usePixel(layout?: number, pixel?: number) {
+  return useQuery({
+    queryKey: ['pixel', layout, pixel],
+    queryFn: () => api.pixel(layout!, pixel!),
+    enabled: layout !== undefined && pixel !== undefined && pixel >= 0,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+}
+
 export function useJury(pin?: JuryPin) {
   const streamed = useStreamState().jury
   return useQuery({

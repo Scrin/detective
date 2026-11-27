@@ -58,6 +58,7 @@ type API struct {
 type MetricMLViews interface {
 	Wall(version int) (metricml.WallView, error)
 	Jury(pin metricml.Pin) (metricml.JuryView, error)
+	Pixel(version, pixel int) (metricml.PixelView, error)
 	Overview() (metricml.OverviewView, error)
 	SeriesDetail(key string) (metricml.SeriesDetailView, error)
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -220,6 +221,15 @@ func (a *API) MetricMLJury(pin server.JuryPin) (any, error) {
 		return nil, errNoMetricML
 	}
 	return h.v.Jury(metricml.Pin(pin))
+}
+
+// MetricMLPixel returns the series at pixel in the wall's layout version, for its hover card.
+func (a *API) MetricMLPixel(version, pixel int) (any, error) {
+	h := a.metricml.Load()
+	if h == nil {
+		return nil, errNoMetricML
+	}
+	return h.v.Pixel(version, pixel)
 }
 
 // Settings is what the web UI needs to know about the configuration.
