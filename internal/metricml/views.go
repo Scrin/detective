@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"math/bits"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unique"
 )
 
 // The live displays' views of the models: the LED wall, one pixel a series, and the jury, one series' models at
@@ -25,27 +27,43 @@ const (
 	StateBoth   = 6
 )
 
-// WallLayout places every series on the wall: by job, then by family, then by key. A pixel's index is its place in
-// that order. Version changes when series are added.
+// WallLayout places a display's series on the wall: in groups by the values of a label, job by default, then by job,
+// family and key. A pixel's index is its place in that order. Version changes when series are added.
 type WallLayout struct {
 	Version int `json:"version"`
+	// GroupBy is the label the groups are its values of; "" when the wall isn't grouped, as one group.
+	GroupBy string `json:"group_by"`
 	// Entities names the entities the families' series are on, which they refer to by index.
-	Entities []string  `json:"entities"`
-	Jobs     []WallJob `json:"jobs"`
+	Entities []string    `json:"entities"`
+	Groups   []WallGroup `json:"groups"`
+	// Values are every value of GroupBy with its series, shown or not, most series first, for choosing which to show;
+	// "" is the series without the label.
+	Values []WallValue `json:"values"`
+	// Labels are the labels most series carry, with few enough values to be groups, most carried first: what the
+	// wall can be grouped by besides job.
+	Labels []WallValue `json:"labels"`
 }
 
-// WallJob is one job's block of the wall.
-type WallJob struct {
+// WallGroup is one group's block of the wall: the series with one value of the label grouped by, "" for those
+// without it and for a wall that isn't grouped.
+type WallGroup struct {
 	Name     string       `json:"name"`
 	Families []WallFamily `json:"families"`
 }
 
-// WallFamily is one family's stripe in a job's block: its kind, and each series' entity, by index into the
-// layout's Entities, in pixel order.
+// WallFamily is one family's stripe in a group's block, of one job: its kind, and each series' entity, by index into
+// the layout's Entities, in pixel order.
 type WallFamily struct {
+	Job      string `json:"job"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
 	Entities []int  `json:"entities"`
+}
+
+// WallValue is a value, or a label, and its series.
+type WallValue struct {
+	Value  string `json:"value"`
+	Series int    `json:"series"`
 }
 
 // WallFrame is every series' state at At.
@@ -59,8 +77,10 @@ type WallFrame struct {
 	Ticker  WallTicker   `json:"ticker"`
 }
 
-// WallSignal is an open metricml signal, to outline its job's block.
+// WallSignal is an open metricml signal, to outline its group's block: Group is its worst series' value of the label
+// the display groups by.
 type WallSignal struct {
+	Group  string `json:"group"`
 	Job    string `json:"job"`
 	Family string `json:"family"`
 	Entity string `json:"entity"`
@@ -83,51 +103,131 @@ type WallView struct {
 	Frame  WallFrame   `json:"frame"`
 }
 
-// wallOrder is the cached layout and the series in its order; and the series in the layout before, by its version,
-// so a pin a viewer made before the new layout reached it still finds its series.
+// Display is how a viewer lays the wall out: in groups by the values of a label, job when GroupBy is "", or as one
+// block with NoGrouping; and which groups it shows, every one, or those Only lists. A series without the label is in
+// the group "", which Only lists as "" too.
+type Display struct {
+	GroupBy string
+	Only    []string
+}
+
+// NoGrouping lays the wall out as one block.
+const NoGrouping = "-"
+
+// label is the label d groups by, "" when it doesn't.
+func (d Display) label() string {
+	switch d.GroupBy {
+	case NoGrouping:
+		return ""
+	case "":
+		return "job"
+	}
+	return d.GroupBy
+}
+
+// groupOf is a series' group under d, from its labels.
+func (d Display) groupOf(get func(string) string) string {
+	if l := d.label(); l != "" {
+		return get(l)
+	}
+	return ""
+}
+
+// shows reports whether d shows group.
+func (d Display) shows(group string) bool { return d.Only == nil || slices.Contains(d.Only, group) }
+
+// key tells displays apart, for the layouts and autopilots kept for each.
+func (d Display) key() string {
+	k := d.label() + "\x00"
+	if d.Only != nil {
+		only := slices.Clone(d.Only)
+		slices.Sort(only)
+		k += "only\x00" + strings.Join(only, "\x00")
+	}
+	return k
+}
+
+// wallOrder is a display's cached layout and its series in their order; and the series in the layout before, by its
+// version, so a pin a viewer made before the new layout reached it still finds its series.
 type wallOrder struct {
+	display     Display
 	layout      WallLayout
 	series      []*series
 	prevVersion int
 	prev        []*series
+	// used is when it was last asked for, in Detector.wallUses, so the least used is let go first.
+	used uint64
 }
 
-// wallJob is the job a series is laid out under.
-func wallJob(s *series) string { return cmp.Or(s.labels.get("job"), "(no job)") }
+// maxDisplays is how many displays' layouts and autopilots are kept: as many as there are viewers with different
+// groupings or groups shown, say; the least used goes when another comes.
+const maxDisplays = 16
 
-// wallCompare is the wall's order: by job, family and key.
-func wallCompare(a, b *series) int {
-	return cmp.Or(cmp.Compare(wallJob(a), wallJob(b)), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
+// compare is o's order: by group, job, family and key.
+func (o *wallOrder) compare(a, b *series) int {
+	return cmp.Or(cmp.Compare(o.display.groupOf(a.labels.get), o.display.groupOf(b.labels.get)),
+		cmp.Compare(a.labels.get("job"), b.labels.get("job")), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
 }
 
-// pixelOf is s's pixel in o; -1 when o was laid out before s was made.
+// pixelOf is s's pixel in o; -1 when o was laid out before s was made, or doesn't show it.
 func (o *wallOrder) pixelOf(s *series) int {
-	i, ok := slices.BinarySearchFunc(o.series, s, wallCompare)
+	i, ok := slices.BinarySearchFunc(o.series, s, o.compare)
 	if !ok || o.series[i] != s {
 		return -1
 	}
 	return i
 }
 
-// layoutNow returns the layout, laid out again when series were added since. Viewers call it at once, under the
-// models' read lock, so the layout it keeps has a lock of its own.
-func (d *Detector) layoutNow() *wallOrder {
+// wallLabels are the labels the wall can be grouped by besides job: those at least wallLabelShare of the series
+// carry, with at most maxWallGroups values.
+const (
+	wallLabelShare = 0.2
+	maxWallGroups  = 200
+)
+
+// layoutFor returns display's layout, laid out again when series were added since. Viewers call it at once, under the
+// models' read lock, so the layouts it keeps have a lock of their own.
+func (d *Detector) layoutFor(display Display) *wallOrder {
 	d.wallMu.Lock()
 	defer d.wallMu.Unlock()
-	if d.wall != nil && d.wall.layout.Version == d.generation {
-		return d.wall
+	d.wallUses++
+	k := display.key()
+	old := d.walls[k]
+	if old != nil && old.layout.Version == d.generation {
+		old.used = d.wallUses
+		return old
 	}
-	all := make([]*series, 0, len(d.series))
+	label := display.label()
+	values := map[string]int{}
+	shown := make([]*series, 0, len(d.series))
 	for _, s := range d.series {
-		all = append(all, s)
+		g := display.groupOf(s.labels.get)
+		values[g]++
+		if display.shows(g) {
+			shown = append(shown, s)
+		}
 	}
-	slices.SortFunc(all, wallCompare)
-	o := &wallOrder{layout: WallLayout{Version: d.generation}, series: all, prevVersion: -1}
-	if d.wall != nil {
-		o.prevVersion, o.prev = d.wall.layout.Version, d.wall.series
+	o := &wallOrder{
+		display: display, prevVersion: -1, used: d.wallUses,
+		// Empty, not null, where there's nothing: no series shown, or no grouping to choose values of.
+		layout: WallLayout{Version: d.generation, GroupBy: label, Entities: []string{}, Groups: []WallGroup{}, Values: []WallValue{}},
 	}
+	slices.SortFunc(shown, o.compare)
+	o.series = shown
+	if old != nil {
+		o.prevVersion, o.prev = old.layout.Version, old.series
+	}
+	if label != "" {
+		for v, n := range values {
+			o.layout.Values = append(o.layout.Values, WallValue{Value: v, Series: n})
+		}
+		slices.SortFunc(o.layout.Values, func(a, b WallValue) int {
+			return cmp.Or(cmp.Compare(b.Series, a.Series), cmp.Compare(a.Value, b.Value))
+		})
+	}
+	o.layout.Labels = d.wallLabels()
 	entities := map[string]int{}
-	for _, s := range all {
+	for _, s := range shown {
 		e := s.entity.Value().String()
 		i, ok := entities[e]
 		if !ok {
@@ -135,25 +235,76 @@ func (d *Detector) layoutNow() *wallOrder {
 			entities[e] = i
 			o.layout.Entities = append(o.layout.Entities, e)
 		}
-		jobs := &o.layout.Jobs
-		if n := len(*jobs); n == 0 || (*jobs)[n-1].Name != wallJob(s) {
-			*jobs = append(*jobs, WallJob{Name: wallJob(s)})
+		groups := &o.layout.Groups
+		g := display.groupOf(s.labels.get)
+		if n := len(*groups); n == 0 || (*groups)[n-1].Name != g {
+			*groups = append(*groups, WallGroup{Name: g})
 		}
-		j := &(*jobs)[len(*jobs)-1]
-		if n := len(j.Families); n == 0 || j.Families[n-1].Name != s.family {
-			j.Families = append(j.Families, WallFamily{Name: s.family, Kind: s.kind.String()})
+		grp := &(*groups)[len(*groups)-1]
+		job := s.labels.get("job")
+		if n := len(grp.Families); n == 0 || grp.Families[n-1].Name != s.family || grp.Families[n-1].Job != job {
+			grp.Families = append(grp.Families, WallFamily{Job: job, Name: s.family, Kind: s.kind.String()})
 		}
-		f := &j.Families[len(j.Families)-1]
+		f := &grp.Families[len(grp.Families)-1]
 		f.Entities = append(f.Entities, i)
 	}
-	d.wall = o
+	if d.walls == nil {
+		d.walls = map[string]*wallOrder{}
+	}
+	d.walls[k] = o
+	if len(d.walls) > maxDisplays {
+		least := ""
+		for key, w := range d.walls {
+			if key != k && (least == "" || w.used < d.walls[least].used) {
+				least = key
+			}
+		}
+		delete(d.walls, least)
+		delete(d.autopilots, least)
+	}
 	return o
 }
 
-// Wall returns the wall at t: its frame, and its layout when the caller's version isn't the current one. open are
-// the open signals.
-func (d *Detector) Wall(t time.Time, version int, open []WallSignal) WallView {
-	o := d.layoutNow()
+// wallLabels returns the labels the wall can be grouped by besides job, counted again once a generation.
+func (d *Detector) wallLabels() []WallValue {
+	if d.labelsAt == d.generation && d.labels != nil {
+		return d.labels
+	}
+	carried := map[unique.Handle[string]]int{}
+	values := map[unique.Handle[string]]map[unique.Handle[string]]bool{}
+	for _, s := range d.series {
+		for _, l := range s.labels {
+			if n := l.name.Value(); n == "__name__" || n == "job" {
+				continue
+			}
+			carried[l.name]++
+			vs := values[l.name]
+			if vs == nil {
+				vs = map[unique.Handle[string]]bool{}
+				values[l.name] = vs
+			}
+			if len(vs) <= maxWallGroups {
+				vs[l.value] = true
+			}
+		}
+	}
+	out := []WallValue{}
+	for name, n := range carried {
+		if float64(n) >= wallLabelShare*float64(len(d.series)) && len(values[name]) <= maxWallGroups {
+			out = append(out, WallValue{Value: name.Value(), Series: n})
+		}
+	}
+	slices.SortFunc(out, func(a, b WallValue) int {
+		return cmp.Or(cmp.Compare(b.Series, a.Series), cmp.Compare(a.Value, b.Value))
+	})
+	d.labels, d.labelsAt = out, d.generation
+	return out
+}
+
+// Wall returns display's wall at t: its frame, and its layout when the caller's version isn't the current one. open
+// are the open signals, those of the groups it shows.
+func (d *Detector) Wall(t time.Time, display Display, version int, open []WallSignal) WallView {
+	o := d.layoutFor(display)
 	f := WallFrame{At: t, Layout: o.layout.Version, Pixels: make([]byte, len(o.series)), Signals: open}
 	for i, s := range o.series {
 		f.Pixels[i] = s.pixel(t)
@@ -283,8 +434,8 @@ var NoPin = Pin{Layout: -1, Pixel: -1}
 // key, or one no series has, the one at its pixel when its layout is the current one or the one before, as a click
 // may come before a new layout reached the viewer. Otherwise, the one the autopilot picks (autopilotPick). ok is false
 // when no series has been scored yet.
-func (d *Detector) Jury(t time.Time, pin Pin) (JuryView, bool) {
-	o := d.layoutNow()
+func (d *Detector) Jury(t time.Time, display Display, pin Pin) (JuryView, bool) {
+	o := d.layoutFor(display)
 	pixel := -1
 	switch s := d.series[pin.Key]; {
 	case pin.Key != "" && s != nil:
@@ -297,7 +448,7 @@ func (d *Detector) Jury(t time.Time, pin Pin) (JuryView, bool) {
 	if pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
 		return d.juryOf(o.series[pixel], pixel, o.layout.Version, "pinned"), true
 	}
-	pick, why := d.autopilotPick(t, o)
+	pick, why := d.autopilotPick(t, o, d.autopilotFor(display))
 	if pick < 0 {
 		return JuryView{}, false
 	}
@@ -312,9 +463,9 @@ const (
 	autopilotRecent = 8
 )
 
-// autopilot is the jury's pick when nobody pinned a series, one for every viewer: the series shown, why, since when,
-// the feed it last looked through, and the last few shown. Viewers read the models at once, so it has a lock of its
-// own.
+// autopilot is the jury's pick when nobody pinned a series, one for every display, so it picks among the series that
+// display shows: the series shown, why, since when, the feed it last looked through, and the last few shown. Viewers
+// read the models at once, so it has a lock of its own.
 type autopilot struct {
 	mu    sync.Mutex
 	key   string
@@ -358,8 +509,7 @@ func (a interest) better(b interest) bool {
 // every autopilotDwell it moves on to the most interesting of the series lit by the samples fed since it last looked;
 // meanwhile, and when none was lit, it stays on the series it shows while that's still lit. When it isn't, it moves
 // to the most interesting lit series of all; with none lit, to a calm one, a different one each minute.
-func (d *Detector) autopilotPick(t time.Time, o *wallOrder) (int, string) {
-	ap := &d.autopilot
+func (d *Detector) autopilotPick(t time.Time, o *wallOrder, ap *autopilot) (int, string) {
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
 	due := t.Sub(ap.at) >= autopilotDwell
@@ -415,6 +565,22 @@ func (d *Detector) autopilotPick(t time.Time, o *wallOrder) (int, string) {
 	return -1, ""
 }
 
+// autopilotFor is display's autopilot, kept as long as its layout is.
+func (d *Detector) autopilotFor(display Display) *autopilot {
+	d.wallMu.Lock()
+	defer d.wallMu.Unlock()
+	k := display.key()
+	ap := d.autopilots[k]
+	if ap == nil {
+		if d.autopilots == nil {
+			d.autopilots = map[string]*autopilot{}
+		}
+		ap = &autopilot{}
+		d.autopilots[k] = ap
+	}
+	return ap
+}
+
 // juryOf is the jury on s, with its name.
 func (d *Detector) juryOf(s *series, pixel, version int, why string) JuryView {
 	v := d.cfg.jury(s, pixel, version, why)
@@ -435,8 +601,8 @@ type PixelView struct {
 
 // Pixel returns the series at pixel in the layout version, the current one or the one before it, as a hover may come
 // before a new layout reached the viewer; false when there's none.
-func (d *Detector) Pixel(version, pixel int) (PixelView, bool) {
-	o := d.layoutNow()
+func (d *Detector) Pixel(display Display, version, pixel int) (PixelView, bool) {
+	o := d.layoutFor(display)
 	var s *series
 	switch {
 	case version == o.layout.Version && pixel >= 0 && pixel < len(o.series):
@@ -598,7 +764,7 @@ var stateNames = map[byte]string{
 
 // Overview returns the models at t.
 func (d *Detector) Overview(t time.Time) OverviewView {
-	o := d.layoutNow()
+	o := d.layoutFor(Display{})
 	v := OverviewView{At: t, Totals: d.Totals(), States: map[string]int{}, Kinds: map[string]int{}, History: []HistoryPoint{}}
 	rows := map[[2]string]*FamilyRow{}
 	var anomalous []*series

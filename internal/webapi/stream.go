@@ -37,14 +37,14 @@ type PixelsEvent struct {
 // (first, at a new layout, or when over a quarter of the pixels changed); pixels, a PixelsEvent; jury, a JuryView
 // when it changed; nojury, why there's none; ping. A series pinned by its pixel is followed by its key from the first
 // answer on, so it stays before the jury when new series lay the wall out again.
-func (a *API) MetricMLStream(ctx context.Context, version int, pin server.JuryPin, out server.EventWriter) error {
+func (a *API) MetricMLStream(ctx context.Context, display server.WallDisplay, version int, pin server.JuryPin, out server.EventWriter) error {
 	h := a.metricml.Load()
 	if h == nil {
 		return errNoMetricML
 	}
-	st := &stream{v: h.v, out: out, version: version, pin: metricml.Pin(pin)}
+	st := &stream{v: h.v, out: out, display: metricml.Display(display), version: version, pin: metricml.Pin(pin)}
 	changes := h.v.Changes()
-	w, err := h.v.Wall(st.version)
+	w, err := h.v.Wall(st.display, st.version)
 	if err != nil {
 		return err // nothing sent yet: the server answers it
 	}
@@ -71,7 +71,7 @@ func (a *API) MetricMLStream(ctx context.Context, version int, pin server.JuryPi
 			// Taken before reading, so a change while the views are read wakes the next round.
 			changes = h.v.Changes()
 			sent = time.Now()
-			if w, err := h.v.Wall(st.version); err == nil && st.wall(w) != nil {
+			if w, err := h.v.Wall(st.display, st.version); err == nil && st.wall(w) != nil {
 				return nil
 			}
 			if st.jury() != nil {
@@ -97,6 +97,7 @@ type stream struct {
 	out      server.EventWriter
 	version  int
 	pin      metricml.Pin
+	display  metricml.Display
 	pixels   []byte
 	signals  []metricml.WallSignal
 	ticker   metricml.WallTicker
@@ -134,7 +135,7 @@ func (st *stream) wall(w metricml.WallView) error {
 
 // jury sends the jury when it changed, or why there's none when that changed. Errors are the client's.
 func (st *stream) jury() error {
-	j, err := st.v.Jury(st.pin)
+	j, err := st.v.Jury(st.display, st.pin)
 	if err != nil {
 		if err.Error() == st.noJury {
 			return nil

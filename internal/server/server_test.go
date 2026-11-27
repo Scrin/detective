@@ -40,11 +40,11 @@ type fakeAPI struct {
 	streamErr error
 }
 
-func (a *fakeAPI) MetricMLStream(ctx context.Context, version int, pin server.JuryPin, out server.EventWriter) error {
+func (a *fakeAPI) MetricMLStream(ctx context.Context, d server.WallDisplay, version int, pin server.JuryPin, out server.EventWriter) error {
 	if a.streamErr != nil {
 		return a.streamErr
 	}
-	ev := map[string]any{"layout": version, "pin_key": pin.Key, "pin_layout": pin.Layout, "pixel": pin.Pixel}
+	ev := map[string]any{"display": displayOf(d), "layout": version, "pin_key": pin.Key, "pin_layout": pin.Layout, "pixel": pin.Pixel}
 	if err := out.Event("wall", ev); err != nil {
 		return err
 	}
@@ -129,12 +129,21 @@ func (f *fakeAPI) ResetLogLevels(via string) (server.LogState, error) {
 	return f.LogLevels()
 }
 
+// displayOf writes a display as the group-by label and the groups shown, "all" for every one: "host|a,", for one.
+func displayOf(d server.WallDisplay) string {
+	only := "all"
+	if d.Only != nil {
+		only = strings.Join(d.Only, ",")
+	}
+	return d.GroupBy + "|" + only
+}
+
 // MetricMLWall and MetricMLJury echo what they were asked, or are unavailable without the models.
-func (f *fakeAPI) MetricMLWall(version int) (any, error) {
+func (f *fakeAPI) MetricMLWall(d server.WallDisplay, version int) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}
-	return map[string]int{"layout": version}, nil
+	return map[string]any{"display": displayOf(d), "layout": version}, nil
 }
 
 func (f *fakeAPI) MetricMLOverview(context.Context) (any, error) {
@@ -151,21 +160,21 @@ func (f *fakeAPI) MetricMLSeries(_ context.Context, key string) (any, error) {
 	return map[string]string{"key": key}, nil
 }
 
-func (f *fakeAPI) MetricMLPixel(version, pixel int) (any, error) {
+func (f *fakeAPI) MetricMLPixel(d server.WallDisplay, version, pixel int) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}
 	if version != 7 {
 		return nil, fmt.Errorf("%w: laid out again", server.ErrNotFound)
 	}
-	return map[string]any{"layout": version, "pixel": pixel}, nil
+	return map[string]any{"display": displayOf(d), "layout": version, "pixel": pixel}, nil
 }
 
-func (f *fakeAPI) MetricMLJury(pin server.JuryPin) (any, error) {
+func (f *fakeAPI) MetricMLJury(d server.WallDisplay, pin server.JuryPin) (any, error) {
 	if !f.metricml {
 		return nil, fmt.Errorf("%w: no models here", server.ErrUnavailable)
 	}
-	return map[string]any{"key": pin.Key, "layout": pin.Layout, "pixel": pin.Pixel}, nil
+	return map[string]any{"display": displayOf(d), "key": pin.Key, "layout": pin.Layout, "pixel": pin.Pixel}, nil
 }
 
 func start(t *testing.T, cfg config.Server, api server.API, ui http.Handler) string {
@@ -367,8 +376,10 @@ func TestFeedbackFromBrowsers(t *testing.T) {
 
 // TestLogLevels checks /api/log: reading, changing and resetting the levels, with a request it can't take refused,
 // and a change refused from another site.
-// TestMetricMLDisplays: the displays' endpoints pass their layout and pixel on, -1 when missing; refuse anything but
-// whole numbers; and are 501 where the models don't run.
+// TestMetricMLDisplays: the displays' endpoints pass their layout and pixel on, -1 when missing, and the display: the
+// group-by label, job's when missing, and the groups shown, each only once, an empty one for the series without the
+// label, every group when none; refuse anything but whole numbers and labels' names; and are 501 where the models
+// don't run.
 func TestMetricMLDisplays(t *testing.T) {
 	api := &fakeAPI{}
 	base := start(t, config.Server{}, api, nil)
@@ -378,18 +389,27 @@ func TestMetricMLDisplays(t *testing.T) {
 	}
 	api.metricml = true
 	for path, want := range map[string]string{
-		"/api/metricml/wall":                     `"layout": -1`,
-		"/api/metricml/wall?layout=7":            `"layout": 7`,
-		"/api/metricml/jury?layout=7&pixel=1234": `"pixel": 1234`,
-		"/api/metricml/jury":                     `"pixel": -1`,
-		"/api/metricml/jury?key=load%2Chost%3Da": `"key": "load,host=a"`,
-		"/api/metricml/pixel?layout=7&pixel=12":  `"pixel": 12`,
+		"/api/metricml/wall":                                              `"layout": -1`,
+		"/api/metricml/wall?layout=7":                                     `"layout": 7`,
+		"/api/metricml/jury?layout=7&pixel=1234":                          `"pixel": 1234`,
+		"/api/metricml/jury":                                              `"pixel": -1`,
+		"/api/metricml/jury?key=load%2Chost%3Da":                          `"key": "load,host=a"`,
+		"/api/metricml/pixel?layout=7&pixel=12":                           `"pixel": 12`,
+		"/api/metricml/wall?layout=7&group=host&only=a.example.com&only=": `"display": "host|a.example.com,"`,
+		"/api/metricml/wall?group=-":                                      `"display": "-|all"`,
+		"/api/metricml/wall?only=app":                                     `"display": "|app"`,
+		"/api/metricml/jury?group=host&only=b":                            `"display": "host|b"`,
+		"/api/metricml/pixel?layout=7&pixel=12&group=host":                `"display": "host|all"`,
+		"/api/metricml/jury?layout=7&pixel=3":                             `"display": "|all"`,
 	} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, want) {
 			t.Errorf("%s: %d %s, want %s", path, r.StatusCode, r.Body, want)
 		}
 	}
-	for _, path := range []string{"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3", "/api/metricml/series", "/api/metricml/pixel?layout=7"} {
+	for _, path := range []string{
+		"/api/metricml/wall?layout=x", "/api/metricml/jury?pixel=-3", "/api/metricml/series", "/api/metricml/pixel?layout=7",
+		"/api/metricml/wall?group=a-b", "/api/metricml/jury?group=%7Bjob%7D", "/api/metricml/pixel?layout=7&pixel=1&group=1x",
+	} {
 		if r := send(t, c, "GET", base+path, "", "", nil); r.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", path, r.StatusCode)
 		}
@@ -666,13 +686,16 @@ func TestStream(t *testing.T) {
 	if r := send(t, c, "GET", url+"?layout=x", "s3cret", "", nil); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("a bad layout: %d", r.StatusCode)
 	}
+	if r := send(t, c, "GET", url+"?group=a.b", "s3cret", "", nil); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("a bad group: %d", r.StatusCode)
+	}
 	api.streamErr = fmt.Errorf("%w: warming", server.ErrUnavailable)
 	if r := send(t, c, "GET", url, "s3cret", "", nil); r.StatusCode != http.StatusNotImplemented || strings.Contains(r.Header.Get("Content-Type"), "event-stream") {
 		t.Errorf("an error before streaming: %d %s", r.StatusCode, r.Header.Get("Content-Type"))
 	}
 	api.streamErr = nil
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"?layout=3&pin_key=k&pin_layout=2&pixel=7", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"?layout=3&pin_key=k&pin_layout=2&pixel=7&group=host&only=a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +720,7 @@ func TestStream(t *testing.T) {
 		}
 		event = append(event, strings.TrimSpace(line))
 	}
-	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"layout":3,"pin_key":"k","pin_layout":2,"pixel":7}` {
+	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"display":"host|a","layout":3,"pin_key":"k","pin_layout":2,"pixel":7}` {
 		t.Errorf("the first event: %q", event)
 	}
 	if open := gauge(t, reg, "detective_http_streams"); open != 1 {

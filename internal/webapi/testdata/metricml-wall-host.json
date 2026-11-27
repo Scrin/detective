@@ -1,0 +1,66 @@
+{
+  "layout": {
+    "version": 5,
+    "group_by": "host",
+    "entities": [
+      "host=h1.example.com/job=app"
+    ],
+    "groups": [
+      {
+        "name": "h1.example.com",
+        "families": [
+          {
+            "job": "app",
+            "name": "queue_depth",
+            "kind": "gauge",
+            "entities": [
+              0,
+              0
+            ]
+          },
+          {
+            "job": "app",
+            "name": "requests_total",
+            "kind": "rate",
+            "entities": [
+              0
+            ]
+          }
+        ]
+      }
+    ],
+    "values": [
+      {
+        "value": "h1.example.com",
+        "series": 3
+      },
+      {
+        "value": "h2.example.com",
+        "series": 2
+      }
+    ],
+    "labels": [
+      {
+        "value": "host",
+        "series": 5
+      },
+      {
+        "value": "queue",
+        "series": 2
+      }
+    ]
+  },
+  "frame": {
+    "at": "2026-11-04T08:04:00Z",
+    "layout": 5,
+    "pixels": "AvYC",
+    "signals": [],
+    "ticker": {
+      "series": 3,
+      "models": 54,
+      "lit": 1,
+      "anomalous": 1,
+      "scored": 9887
+    }
+  }
+}

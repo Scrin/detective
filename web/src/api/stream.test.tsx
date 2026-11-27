@@ -3,8 +3,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodePixels, encodePixels } from '../lib/wall'
-import { streamQuiet, streamRetry, streamURL, useDisplayStream, useStreamState, type WallData } from './stream'
-import type { JuryPin } from './types'
+import {
+  displayKey,
+  streamQuiet,
+  streamRetry,
+  streamURL,
+  useDisplayStream,
+  useStreamState,
+  type WallData,
+} from './stream'
+import type { JuryPin, WallDisplay } from './types'
 
 /** An EventSource the test drives: it records what's opened, and sends what the test says. */
 class FakeEventSource {
@@ -51,8 +59,8 @@ function setup() {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
   const hook = renderHook(
-    ({ pin }: { pin?: JuryPin }) => {
-      useDisplayStream(pin)
+    ({ pin, display = {} }: { pin?: JuryPin; display?: WallDisplay }) => {
+      useDisplayStream(display, pin)
       return useStreamState()
     },
     { wrapper, initialProps: {} },
@@ -75,7 +83,10 @@ describe('useDisplayStream', () => {
     const { client, hook, last } = setup()
     expect(last().url).toBe('/api/metricml/stream')
     expect(hook.result.current).toEqual({ wall: false, jury: false })
-    last().send('wall', { layout: { version: 1, entities: [], jobs: [] }, frame: frame([2, 2, 2]) })
+    last().send('wall', {
+      layout: { version: 1, group_by: 'job', entities: [], groups: [], values: [], labels: [] },
+      frame: frame([2, 2, 2]),
+    })
     expect(hook.result.current.wall).toBe(true)
     last().send('pixels', {
       at: '2026-11-25T12:00:01Z',
@@ -84,12 +95,12 @@ describe('useDisplayStream', () => {
       signals: [],
       ticker: frame([]).ticker,
     })
-    const wall = client.getQueryData<WallData>(['wall'])
+    const wall = client.getQueryData<WallData>(['wall', displayKey({})])
     expect(wall?.layout?.version).toBe(1)
     expect(Array.from(decodePixels(wall!.frame.pixels))).toEqual([2, 2, 0x14])
     last().send('jury', { key: 'a' })
     expect(hook.result.current.jury).toBe(true)
-    expect(client.getQueryData(['jury', undefined, undefined])).toEqual({ key: 'a' })
+    expect(client.getQueryData(['jury', displayKey({}), undefined, undefined])).toEqual({ key: 'a' })
     last().send('nojury', 'no series has been scored yet')
     expect(hook.result.current.jury).toBe(false)
     hook.unmount()
@@ -127,9 +138,32 @@ describe('useDisplayStream', () => {
     const opened = FakeEventSource.opened.length
     hook.rerender({ pin: { layout: 1, pixel: 7, key: 'load,host=a' } })
     expect(FakeEventSource.opened).toHaveLength(opened)
-    expect(streamURL(3, { layout: 1, pixel: 7, key: 'load,host=a' })).toBe(
+    expect(streamURL({}, 3, { layout: 1, pixel: 7, key: 'load,host=a' })).toBe(
       '/api/metricml/stream?layout=3&pin_key=load%2Chost%3Da&pin_layout=1&pixel=7',
     )
+  })
+
+  it('opens again for another display, and keeps its wall apart', () => {
+    const { client, hook, last } = setup()
+    hook.rerender({ display: { group: 'host', only: ['b.example.com', ''] } })
+    expect(FakeEventSource.opened[0]!.closed).toBe(true)
+    // The groups go sorted, as the display's key has them.
+    expect(last().url).toBe('/api/metricml/stream?group=host&only=&only=b.example.com')
+    last().send('wall', {
+      layout: { version: 4, group_by: 'host', entities: [], groups: [], values: [], labels: [] },
+      frame: frame([2], 4),
+    })
+    // The same groups picked in another order are the same display.
+    expect(
+      client.getQueryData<WallData>(['wall', displayKey({ group: 'host', only: ['', 'b.example.com'] })])?.layout
+        ?.version,
+    ).toBe(4)
+    expect(client.getQueryData(['wall', displayKey({})])).toBeUndefined()
+    // Nothing changes when the display is the same, though given anew.
+    const opened = FakeEventSource.opened.length
+    hook.rerender({ display: { group: 'host', only: ['b.example.com', ''] } })
+    expect(FakeEventSource.opened).toHaveLength(opened)
+    expect(streamURL({ group: '-' }, undefined)).toBe('/api/metricml/stream?group=-')
   })
 
   it('leaves the displays polled without EventSource', () => {

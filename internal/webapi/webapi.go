@@ -56,9 +56,9 @@ type API struct {
 // MetricMLViews is what the learned models' live displays read, and where pushed samples go. Only `detective run`
 // with metricml on has them.
 type MetricMLViews interface {
-	Wall(version int) (metricml.WallView, error)
-	Jury(pin metricml.Pin) (metricml.JuryView, error)
-	Pixel(version, pixel int) (metricml.PixelView, error)
+	Wall(display metricml.Display, version int) (metricml.WallView, error)
+	Jury(display metricml.Display, pin metricml.Pin) (metricml.JuryView, error)
+	Pixel(display metricml.Display, version, pixel int) (metricml.PixelView, error)
 	Overview() (metricml.OverviewView, error)
 	SeriesDetail(key string) (metricml.SeriesDetailView, error)
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -206,30 +206,30 @@ func (a *API) RemoteWrite(ctx context.Context, body []byte) error {
 }
 
 // MetricMLWall returns the LED wall; see server.API.
-func (a *API) MetricMLWall(version int) (any, error) {
+func (a *API) MetricMLWall(display server.WallDisplay, version int) (any, error) {
 	h := a.metricml.Load()
 	if h == nil {
 		return nil, errNoMetricML
 	}
-	return h.v.Wall(version)
+	return h.v.Wall(metricml.Display(display), version)
 }
 
 // MetricMLJury returns the jury; see server.API.
-func (a *API) MetricMLJury(pin server.JuryPin) (any, error) {
+func (a *API) MetricMLJury(display server.WallDisplay, pin server.JuryPin) (any, error) {
 	h := a.metricml.Load()
 	if h == nil {
 		return nil, errNoMetricML
 	}
-	return h.v.Jury(metricml.Pin(pin))
+	return h.v.Jury(metricml.Display(display), metricml.Pin(pin))
 }
 
 // MetricMLPixel returns the series at pixel in the wall's layout version, for its hover card.
-func (a *API) MetricMLPixel(version, pixel int) (any, error) {
+func (a *API) MetricMLPixel(display server.WallDisplay, version, pixel int) (any, error) {
 	h := a.metricml.Load()
 	if h == nil {
 		return nil, errNoMetricML
 	}
-	return h.v.Pixel(version, pixel)
+	return h.v.Pixel(metricml.Display(display), version, pixel)
 }
 
 // Settings is what the web UI needs to know about the configuration.

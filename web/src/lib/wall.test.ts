@@ -7,17 +7,21 @@ import {
   describePixel,
   encodePixels,
   groupLit,
+  groupTitle,
   heat,
+  jobHue,
   lit,
   pixelAt,
   newSignals,
   pinWithKey,
+  pixelHues,
   placeWall,
   scoreRates,
   shelves,
   signalGroup,
   signalNews,
   squarify,
+  toggleGroup,
   wallGroups,
   wallStates,
 } from './wall'
@@ -49,17 +53,23 @@ describe('squarify', () => {
 
 const layout: WallLayout = {
   version: 3,
+  group_by: 'job',
   entities: ['host=a', 'host=b'],
-  jobs: [
+  groups: [
     {
       name: 'node',
       families: [
-        { name: 'cpu', kind: 'rate', entities: [0, 0, 0, 1, 1, 1] },
-        { name: 'mem', kind: 'gauge', entities: [0, 1] },
+        { job: 'node', name: 'cpu', kind: 'rate', entities: [0, 0, 0, 1, 1, 1] },
+        { job: 'node', name: 'mem', kind: 'gauge', entities: [0, 1] },
       ],
     },
-    { name: 'app', families: [{ name: 'queue', kind: 'gauge', entities: [1] }] },
+    { name: 'app', families: [{ job: 'app', name: 'queue', kind: 'gauge', entities: [1] }] },
   ],
+  values: [
+    { value: 'node', series: 8 },
+    { value: 'app', series: 1 },
+  ],
+  labels: [{ value: 'host', series: 9 }],
 }
 
 describe('shelves', () => {
@@ -85,11 +95,11 @@ describe('shelves', () => {
 })
 
 describe('placeWall', () => {
-  it('puts every pixel in its job block, without overlaps, and finds it again', () => {
+  it('puts every pixel in its group block, without overlaps, and finds it again', () => {
     const p = placeWall(layout, 200, 120)
-    expect(p.blocks.map((b) => [b.job, b.first, b.count])).toEqual([
-      ['node', 0, 8],
-      ['app', 8, 1],
+    expect(p.blocks.map((b) => [b.group, b.title, b.first, b.count])).toEqual([
+      ['node', 'node', 0, 8],
+      ['app', 'app', 8, 1],
     ])
     const node = p.blocks[0]!
     const seen = new Set<string>()
@@ -105,14 +115,20 @@ describe('placeWall', () => {
     expect(pixelAt(p, -5, -5)).toBe(-1)
   })
 
-  it('gives a job of many small families pixels as big as its area allows', () => {
+  it('gives a group of many small families pixels as big as its area allows', () => {
     const many: WallLayout = {
+      ...layout,
       version: 1,
       entities: ['host=a'],
-      jobs: [
+      groups: [
         {
           name: 'synapse',
-          families: Array.from({ length: 150 }, (_, i) => ({ name: `f${i}`, kind: 'gauge', entities: [0, 0, 0] })),
+          families: Array.from({ length: 150 }, (_, i) => ({
+            job: 'synapse',
+            name: `f${i}`,
+            kind: 'gauge',
+            entities: [0, 0, 0],
+          })),
         },
       ],
     }
@@ -120,10 +136,61 @@ describe('placeWall', () => {
     expect(placeWall(many, 600, 400).blocks[0]!.size).toBeGreaterThan(10)
   })
 
-  it('describes a pixel by its job, family and entity', () => {
-    expect(describePixel(layout, 4)).toEqual({ job: 'node', family: 'cpu', kind: 'rate', entity: 'host=b' })
-    expect(describePixel(layout, 8)).toEqual({ job: 'app', family: 'queue', kind: 'gauge', entity: 'host=b' })
+  it('describes a pixel by its group, job, family and entity', () => {
+    expect(describePixel(layout, 4)).toEqual({
+      group: 'node',
+      job: 'node',
+      family: 'cpu',
+      kind: 'rate',
+      entity: 'host=b',
+    })
+    expect(describePixel(layout, 8)).toEqual({
+      group: 'app',
+      job: 'app',
+      family: 'queue',
+      kind: 'gauge',
+      entity: 'host=b',
+    })
     expect(describePixel(layout, 9)).toBeUndefined()
+  })
+
+  it("titles a group by its value, the series without the label as such, and a wall that isn't grouped as one", () => {
+    expect(groupTitle('host', 'a.example.com')).toBe('a.example.com')
+    expect(groupTitle('host', '')).toBe('(no host)')
+    expect(groupTitle('', '')).toBe('every series')
+  })
+
+  it("colours each pixel by its job, whichever group it's in", () => {
+    const byHost: WallLayout = {
+      ...layout,
+      group_by: 'host',
+      groups: [
+        {
+          name: 'a',
+          families: [
+            { job: 'app', name: 'queue', kind: 'gauge', entities: [0] },
+            { job: 'node', name: 'cpu', kind: 'rate', entities: [0, 0] },
+          ],
+        },
+      ],
+    }
+    expect(Array.from(pixelHues(byHost))).toEqual([jobHue('app'), jobHue('node'), jobHue('node')])
+  })
+})
+
+describe('toggleGroup', () => {
+  const values = [
+    { value: 'a', series: 5 },
+    { value: 'b', series: 3 },
+    { value: '', series: 1 },
+  ]
+  it('takes a group away from every one, adds it back, and is every one again when all are picked', () => {
+    expect(toggleGroup(values, undefined, 'b')).toEqual(['a', ''])
+    expect(toggleGroup(values, ['a'], '')).toEqual(['a', ''])
+    expect(toggleGroup(values, ['a', ''], 'b')).toBeUndefined()
+  })
+  it("doesn't leave none", () => {
+    expect(toggleGroup(values, ['a'], 'a')).toEqual(['a'])
   })
 })
 
@@ -176,18 +243,21 @@ describe('applyPixels', () => {
 describe('wallGroups', () => {
   const layout: WallLayout = {
     version: 1,
+    group_by: 'job',
     entities: ['host=a', 'host=b'],
-    jobs: [
-      { name: 'node', families: [{ name: 'cpu', kind: 'rate', entities: [0, 0, 1] }] },
-      { name: 'app', families: [{ name: 'cpu', kind: 'rate', entities: [0] }] },
+    groups: [
+      { name: 'node', families: [{ job: 'node', name: 'cpu', kind: 'rate', entities: [0, 0, 1] }] },
+      { name: 'app', families: [{ job: 'app', name: 'cpu', kind: 'rate', entities: [0] }] },
     ],
+    values: [],
+    labels: [],
   }
   it("names each pixel's family on its entity, a job's apart from another's", () => {
     const g = wallGroups(layout)
     expect(Array.from(g.of)).toEqual([0, 0, 1, 2])
     expect(g.groups[1]).toEqual({ job: 'node', family: 'cpu', entity: 'host=b' })
-    expect(signalGroup(g, { job: 'node', family: 'cpu', entity: 'host=a', open: false })).toBe(0)
-    expect(signalGroup(g, { job: 'db', family: 'cpu', entity: 'host=a', open: false })).toBe(-1)
+    expect(signalGroup(g, { group: 'node', job: 'node', family: 'cpu', entity: 'host=a', open: false })).toBe(0)
+    expect(signalGroup(g, { group: 'db', job: 'db', family: 'cpu', entity: 'host=a', open: false })).toBe(-1)
     expect(
       groupLit(g, new Uint8Array([wallStates.kmeans, wallStates.calm, wallStates.level, wallStates.level]), 0),
     ).toEqual({
@@ -199,8 +269,8 @@ describe('wallGroups', () => {
   it('puts a signal that just opened in words, with how many of its series are lit', () => {
     const g = wallGroups(layout)
     const px = new Uint8Array([wallStates.kmeans, wallStates.calm, wallStates.level, wallStates.level])
-    const a = { job: 'node', family: 'cpu', entity: 'host=a', open: true }
-    const b = { job: 'db', family: 'locks', entity: '', open: false }
+    const a = { group: 'node', job: 'node', family: 'cpu', entity: 'host=a', open: true }
+    const b = { group: 'db', job: 'db', family: 'locks', entity: '', open: false }
     expect(signalNews([a], g, px)).toEqual({ title: 'cpu on host=a', detail: '1 of 2 series unusual', open: true })
     expect(signalNews([b, a, a], g, px)).toEqual({
       title: 'locks',
@@ -212,8 +282,8 @@ describe('wallGroups', () => {
 })
 
 describe('newSignals', () => {
-  const a = { job: 'node', family: 'cpu', entity: 'host=a', open: false }
-  const b = { job: 'node', family: 'mem', entity: 'host=a', open: true }
+  const a = { group: 'node', job: 'node', family: 'cpu', entity: 'host=a', open: false }
+  const b = { group: 'node', job: 'node', family: 'mem', entity: 'host=a', open: true }
   it('finds the signals that opened since, and none at the first frame', () => {
     expect(newSignals(undefined, [a])).toEqual([])
     expect(newSignals([a], [a, b])).toEqual([b])

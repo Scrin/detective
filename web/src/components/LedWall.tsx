@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePixel } from '../api/queries'
-import type { WallFrame, WallLayout } from '../api/types'
+import type { WallDisplay, WallFrame, WallLayout } from '../api/types'
 import { useReducedMotion } from '../lib/motion'
 import {
   baseColour,
@@ -9,21 +9,21 @@ import {
   decodePixels,
   describePixel,
   heat,
-  jobHue,
   lit,
   litColour,
   newSignals,
   pixelAt,
+  pixelHues,
   placeWall,
   stateText,
   wallGroups,
   type RGB,
 } from '../lib/wall'
 
-// The LED wall: one light a modelled series, by job and family, lit when its newest sample was unusual. A lit light
-// burns white-hot and blooms; after it goes dark it keeps an afterglow for minutes, so a short flare stays in view.
-// Jobs sit on panels of their own; one with an open signal is outlined, glowing, and a signal that opens sends a ring
-// out from its panel once. The jury's series is on trial, bracketed, the crosshair gliding to it when the jury moves
+// The LED wall: one light a modelled series, by group, job and family, lit when its newest sample was unusual, calm
+// in its job's hue. A lit light burns white-hot and blooms; after it goes dark it keeps an afterglow for minutes, so a
+// short flare stays in view. Groups, a label's values as the display has it, sit on panels of their own; one with an
+// open signal is outlined, glowing, and a signal that opens sends a ring out from its panel once. The jury's series is on trial, bracketed, the crosshair gliding to it when the jury moves
 // on; the other series of its family on its entity, the series a metricml signal would be about, are outlined, the lit
 // ones pulsing. With reduced motion, the crosshair moves at once and nothing pulses.
 //
@@ -76,6 +76,7 @@ function brackets(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
 }
 
 export default function LedWall({
+  display,
   layout,
   frame,
   marked,
@@ -83,6 +84,8 @@ export default function LedWall({
   onPick,
   height = 560,
 }: {
+  /** The display the layout is of, for the hover card's series. */
+  display: WallDisplay
   layout: WallLayout
   frame: WallFrame
   /** The jury's pixel, on trial, and its series' name in a word, for the caption. */
@@ -100,11 +103,12 @@ export default function LedWall({
   const placement = useMemo(() => placeWall(layout, width, height), [layout, width, height])
   const signalled = useMemo(() => {
     const m = new Map<string, boolean>()
-    for (const s of frame.signals) m.set(s.job, (m.get(s.job) ?? false) || s.open)
+    for (const s of frame.signals) m.set(s.group, (m.get(s.group) ?? false) || s.open)
     return m
   }, [frame.signals])
   const reduce = useReducedMotion()
   const groups = useMemo(() => wallGroups(layout), [layout])
+  const hues = useMemo(() => pixelHues(layout), [layout])
   // The jury's series' peers: its family's other series on its entity.
   const peers = useMemo(() => {
     if (marked === undefined || marked < 0 || marked >= groups.of.length) return []
@@ -113,11 +117,11 @@ export default function LedWall({
     for (let i = 0; i < groups.of.length; i++) if (i !== marked && groups.of[i] === g) out.push(i)
     return out
   }, [groups, marked])
-  // When each job's signal opened, for its ring; the signals the frame before had.
+  // When each group's signal opened, for its ring; the signals the frame before had.
   const bursts = useRef(new Map<string, number>())
   const signalsBefore = useRef<WallFrame['signals'] | undefined>(undefined)
   useEffect(() => {
-    for (const s of newSignals(signalsBefore.current, frame.signals)) bursts.current.set(s.job, performance.now())
+    for (const s of newSignals(signalsBefore.current, frame.signals)) bursts.current.set(s.group, performance.now())
     signalsBefore.current = frame.signals
   }, [frame.signals])
   // Where the crosshair is drawn, gliding to the jury's series.
@@ -127,7 +131,7 @@ export default function LedWall({
     for (const b of placement.blocks) {
       let k = 0
       for (let i = b.first; i < b.first + b.count; i++) if (lit(pixels[i] ?? 0)) k++
-      n.set(b.job, k)
+      n.set(b.group, k)
     }
     return n
   }, [placement, pixels])
@@ -182,8 +186,8 @@ export default function LedWall({
         ctx.textBaseline = 'middle'
         ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif'
         ctx.fillStyle = '#cbd5e1'
-        ctx.fillText(b.job, r.x + 1, r.y + 7, r.w * 0.6)
-        const n = litBy.get(b.job) ?? 0
+        ctx.fillText(b.title, r.x + 1, r.y + 7, r.w * 0.6)
+        const n = litBy.get(b.group) ?? 0
         ctx.textAlign = 'right'
         ctx.font = '500 10px ui-sans-serif, system-ui, sans-serif'
         ctx.fillStyle = n > 0 ? '#fbbf24' : ink
@@ -192,18 +196,17 @@ export default function LedWall({
         ctx.fillStyle = 'rgba(148, 163, 184, 0.18)'
         ctx.fillRect(r.x, r.y + 14, Math.min(r.w, 28), 1)
       }
-      const hue = jobHue(b.job)
       for (let i = b.first; i < b.first + b.count; i++) {
         const s = placement.size[i]!
         const gap = s >= 4 ? 1 : 0
         // A fixed jitter per light, from its index, so the wall has the texture of real LEDs.
         const jitter = (((i * 2654435761) >>> 0) % 1000) / 500 - 1
-        ctx.fillStyle = css(baseColour(pixels[i]!, hue, jitter))
+        ctx.fillStyle = css(baseColour(pixels[i]!, hues[i] ?? 0, jitter))
         ctx.fillRect(placement.x[i]!, placement.y[i]!, s - gap, s - gap)
       }
     }
     return c
-  }, [placement, pixels, litBy, width, height])
+  }, [placement, pixels, litBy, hues, width, height])
 
   useEffect(() => {
     const c = canvas.current
@@ -287,10 +290,10 @@ export default function LedWall({
         ctx.fillRect(placement.x[i]!, placement.y[i]!, s - gap, s - gap)
       }
 
-      // Jobs with an open signal: a glowing outline, red with brackets when the signal opened a candidate of its own.
+      // Groups with an open signal: a glowing outline, red with brackets when the signal opened a candidate of its own.
       const pulse = 0.6 + 0.4 * Math.sin(now / 420)
       for (const b of placement.blocks) {
-        const open = signalled.get(b.job)
+        const open = signalled.get(b.group)
         if (open === undefined) continue
         const r = b.rect
         ctx.save()
@@ -310,12 +313,12 @@ export default function LedWall({
         ctx.restore()
       }
 
-      // A signal that just opened: a ring spreading out from its job's panel, once.
-      for (const [job, began] of bursts.current) {
+      // A signal that just opened: a ring spreading out from its group's panel, once.
+      for (const [group, began] of bursts.current) {
         const age = (now - began) / 1000
-        const b = placement.blocks.find((x) => x.job === job)
+        const b = placement.blocks.find((x) => x.group === group)
         if (reduce || age > burstFor || !b) {
-          bursts.current.delete(job)
+          bursts.current.delete(group)
           continue
         }
         const k = age / burstFor
@@ -415,7 +418,7 @@ export default function LedWall({
     const t = setTimeout(() => setSettled(hoverPixel !== undefined && hoverPixel >= 0 ? hoverPixel : undefined), 150)
     return () => clearTimeout(t)
   }, [hoverPixel])
-  const named = usePixel(settled === undefined ? undefined : layout.version, settled)
+  const named = usePixel(display, settled === undefined ? undefined : layout.version, settled)
   const hoveredName =
     named.data && named.data.layout === layout.version && named.data.pixel === hoverPixel ? named.data.name : undefined
 

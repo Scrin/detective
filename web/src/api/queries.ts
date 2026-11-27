@@ -1,8 +1,7 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useStreamState, type WallData } from './stream'
-import { useRef } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { displayKey, useStreamState, type WallData } from './stream'
 import { api } from './client'
-import type { Feedback, JuryPin, LogLevels, WallLayout } from './types'
+import type { Feedback, JuryPin, LogLevels, WallDisplay } from './types'
 
 /** How far back a list reaches. */
 export type Range = '24h' | '7d' | '30d'
@@ -52,18 +51,28 @@ export const useRules = () => useQuery({ queryKey: ['rules'], queryFn: api.rules
  * through, they're polled every few seconds instead. */
 const displayEvery = 5_000
 
-/** The wall's newest frame, always with its layout: the layout is asked for only when it changes, and kept. */
-export function useWall() {
-  const layout = useRef<WallLayout | undefined>(undefined)
+/** The previous answer while the next comes, when the query before was of the same display: another display's
+ * layout and pixels aren't this one's. */
+const sameDisplay =
+  (display: WallDisplay) =>
+  <T>(prev: T | undefined, q?: { queryKey: QueryKey }): T | undefined =>
+    q?.queryKey[1] === displayKey(display) ? prev : undefined
+
+/** The display's wall's newest frame, always with its layout: the layout is asked for only when it changes, and kept.
+ * Another display shows the one before until its wall comes, as placeholder data. */
+export function useWall(display: WallDisplay) {
+  const client = useQueryClient()
   const streamed = useStreamState().wall
+  const queryKey = ['wall', displayKey(display)]
   return useQuery({
-    queryKey: ['wall'],
+    queryKey,
     queryFn: async (): Promise<WallData> => {
-      const v = await api.wall(layout.current?.version)
-      if (v.layout) layout.current = v.layout
-      return { layout: layout.current, frame: v.frame }
+      const known = client.getQueryData<WallData>(queryKey)?.layout
+      const v = await api.wall(display, known?.version)
+      return { layout: v.layout ?? known, frame: v.frame }
     },
     refetchInterval: streamed ? false : displayEvery,
+    placeholderData: keepPreviousData,
     retry: false,
   })
 }
@@ -86,26 +95,28 @@ export const useMetricMLSeries = (key: string) =>
     retry: false,
   })
 
-/** The series at a pixel of the wall's layout version, once both are given: a pixel is the same series for as long
- * as the layout lasts, so the answer is kept. */
-export function usePixel(layout?: number, pixel?: number) {
+/** The series at a pixel of the display's layout version, once both are given: a pixel is the same series for as
+ * long as the layout lasts, so the answer is kept. */
+export function usePixel(display: WallDisplay, layout?: number, pixel?: number) {
   return useQuery({
-    queryKey: ['pixel', layout, pixel],
-    queryFn: () => api.pixel(layout!, pixel!),
+    queryKey: ['pixel', displayKey(display), layout, pixel],
+    queryFn: () => api.pixel(display, layout!, pixel!),
     enabled: layout !== undefined && pixel !== undefined && pixel >= 0,
     staleTime: 5 * 60_000,
     retry: false,
   })
 }
 
-export function useJury(pin?: JuryPin) {
+/** The jury on the series pinned, or the one the display's autopilot picks; the last answer shows while the next
+ * comes, if it was of the same display. */
+export function useJury(display: WallDisplay, pin?: JuryPin) {
   const streamed = useStreamState().jury
   return useQuery({
     // The pin is the series clicked; its key, once known, follows the same series, so it isn't part of the query's.
-    queryKey: ['jury', pin?.layout, pin?.pixel],
-    queryFn: () => api.jury(pin),
+    queryKey: ['jury', displayKey(display), pin?.layout, pin?.pixel],
+    queryFn: () => api.jury(display, pin),
     refetchInterval: streamed ? false : displayEvery,
-    placeholderData: keepPreviousData,
+    placeholderData: sameDisplay(display),
     retry: false,
   })
 }

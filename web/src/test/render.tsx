@@ -31,6 +31,7 @@ import mlOverview from '../../../internal/webapi/testdata/metricml-overview.json
 import mlSeries from '../../../internal/webapi/testdata/metricml-series.json'
 import pixel from '../../../internal/webapi/testdata/metricml-pixel.json'
 import wall from '../../../internal/webapi/testdata/metricml-wall.json'
+import wallHost from '../../../internal/webapi/testdata/metricml-wall-host.json'
 import overview from '../../../internal/webapi/testdata/overview.json'
 import rules from '../../../internal/webapi/testdata/rules.json'
 import settings from '../../../internal/webapi/testdata/settings.json'
@@ -47,6 +48,8 @@ export const fixtures = {
   overview: overview as unknown as Overview,
   store: store as unknown as StoreInfo,
   wall: wall as unknown as WallView,
+  /** The wall grouped by host, showing one of the two. */
+  wallHost: wallHost as unknown as WallView,
   jury: jury as unknown as JuryView,
   mlOverview: mlOverview as unknown as MetricMLOverview,
   mlSeries: mlSeries as unknown as MetricMLSeries,
@@ -219,6 +222,22 @@ export function mockApi(
       if (init?.method === 'POST') return new Response(null, { status: 204 })
       if (init?.method === 'PUT' || init?.method === 'DELETE') return Response.json(fixtures.log)
       if (instead.displays && url.startsWith('/api/metricml/')) return instead.displays.clone()
+      // The wall grouped by host is the fixture's, whichever hosts are asked for; one not grouped is the fixture's
+      // every series in one group.
+      if (url.startsWith('/api/metricml/wall?')) {
+        const group = new URLSearchParams(url.split('?')[1]).get('group')
+        if (group === 'host') return Response.json(fixtures.wallHost)
+        if (group === '-') {
+          const l = fixtures.wall.layout!
+          const flat = {
+            ...l,
+            group_by: '',
+            groups: [{ name: '', families: l.groups.flatMap((g) => g.families) }],
+            values: [],
+          }
+          return Response.json({ ...fixtures.wall, layout: flat })
+        }
+      }
       // Any pixel asked for is the fixture's series, so a hover anywhere on the wall has a name.
       if (url.startsWith('/api/metricml/pixel?')) {
         const q = new URLSearchParams(url.split('?')[1])

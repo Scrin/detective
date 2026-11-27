@@ -148,7 +148,7 @@ func TestPushMatchesPull(t *testing.T) {
 		pushed.Feed(b)
 		if step.Equal(fault.Add(10 * time.Minute)) {
 			// Between evaluations, the wall shows the fault as the samples came.
-			w := pushed.d.Wall(scraped.Add(3*time.Second), -1, nil)
+			w := pushed.d.Wall(scraped.Add(3*time.Second), Display{}, -1, nil)
 			lit = w.Frame.Pixels[0]&0xf >= StateKMeans
 		}
 		res = pushed.StepTo(step)

@@ -634,24 +634,47 @@ export interface WallView {
   frame: WallFrame
 }
 
-/** Every series' place on the wall: by job, then family, then series. A pixel's index is its place in that order. */
+/** Every series' place on the wall: by group, the series with one value of the label grouped by, then by job,
+ * family and series. A pixel's index is its place in that order. */
 export interface WallLayout {
   version: number
+  /** The label the groups are its values of; "" when the wall isn't grouped, as one group. */
+  group_by: string
   /** The entities the families' series are on, which they refer to by index. */
   entities: string[]
-  jobs: WallJob[]
+  /** The groups shown, each a block on the wall; "" is the series without the label. */
+  groups: WallGroup[]
+  /** Every value of group_by with its series, shown or not, most series first, to choose which to show; "" is the
+   * series without the label. None when the wall isn't grouped. */
+  values: WallValue[]
+  /** The labels the wall can be grouped by besides job: those most series carry, with few enough values. */
+  labels: WallValue[]
 }
 
-export interface WallJob {
+export interface WallGroup {
   name: string
   families: WallFamily[]
 }
 
 export interface WallFamily {
+  job: string
   name: string
   kind: string
   /** Each series' entity, an index into the layout's entities, in pixel order. */
   entities: number[]
+}
+
+/** A label's value, or a label, and its series. Values come from the stack: shown as text only. */
+export interface WallValue {
+  value: string
+  series: number
+}
+
+/** How a viewer lays the wall out: in groups by a label's values, job's when group is unset, one block when it's
+ * noGrouping; and the groups shown, every one when only is unset, "" for the series without the label. */
+export interface WallDisplay {
+  group?: string
+  only?: string[]
 }
 
 export interface WallFrame {
@@ -674,8 +697,9 @@ export interface PixelsEvent {
   ticker: WallFrame['ticker']
 }
 
-/** An open metricml signal, outlining its job's block; open when it was promoted to open a candidate. */
+/** An open metricml signal, outlining its group's block; open when it was promoted to open a candidate. */
 export interface WallSignal {
+  group: string
   job: string
   family: string
   entity: string

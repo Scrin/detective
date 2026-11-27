@@ -165,13 +165,17 @@ type Result struct {
 	Opened, Closed []detect.Signal
 }
 
-// Wall returns the LED wall now: its frame, and its layout when version isn't the current one.
-func (l *Live) Wall(version int) WallView {
+// Wall returns display's LED wall now: its frame, and its layout when version isn't the current one. Its signals are
+// those of the groups it shows, each with its group.
+func (l *Live) Wall(display Display, version int) WallView {
 	open := []WallSignal{}
 	for _, s := range l.tiers.Active() {
-		open = append(open, WallSignal{Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
+		g := display.groupOf(func(name string) string { return s.Labels[name] })
+		if display.shows(g) {
+			open = append(open, WallSignal{Group: g, Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
+		}
 	}
-	return l.d.Wall(l.now(), version, open)
+	return l.d.Wall(l.now(), display, version, open)
 }
 
 // Overview returns the models at a glance, now: see Detector.Overview.
@@ -181,10 +185,14 @@ func (l *Live) Overview() OverviewView { return l.d.Overview(l.now()) }
 func (l *Live) SeriesDetail(key string) (SeriesDetailView, bool) { return l.d.SeriesDetail(key) }
 
 // Pixel returns the series at one of the wall's pixels: see Detector.Pixel.
-func (l *Live) Pixel(version, pixel int) (PixelView, bool) { return l.d.Pixel(version, pixel) }
+func (l *Live) Pixel(display Display, version, pixel int) (PixelView, bool) {
+	return l.d.Pixel(display, version, pixel)
+}
 
 // Jury returns the jury on the series pinned, or one autopilot picks: see Detector.Jury.
-func (l *Live) Jury(pin Pin) (JuryView, bool) { return l.d.Jury(l.now(), pin) }
+func (l *Live) Jury(display Display, pin Pin) (JuryView, bool) {
+	return l.d.Jury(l.now(), display, pin)
+}
 
 // TierState returns where the tiers' daily cap stands, to save: see Tiers.State.
 func (l *Live) TierState() TierState { return l.tiers.State() }

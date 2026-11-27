@@ -60,7 +60,9 @@ func (s stack) Range(_ context.Context, _ string, start, end time.Time, step tim
 
 type liveViews struct{ l *metricml.Live }
 
-func (v liveViews) Wall(version int) (metricml.WallView, error) { return v.l.Wall(version), nil }
+func (v liveViews) Wall(d metricml.Display, version int) (metricml.WallView, error) {
+	return v.l.Wall(d, version), nil
+}
 
 func (v liveViews) Overview() (metricml.OverviewView, error) { return v.l.Overview(), nil }
 
@@ -76,16 +78,16 @@ func (v liveViews) RemoteWrite(context.Context, []byte) error { return server.Er
 
 func (v liveViews) Changes() <-chan struct{} { return nil }
 
-func (v liveViews) Pixel(version, pixel int) (metricml.PixelView, error) {
-	p, ok := v.l.Pixel(version, pixel)
+func (v liveViews) Pixel(d metricml.Display, version, pixel int) (metricml.PixelView, error) {
+	p, ok := v.l.Pixel(d, version, pixel)
 	if !ok {
 		return p, server.ErrNotFound
 	}
 	return p, nil
 }
 
-func (v liveViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
-	j, ok := v.l.Jury(pin)
+func (v liveViews) Jury(d metricml.Display, pin metricml.Pin) (metricml.JuryView, error) {
+	j, ok := v.l.Jury(d, pin)
 	if !ok {
 		return j, errors.New("nothing scored")
 	}
@@ -116,7 +118,7 @@ func TestMetricMLViews(t *testing.T) {
 	}
 	now = fault.Add(4 * time.Minute)
 	api := &webapi.API{}
-	if _, err := api.MetricMLWall(-1); !errors.Is(err, server.ErrUnavailable) {
+	if _, err := api.MetricMLWall(server.WallDisplay{}, -1); !errors.Is(err, server.ErrUnavailable) {
 		t.Errorf("without the models: %v, want unavailable", err)
 	}
 	// A push before the models are set up: not found where they don't take pushes, which Prometheus drops; busy where
@@ -128,7 +130,7 @@ func TestMetricMLViews(t *testing.T) {
 		t.Errorf("a push while the models start: %v, want busy", err)
 	}
 	api.SetMetricML(liveViews{l})
-	wall, err := api.MetricMLWall(-1)
+	wall, err := api.MetricMLWall(server.WallDisplay{}, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,10 +138,10 @@ func TestMetricMLViews(t *testing.T) {
 	if w.Layout == nil || len(w.Frame.Pixels) != 5 || w.Frame.Ticker.Lit != 1 {
 		t.Fatalf("wall %+v: want the layout and five pixels, one lit: h1's orders queue", w)
 	}
-	if again, _ := api.MetricMLWall(w.Frame.Layout); again.(metricml.WallView).Layout != nil {
+	if again, _ := api.MetricMLWall(server.WallDisplay{}, w.Frame.Layout); again.(metricml.WallView).Layout != nil {
 		t.Error("the layout again, though the caller has it")
 	}
-	jury, err := api.MetricMLJury(server.JuryPin{Layout: -1, Pixel: -1})
+	jury, err := api.MetricMLJury(server.WallDisplay{}, server.JuryPin{Layout: -1, Pixel: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,15 +150,25 @@ func TestMetricMLViews(t *testing.T) {
 		t.Fatalf("jury %+v: want h1's orders queue, the series the newest samples lit, named by its queue, with most of a ring, its level bit set", j)
 	}
 	golden(t, "metricml-wall.json", wall)
+	// Grouped by host and showing h1 only: h1's three series, in one group.
+	host, err := api.MetricMLWall(server.WallDisplay{GroupBy: "host", Only: []string{"h1.example.com"}}, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hw := host.(metricml.WallView); hw.Layout == nil || len(hw.Frame.Pixels) != 3 || len(hw.Layout.Groups) != 1 || hw.Layout.GroupBy != "host" ||
+		len(hw.Layout.Values) != 2 {
+		t.Fatalf("wall by host, h1 only %+v: want h1's three series in one group, and both hosts to choose from", hw)
+	}
+	golden(t, "metricml-wall-host.json", host)
 	golden(t, "metricml-jury.json", jury)
 	// The hover card's series: the jury's pixel is h1's orders queue, named; a layout gone has none.
 	j := jury.(metricml.JuryView)
-	px, err := api.MetricMLPixel(j.Layout, j.Pixel)
+	px, err := api.MetricMLPixel(server.WallDisplay{}, j.Layout, j.Pixel)
 	if p, ok := px.(metricml.PixelView); err != nil || !ok || p.Key != j.Key || !reflect.DeepEqual(p.Name, j.Name) {
 		t.Fatalf("pixel %d: %+v %v, want the jury's series and name", j.Pixel, px, err)
 	}
 	golden(t, "metricml-pixel.json", px)
-	if _, err := api.MetricMLPixel(j.Layout+100, j.Pixel); !errors.Is(err, server.ErrNotFound) {
+	if _, err := api.MetricMLPixel(server.WallDisplay{}, j.Layout+100, j.Pixel); !errors.Is(err, server.ErrNotFound) {
 		t.Errorf("a layout gone: %v, want not found", err)
 	}
 

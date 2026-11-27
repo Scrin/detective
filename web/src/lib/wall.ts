@@ -1,4 +1,4 @@
-import type { JuryPin, JuryView, PixelsEvent, WallFrame, WallLayout, WallSignal } from '../api/types'
+import type { JuryPin, JuryView, PixelsEvent, WallFrame, WallLayout, WallSignal, WallValue } from '../api/types'
 
 // The LED wall's geometry and colours, apart from the canvas that draws them, so they can be tested.
 
@@ -121,9 +121,11 @@ export function squarify(values: number[], rect: Rect): Rect[] {
   return out
 }
 
-/** A job's block on the wall: where it is, its label's height, and its pixels' size, columns and first index. */
+/** A group's block on the wall: its name and title, where it is, its label's height, and its pixels' size, columns
+ * and first index. */
 export interface Block {
-  job: string
+  group: string
+  title: string
   rect: Rect
   label: number
   size: number
@@ -180,13 +182,23 @@ export function shelves(
   return row + (col > 0 ? 1 : 0)
 }
 
+/** The wall's value for "not grouped", for a display's group. */
+export const noGrouping = '-'
+
+/** A group's title: its value, or what it is when it has none. */
+export function groupTitle(groupBy: string, name: string): string {
+  if (!groupBy) return 'every series'
+  return name === '' ? `(no ${groupBy})` : name
+}
+
 /**
- * Places the layout's series on a wall of width × height: jobs as a squarified treemap by series count, and in each
- * job's block its families on shelves (see shelves), at the largest pixel size that fits the block. A family never
- * shares a row with another only when it fills a row or more, so a job of many small families still fills its block.
+ * Places the layout's series on a wall of width × height: groups as a squarified treemap by series count, and in each
+ * group's block its families on shelves (see shelves), at the largest pixel size that fits the block. A family never
+ * shares a row with another only when it fills a row or more, so a group of many small families still fills its
+ * block.
  */
 export function placeWall(layout: WallLayout, width: number, height: number): Placement {
-  const counts = layout.jobs.map((j) => j.families.reduce((n, f) => n + f.entities.length, 0))
+  const counts = layout.groups.map((g) => g.families.reduce((n, f) => n + f.entities.length, 0))
   const total = counts.reduce((a, b) => a + b, 0)
   const p: Placement = {
     width,
@@ -200,21 +212,21 @@ export function placeWall(layout: WallLayout, width: number, height: number): Pl
   // The size the pixels would have if the wall were one block: no block's pixels are bigger.
   const ideal = Math.max(1, Math.floor(Math.sqrt((width * height) / Math.max(total, 1)) - 1))
   let first = 0
-  layout.jobs.forEach((job, j) => {
+  layout.groups.forEach((group, j) => {
     const r = rects[j]!
     // Whole pixels, so the canvas draws them crisp.
     const x = Math.ceil(r.x + blockGap / 2)
     const y = Math.ceil(r.y + blockGap / 2)
     const inner = { x, y, w: Math.floor(r.x + r.w - blockGap / 2) - x, h: Math.floor(r.y + r.h - blockGap / 2) - y }
     const label = inner.h >= 44 && inner.w >= 60 ? labelHeight : 0
-    const sizes = job.families.map((f) => f.entities.length)
+    const sizes = group.families.map((f) => f.entities.length)
     const colsAt = (size: number) => Math.max(1, Math.floor(inner.w / size))
-    // Each block fills its panel at the largest size that fits, up to half again the wall's size, so a small job
+    // Each block fills its panel at the largest size that fits, up to half again the wall's size, so a small group
     // doesn't get giant lights.
     let size = Math.min(Math.ceil(ideal * 1.5), 40)
     while (size > 1 && (size > inner.w || shelves(sizes, colsAt(size)) * size > inner.h - label)) size--
     const cols = colsAt(size)
-    // Each family's first pixel: the layout keeps a job's series in its families' order.
+    // Each family's first pixel: the layout keeps a group's series in its families' order.
     const starts: number[] = []
     sizes.reduce((n, k, i) => ((starts[i] = n), n + k), first)
     shelves(sizes, cols, (f, k, row, col) => {
@@ -223,7 +235,16 @@ export function placeWall(layout: WallLayout, width: number, height: number): Pl
       p.y[i] = inner.y + label + row * size
       p.size[i] = size
     })
-    p.blocks.push({ job: job.name, rect: inner, label, size, cols, first, count: counts[j]! })
+    p.blocks.push({
+      group: group.name,
+      title: groupTitle(layout.group_by, group.name),
+      rect: inner,
+      label,
+      size,
+      cols,
+      first,
+      count: counts[j]!,
+    })
     first += counts[j]!
   })
   return p
@@ -243,16 +264,22 @@ export function pixelAt(p: Placement, x: number, y: number): number {
   return -1
 }
 
-/** Where pixel i is in the layout: its job, family and entity. */
+/** Where pixel i is in the layout: its group, job, family and entity. */
 export function describePixel(
   layout: WallLayout,
   i: number,
-): { job: string; family: string; kind: string; entity: string } | undefined {
+): { group: string; job: string; family: string; kind: string; entity: string } | undefined {
   let n = 0
-  for (const j of layout.jobs) {
-    for (const f of j.families) {
+  for (const g of layout.groups) {
+    for (const f of g.families) {
       if (i < n + f.entities.length) {
-        return { job: j.name, family: f.name, kind: f.kind, entity: layout.entities[f.entities[i - n]!] ?? '' }
+        return {
+          group: g.name,
+          job: f.job,
+          family: f.name,
+          kind: f.kind,
+          entity: layout.entities[f.entities[i - n]!] ?? '',
+        }
       }
       n += f.entities.length
     }
@@ -276,6 +303,18 @@ export function jobHue(name: string): number {
   let h = 0
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 997
   return 170 + (h % 110)
+}
+
+/** Each pixel's hue: its job's, whichever group it's in. */
+export function pixelHues(layout: WallLayout): Uint16Array {
+  const out: number[] = []
+  for (const g of layout.groups) {
+    for (const f of g.families) {
+      const hue = jobHue(f.job)
+      for (let k = 0; k < f.entities.length; k++) out.push(hue)
+    }
+  }
+  return Uint16Array.from(out)
 }
 
 function hsl(h: number, s: number, l: number): RGB {
@@ -336,21 +375,21 @@ export interface WallGroups {
 }
 
 export function wallGroups(layout: WallLayout): WallGroups {
-  const total = layout.jobs.reduce((n, j) => n + j.families.reduce((m, f) => m + f.entities.length, 0), 0)
+  const total = layout.groups.reduce((n, j) => n + j.families.reduce((m, f) => m + f.entities.length, 0), 0)
   const of = new Int32Array(total)
   const groups: WallGroups['groups'] = []
   const index = new Map<string, number>()
   let n = 0
-  for (const j of layout.jobs) {
-    for (const f of j.families) {
+  for (const grp of layout.groups) {
+    for (const f of grp.families) {
       for (const e of f.entities) {
         const entity = layout.entities[e] ?? ''
-        const k = `${j.name}\u0000${f.name}\u0000${entity}`
+        const k = `${f.job}\u0000${f.name}\u0000${entity}`
         let g = index.get(k)
         if (g === undefined) {
           g = groups.length
           index.set(k, g)
-          groups.push({ job: j.name, family: f.name, entity })
+          groups.push({ job: f.job, family: f.name, entity })
         }
         of[n++] = g
       }
@@ -404,6 +443,19 @@ export function signalNews(
     .filter(Boolean)
     .join(', ')
   return { title: s.entity ? `${s.family} on ${s.entity}` : s.family, detail, open: s.open }
+}
+
+/** Whether a display that shows only these groups (every one when undefined) shows the group. */
+export const shows = (only: string[] | undefined, group: string) => only === undefined || only.includes(group)
+
+/** The groups shown after a click on one: it's added or taken away; every group when that makes all of values, which
+ * is undefined; and the same when it would leave none, as a wall of nothing isn't a choice. */
+export function toggleGroup(values: WallValue[], only: string[] | undefined, group: string): string[] | undefined {
+  const all = values.map((v) => v.value)
+  const now = only ?? all
+  const next = now.includes(group) ? now.filter((v) => v !== group) : [...now, group]
+  if (next.length === 0) return only
+  return all.every((v) => next.includes(v)) ? undefined : next
 }
 
 /** The pin with its series' key, once the jury has answered it pinned on the series at its pixel, so it follows that

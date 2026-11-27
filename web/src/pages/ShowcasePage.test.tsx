@@ -67,6 +67,43 @@ describe('ShowcasePage', () => {
     )
   })
 
+  it('groups the wall by another label, shows only the groups picked, and lays it out from the address', async () => {
+    const calls = mockApi()
+    renderAt('/showcase')
+    const wallCalls = () => calls.filter((c) => c.url.startsWith('/api/metricml/wall')).map((c) => c.url)
+    fireEvent.change(await screen.findByRole('combobox', { name: /Group by/ }), { target: { value: 'host' } })
+    expect(await screen.findByText(/grouped by host/)).toBeInTheDocument()
+    expect(wallCalls()).toContain('/api/metricml/wall?group=host')
+    // Every host's series counted, shown or not, to pick from.
+    fireEvent.click(screen.getByRole('button', { name: /every host/ }))
+    const picker = screen.getByRole('group', { name: 'The host values shown' })
+    expect(picker).toHaveTextContent(/h1\.example\.com\s*only\s*3/)
+    expect(picker).toHaveTextContent(/h2\.example\.com\s*only\s*2/)
+    fireEvent.click(within(picker).getByRole('checkbox', { name: 'h2.example.com' }))
+    await waitFor(() => expect(wallCalls()).toContain('/api/metricml/wall?group=host&only=h1.example.com'))
+    expect(await screen.findByRole('button', { name: /1 of 2 host values/ })).toBeInTheDocument()
+    // The list stays open for more picks; the last group shown stays, as a wall of nothing isn't a choice.
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'The host values shown' })).getByRole('checkbox', {
+        name: 'h1.example.com',
+      }),
+    )
+    expect(
+      within(screen.getByRole('group', { name: 'The host values shown' })).getByRole('checkbox', {
+        name: 'h1.example.com',
+      }),
+    ).toBeChecked()
+  })
+
+  it('lays the wall out in one block when it is not grouped, from the address', async () => {
+    const calls = mockApi()
+    renderAt('/showcase?group=-')
+    expect(await screen.findByText(/not grouped/)).toBeInTheDocument()
+    expect(calls.some((c) => c.url === '/api/metricml/wall?group=-')).toBe(true)
+    expect(calls.some((c) => c.url.startsWith('/api/metricml/jury?') && c.url.includes('group=-'))).toBe(true)
+    expect(screen.queryByRole('button', { name: /every/ })).not.toBeInTheDocument()
+  })
+
   it("says where the models don't run", async () => {
     mockApi({ displays: new Response('not available: the learned models run in detective run', { status: 501 }) })
     renderAt('/showcase')

@@ -16,6 +16,7 @@ import type {
   Settings,
   Status,
   StoreInfo,
+  WallDisplay,
   WallView,
 } from './types'
 
@@ -40,6 +41,19 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     throw new ApiError(res.status, text || `${res.status} ${res.statusText}`)
   }
   return res
+}
+
+/** Adds the display to a query: group, and only once for each group shown. */
+export function displayParams(d: WallDisplay, q = new URLSearchParams()): URLSearchParams {
+  if (d.group) q.set('group', d.group)
+  for (const v of d.only ?? []) q.append('only', v)
+  return q
+}
+
+/** A path with a query, without the ? when it's empty. */
+const withQuery = (path: string, q: URLSearchParams) => {
+  const s = q.toString()
+  return s ? `${path}?${s}` : path
 }
 
 async function get<T>(path: string): Promise<T> {
@@ -74,20 +88,27 @@ export const api = {
   log: () => get<LogState>('/api/log'),
   metricml: () => get<MetricMLOverview>('/api/metricml'),
   metricmlSeries: (key: string) => get<MetricMLSeries>(`/api/metricml/series?key=${encodeURIComponent(key)}`),
-  /** The wall's frame, with its layout when layout (a version) isn't the current one. */
-  wall: (layout?: number) => get<WallView>(`/api/metricml/wall${layout === undefined ? '' : `?layout=${layout}`}`),
-  /** The series at a pixel of the wall's layout, for its hover card. */
-  pixel: (layout: number, pixel: number) => get<PixelView>(`/api/metricml/pixel?layout=${layout}&pixel=${pixel}`),
-  /** The jury on the series pinned, by its key when it's known, or the one autopilot picks without a pin. */
-  jury: (pin?: JuryPin) => {
+  /** The display's wall: its frame, with its layout when layout (a version) isn't the current one. */
+  wall: (display: WallDisplay, layout?: number) => {
+    const q = new URLSearchParams()
+    if (layout !== undefined) q.set('layout', String(layout))
+    return get<WallView>(withQuery('/api/metricml/wall', displayParams(display, q)))
+  },
+  /** The series at a pixel of the display's layout, for its hover card. */
+  pixel: (display: WallDisplay, layout: number, pixel: number) => {
+    const q = new URLSearchParams({ layout: String(layout), pixel: String(pixel) })
+    return get<PixelView>(withQuery('/api/metricml/pixel', displayParams(display, q)))
+  },
+  /** The jury on the series pinned, by its key when it's known, or the one the display's autopilot picks without a
+   * pin. */
+  jury: (display: WallDisplay, pin?: JuryPin) => {
     const q = new URLSearchParams()
     if (pin?.key) q.set('key', pin.key)
     if (pin) {
       q.set('layout', String(pin.layout))
       q.set('pixel', String(pin.pixel))
     }
-    const s = q.toString()
-    return get<JuryView>(`/api/metricml/jury${s ? `?${s}` : ''}`)
+    return get<JuryView>(withQuery('/api/metricml/jury', displayParams(display, q)))
   },
   setLog: async (levels: LogLevels) =>
     (

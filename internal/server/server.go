@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,11 +69,12 @@ type API interface {
 	// MetricMLWall returns the learned models' LED wall: a frame of every series, and the layout when the caller's
 	// version isn't the current one. MetricMLJury returns one series' models at work: the one pinned, or one autopilot
 	// picks. Both are ErrUnavailable where the models don't run.
-	MetricMLWall(version int) (any, error)
-	MetricMLJury(pin JuryPin) (any, error)
+	// Both, and MetricMLPixel and MetricMLStream, are of a display: how the viewer lays the wall out.
+	MetricMLWall(display WallDisplay, version int) (any, error)
+	MetricMLJury(display WallDisplay, pin JuryPin) (any, error)
 	// MetricMLPixel returns the series at a pixel of the wall's layout version, for its hover card: ErrNotFound when
 	// the wall has been laid out again since.
-	MetricMLPixel(version, pixel int) (any, error)
+	MetricMLPixel(display WallDisplay, version, pixel int) (any, error)
 	// RemoteWrite takes a remote_write request's body, snappy-compressed protobuf, for the learned models: ErrNotFound
 	// when they don't take pushes, ErrInvalid for a body that isn't one, ErrTooLarge and ErrBusy.
 	RemoteWrite(ctx context.Context, body []byte) error
@@ -84,7 +86,7 @@ type API interface {
 	// with its layout when version isn't the current one, then its changes; the jury on the series pinned, followed by
 	// its key once it's known, or the one autopilot picks. An error before anything is sent answers as MetricMLWall's
 	// would.
-	MetricMLStream(ctx context.Context, version int, pin JuryPin, out EventWriter) error
+	MetricMLStream(ctx context.Context, display WallDisplay, version int, pin JuryPin, out EventWriter) error
 }
 
 // JuryPin is the series a viewer put before the jury: by its series key, which holds when new series lay the wall
@@ -93,6 +95,32 @@ type API interface {
 type JuryPin struct {
 	Key           string
 	Layout, Pixel int
+}
+
+// WallDisplay is how a viewer lays the wall out: in groups by the values of the label GroupBy, job when it's "", one
+// block when it's "-"; and the groups shown, every one when Only is nil. A series without the label is in the group
+// "".
+type WallDisplay struct {
+	GroupBy string
+	Only    []string
+}
+
+// labelRE is what a label's name may be.
+var labelRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// wallDisplay reads the display from the query: group, the label, or - for none; and only, once for each group shown,
+// empty for the series without the label; none for every group. False when it answered a bad one.
+func wallDisplay(w http.ResponseWriter, r *http.Request) (WallDisplay, bool) {
+	q := r.URL.Query()
+	d := WallDisplay{GroupBy: q.Get("group")}
+	if d.GroupBy != "" && d.GroupBy != "-" && !labelRE.MatchString(d.GroupBy) {
+		http.Error(w, "group: want a label's name, or - for none", http.StatusBadRequest)
+		return d, false
+	}
+	if only, ok := q["only"]; ok {
+		d.Only = only
+	}
+	return d, true
 }
 
 // EventWriter sends a stream's events: a name, and data, written as JSON.
@@ -384,7 +412,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			if !ok {
 				return
 			}
-			v, err := api.MetricMLWall(version)
+			display, ok := wallDisplay(w, r)
+			if !ok {
+				return
+			}
+			v, err := api.MetricMLWall(display, version)
 			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml/pixel", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +428,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, "layout and pixel: want both, as the wall's layout gave them", http.StatusBadRequest)
 				return
 			}
-			v, err := api.MetricMLPixel(pin.Layout, pin.Pixel)
+			display, ok := wallDisplay(w, r)
+			if !ok {
+				return
+			}
+			v, err := api.MetricMLPixel(display, pin.Layout, pin.Pixel)
 			answer(w, v, err)
 		})))
 		mux.Handle("GET /api/metricml/jury", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,7 +440,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			if !ok {
 				return
 			}
-			v, err := api.MetricMLJury(pin)
+			display, ok := wallDisplay(w, r)
+			if !ok {
+				return
+			}
+			v, err := api.MetricMLJury(display, pin)
 			answer(w, v, err)
 		})))
 		// The live displays as an event stream, until the client goes or the server shuts down. It may last hours, so it
@@ -415,6 +455,10 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			pin, ok := juryPin(w, r, "pin_key", "pin_layout")
+			if !ok {
+				return
+			}
+			display, ok := wallDisplay(w, r)
 			if !ok {
 				return
 			}
@@ -430,7 +474,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			s.streams.Inc()
 			defer s.streams.Dec()
 			ew := &eventWriter{w: w, rc: http.NewResponseController(w)}
-			if err := api.MetricMLStream(ctx, version, pin, ew); err != nil && !ew.started {
+			if err := api.MetricMLStream(ctx, display, version, pin, ew); err != nil && !ew.started {
 				answer(w, nil, err)
 			}
 		})))

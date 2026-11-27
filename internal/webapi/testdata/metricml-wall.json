@@ -1,15 +1,17 @@
 {
   "layout": {
     "version": 5,
+    "group_by": "job",
     "entities": [
       "host=h1.example.com/job=app",
       "host=h2.example.com/job=app"
     ],
-    "jobs": [
+    "groups": [
       {
         "name": "app",
         "families": [
           {
+            "job": "app",
             "name": "queue_depth",
             "kind": "gauge",
             "entities": [
@@ -19,6 +21,7 @@
             ]
           },
           {
+            "job": "app",
             "name": "requests_total",
             "kind": "rate",
             "entities": [
@@ -27,6 +30,22 @@
             ]
           }
         ]
+      }
+    ],
+    "values": [
+      {
+        "value": "app",
+        "series": 5
+      }
+    ],
+    "labels": [
+      {
+        "value": "host",
+        "series": 5
+      },
+      {
+        "value": "queue",
+        "series": 2
       }
     ]
   },

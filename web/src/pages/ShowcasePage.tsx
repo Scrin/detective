@@ -2,21 +2,22 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFindings, useJury, useWall } from '../api/queries'
-import { useDisplayStream } from '../api/stream'
-import type { JuryPin, WallFrame, WallLayout, WallSignal } from '../api/types'
+import { displayKey, useDisplayStream } from '../api/stream'
+import type { JuryPin, WallDisplay, WallFrame, WallLayout, WallSignal } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
+import WallControls from '../components/WallControls'
 import { ErrorBox, Loading } from '../components/ui'
 import { logPick, pickedFor, type Pick } from '../lib/caselog'
 import { shortName } from '../lib/names'
 import { formatClock } from '../lib/format'
-import { useTimezone, useTitle } from '../lib/hooks'
+import { useShownDisplay, useTimezone, useTitle, useWallDisplay } from '../lib/hooks'
 import { useCountUp } from '../lib/motion'
 import { decodePixels, newSignals, pinWithKey, scoreRates, signalNews, wallGroups, type ScoredAt } from '../lib/wall'
 
 // The learned models' live displays, full screen for a TV or a spare tab: the LED wall of every modelled series,
-// with a banner when a signal opens; the jury on one of them; the autopilot's recent picks; and the findings of the
-// last day that a metricml signal took part in. The ticker's numbers count to their new values, and gives the
+// grouped as the viewer chooses, with a banner when a signal opens; the jury on one of them; the autopilot's recent
+// picks; and the findings of the last day that a metricml signal took part in. The ticker's numbers count to their new values, and gives the
 // samples scored a minute, measured in the browser from the running count, with the last ten minutes' as a line.
 
 function Stage({
@@ -94,20 +95,22 @@ function Spark({ values }: { values: number[] }) {
   )
 }
 
-/** The samples scored a minute, from the running count in the frames as they come: a sample a second kept, eleven
- * minutes of them, for the rate and ten minutes of sparkline. */
-function useScoreRates(frame: WallFrame | undefined) {
-  const [samples, setSamples] = useState<ScoredAt[]>([])
+/** The samples scored a minute, from the running count in the frames of a display as they come: a sample a second
+ * kept, eleven minutes of them, for the rate and ten minutes of sparkline. The count is of the series the display
+ * shows, so another display starts again. */
+function useScoreRates(frame: WallFrame | undefined, display: string) {
+  const [state, setState] = useState<{ display: string; samples: ScoredAt[] }>({ display, samples: [] })
+  const samples = state.display === display ? state.samples : []
   const t = frame ? Date.parse(frame.at) : NaN
   const last = samples[samples.length - 1]
-  if (frame && Number.isFinite(t) && t !== last?.t) {
+  if (frame && Number.isFinite(t) && (t !== last?.t || state.display !== display)) {
     // A frame from before the last one, as after a restart, starts the count again.
     let keep = last && t > last.t ? samples.filter((x) => x.t >= t - 11 * 60_000) : []
     const before = keep[keep.length - 2]
     if (before && t - before.t < 1000) keep = keep.slice(0, -1)
-    setSamples([...keep, { t, scored: frame.ticker.scored }])
+    setState({ display, samples: [...keep, { t, scored: frame.ticker.scored }] })
   }
-  return useMemo(() => scoreRates(samples, samples[samples.length - 1]?.t ?? 0), [samples])
+  return useMemo(() => scoreRates(state.samples, state.samples[state.samples.length - 1]?.t ?? 0), [state])
 }
 
 function Ticker({ frame, rate, spark }: { frame: WallFrame; rate?: number; spark: number[] }) {
@@ -160,14 +163,15 @@ interface Banner {
   open: boolean
 }
 
-/** The banner for the newest signal to open, gone after 6 seconds; none for the signals open when the page opened. */
-function useSignalBanner(layout: WallLayout | undefined, frame: WallFrame | undefined) {
+/** The banner for the newest signal to open, gone after 6 seconds; none for the signals open when the page opened, or
+ * when another display was chosen. */
+function useSignalBanner(layout: WallLayout | undefined, frame: WallFrame | undefined, display: string) {
   const groups = useMemo(() => (layout ? wallGroups(layout) : undefined), [layout])
-  const [seen, setSeen] = useState<WallSignal[]>()
+  const [seen, setSeen] = useState<{ display: string; signals: WallSignal[] }>()
   const [banner, setBanner] = useState<Banner>()
-  if (frame && frame.signals !== seen) {
-    setSeen(frame.signals)
-    const fresh = newSignals(seen, frame.signals)
+  if (frame && (frame.signals !== seen?.signals || display !== seen.display)) {
+    setSeen({ display, signals: frame.signals })
+    const fresh = seen?.display === display ? newSignals(seen.signals, frame.signals) : []
     const news = groups && layout?.version === frame.layout && signalNews(fresh, groups, decodePixels(frame.pixels))
     if (news) setBanner({ n: (banner?.n ?? 0) + 1, ...news })
   }
@@ -292,18 +296,29 @@ function useWallHeight() {
 export default function ShowcasePage() {
   useTitle('Showcase')
   const tz = useTimezone()
+  const [display, setDisplay] = useWallDisplay()
   const [pin, setPin] = useState<JuryPin>()
-  useDisplayStream(pin)
-  const wall = useWall()
-  const jury = useJury(pin)
+  useDisplayStream(display, pin)
+  const wall = useWall(display)
+  const jury = useJury(display, pin)
   // Once the jury answers a pin by its pixel, the pin follows the series by its key, so a new layout doesn't drop it.
   const keyed = pinWithKey(pin, jury.data, jury.isPlaceholderData)
   if (keyed) setPin(keyed)
+  // Another display keeps a pin by key, which finds its series wherever it is, and drops one by pixel.
+  const changeDisplay = (d: WallDisplay) => {
+    setDisplay(d)
+    setPin((p) => (p?.key ? p : undefined))
+  }
+  const shown = useShownDisplay(display, wall.isPlaceholderData)
+  const shownKey = displayKey(shown)
   const layout = wall.data?.layout
   const frame = wall.data?.frame
+  // The frame of the display chosen: none while the one before shows.
+  const current = wall.isPlaceholderData ? undefined : frame
   const wallHeight = useWallHeight()
-  const { rate, spark } = useScoreRates(frame)
-  const banner = useSignalBanner(layout, frame)
+  const { rate, spark } = useScoreRates(current, shownKey)
+  const banner = useSignalBanner(layout, current, shownKey)
+  const marked = jury.data && !wall.isPlaceholderData && jury.data.layout === layout?.version ? jury.data : undefined
   const [cases, setCases] = useState<Pick[]>([])
   if (jury.data) {
     const next = logPick(cases, jury.data)
@@ -337,14 +352,25 @@ export default function ShowcasePage() {
         <Loading what="the LED wall" />
       ) : (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <Stage title="LED wall" note="every metric series is one light, grouped by job" side={<Legend />}>
-            <div className="relative">
+          <Stage
+            title="LED wall"
+            note={`every metric series is one light, ${layout.group_by ? `grouped by ${layout.group_by}` : 'not grouped'}`}
+            side={
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <WallControls layout={layout} display={display} onChange={changeDisplay} />
+                <Legend />
+              </div>
+            }
+          >
+            <div className={`relative transition-opacity ${wall.isPlaceholderData ? 'opacity-50' : ''}`}>
               <LedWall
+                key={shownKey}
+                display={shown}
                 layout={layout}
                 frame={frame}
-                marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
-                markedName={jury.data && jury.data.layout === layout.version ? shortName(jury.data.name) : undefined}
-                onPick={(pixel) => setPin({ layout: layout.version, pixel })}
+                marked={marked?.pixel}
+                markedName={marked && shortName(marked.name)}
+                onPick={(pixel) => !wall.isPlaceholderData && setPin({ layout: layout.version, pixel })}
                 height={wallHeight}
               />
               {banner && <SignalBanner banner={banner} />}

@@ -42,6 +42,15 @@ describe('MetricMLPage', () => {
     expect(within(table).getAllByRole('row')[1]).toHaveTextContent('queue_depth')
   })
 
+  it("has the wall's controls on its displays, which keep to the tab", async () => {
+    const calls = mockApi()
+    renderAt('/metricml?tab=displays')
+    fireEvent.change(await screen.findByRole('combobox', { name: /Group by/ }), { target: { value: 'host' } })
+    expect(await screen.findByRole('button', { name: /every host/ })).toBeInTheDocument()
+    expect(calls.some((c) => c.url === '/api/metricml/wall?group=host')).toBe(true)
+    expect(screen.getByRole('button', { name: 'Displays' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('lists the series anomalous now, linking to each', async () => {
     mockApi()
     renderAt('/metricml?tab=anomalous')

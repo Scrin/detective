@@ -84,21 +84,25 @@ type Detector struct {
 	types   map[string]string
 	series  map[string]*series
 	shards  [][]*series
-	// generation counts the series made, so the wall's layout is laid out again only when there are new ones; wall
-	// is the layout, as of a generation, under wallMu.
+	// generation counts the series made, so the wall's layouts are laid out again only when there are new ones;
+	// walls are each display's layout, as of a generation, autopilots each display's jury pick when nobody pinned a
+	// series, wallUses counts the times a layout was asked for, and labels are what the wall can be grouped by, as
+	// of labelsAt: all under wallMu.
 	generation int
 	wallMu     sync.Mutex
-	wall       *wallOrder
+	walls      map[string]*wallOrder
+	autopilots map[string]*autopilot
+	wallUses   uint64
+	labels     []WallValue
+	labelsAt   int
 	// recordNew has lookup record in made the series it makes, for a backfill (Live.TakeNew).
 	recordNew bool
 	made      []*series
 	// countFrom is when SeriesStats start counting, so a replay can leave out its warm-up.
 	countFrom time.Time
-	// feeds counts the feeds, each series' fed the one that last gave it a sample; autopilot is the jury's pick when
-	// nobody pinned one.
-	feeds     uint32
-	autopilot autopilot
-	skipped   int
+	// feeds counts the feeds, each series' fed the one that last gave it a sample.
+	feeds   uint32
+	skipped int
 }
 
 // New returns a detector. types are the metric families' types from the metrics store's metadata (counter, gauge,

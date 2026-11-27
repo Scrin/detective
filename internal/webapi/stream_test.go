@@ -26,7 +26,7 @@ type streamViews struct {
 	changed chan struct{}
 }
 
-func (v *streamViews) Wall(version int) (metricml.WallView, error) {
+func (v *streamViews) Wall(_ metricml.Display, version int) (metricml.WallView, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	w := metricml.WallView{Frame: metricml.WallFrame{
@@ -39,11 +39,11 @@ func (v *streamViews) Wall(version int) (metricml.WallView, error) {
 }
 
 // Jury pins the one series there is by its key, or by any pixel in the current layout; else it tours.
-func (v *streamViews) Pixel(int, int) (metricml.PixelView, error) {
+func (v *streamViews) Pixel(metricml.Display, int, int) (metricml.PixelView, error) {
 	return metricml.PixelView{}, server.ErrNotFound
 }
 
-func (v *streamViews) Jury(pin metricml.Pin) (metricml.JuryView, error) {
+func (v *streamViews) Jury(_ metricml.Display, pin metricml.Pin) (metricml.JuryView, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.pins = append(v.pins, pin)
@@ -115,7 +115,7 @@ func (e events) next(t *testing.T) event {
 func TestMetricMLStream(t *testing.T) {
 	defer webapi.SetStreamPace(10*time.Millisecond, time.Hour, 200*time.Millisecond)()
 	api := &webapi.API{}
-	if err := api.MetricMLStream(t.Context(), -1, noPin, make(events, 1)); !errors.Is(err, server.ErrUnavailable) {
+	if err := api.MetricMLStream(t.Context(), server.WallDisplay{}, -1, noPin, make(events, 1)); !errors.Is(err, server.ErrUnavailable) {
 		t.Errorf("without the models: %v", err)
 	}
 	v := &streamViews{layout: 1, pixels: make([]byte, 100), jury: "a", changed: make(chan struct{})}
@@ -123,7 +123,7 @@ func TestMetricMLStream(t *testing.T) {
 	out := make(events, 16)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error)
-	go func() { done <- api.MetricMLStream(ctx, -1, noPin, out) }()
+	go func() { done <- api.MetricMLStream(ctx, server.WallDisplay{}, -1, noPin, out) }()
 
 	if ev := out.next(t); ev.name != "wall" || !strings.Contains(ev.data, `"layout":{"version":1`) {
 		t.Fatalf("first: %s %.80s, want the whole frame with its layout", ev.name, ev.data)
@@ -176,7 +176,9 @@ func TestMetricMLStreamFollowsPin(t *testing.T) {
 	out := make(events, 16)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error)
-	go func() { done <- api.MetricMLStream(ctx, 1, server.JuryPin{Layout: 1, Pixel: 3}, out) }()
+	go func() {
+		done <- api.MetricMLStream(ctx, server.WallDisplay{}, 1, server.JuryPin{Layout: 1, Pixel: 3}, out)
+	}()
 	if ev := out.next(t); ev.name != "wall" {
 		t.Fatalf("first: %s, want the wall", ev.name)
 	}

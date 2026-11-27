@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useSettings } from '../api/queries'
+import { displayKey } from '../api/stream'
+import type { WallDisplay } from '../api/types'
 
 /** The configured timezone, or the browser's until the settings arrive. */
 export function useTimezone(): string {
@@ -63,4 +66,35 @@ export function useWide(): boolean {
     return () => m.removeEventListener('change', on)
   }, [])
   return wide
+}
+
+/** The LED wall's display, from the address: group, the label it's grouped by, and only, once for each group shown.
+ * Changing it keeps the rest of the address and replaces its entry, so picking groups one by one doesn't fill the
+ * history. */
+export function useWallDisplay(): [WallDisplay, (d: WallDisplay) => void] {
+  const [params, setParams] = useSearchParams()
+  const display: WallDisplay = {
+    group: params.get('group') || undefined,
+    only: params.has('only') ? params.getAll('only') : undefined,
+  }
+  const set = (d: WallDisplay) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('group')
+        next.delete('only')
+        if (d.group) next.set('group', d.group)
+        for (const v of d.only ?? []) next.append('only', v)
+        return next
+      },
+      { replace: true },
+    )
+  return [display, set]
+}
+
+/** The display the wall shows: the one chosen, or the one before while the one chosen comes, as placeholder data. */
+export function useShownDisplay(display: WallDisplay, placeholder: boolean): WallDisplay {
+  const [shown, setShown] = useState(display)
+  if (!placeholder && displayKey(shown) !== displayKey(display)) setShown(display)
+  return placeholder ? shown : display
 }

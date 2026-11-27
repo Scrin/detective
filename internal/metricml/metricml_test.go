@@ -817,6 +817,91 @@ func TestWindow(t *testing.T) {
 	}
 }
 
+// TestWallDisplays: a display groups the wall by a label's values, the series without it in a group of their own,
+// shows only the groups it lists, or lays everything out as one block; its layout lists every value with its series
+// and the labels the wall can be grouped by; its autopilot picks only among the series it shows, and a series pinned
+// that it doesn't show leaves the jury to it.
+func TestWallDisplays(t *testing.T) {
+	d := New(trimmedConfig(), compose(), nil)
+	end := t0.Add(60 * time.Hour)
+	for _, h := range []string{"h1", "h2"} {
+		run(d, gauge(h), t0, end, func(at time.Time) float64 { return daily(h, at) }, nil)
+	}
+	run(d, map[string]string{"__name__": "aaa", "host": "h3", "job": "zed"}, t0, end, func(at time.Time) float64 { return daily("h3", at) }, nil)
+	run(d, map[string]string{"__name__": "bbb", "job": "zed"}, t0, end, func(at time.Time) float64 { return daily("x", at) }, nil)
+	at := end.Add(-time.Minute)
+	names := func(l *WallLayout) []string {
+		var out []string
+		for _, g := range l.Groups {
+			out = append(out, g.Name)
+		}
+		return out
+	}
+
+	byHost := d.Wall(at, Display{GroupBy: "host"}, -1, nil)
+	if l := byHost.Layout; l == nil || l.GroupBy != "host" || !slices.Equal(names(l), []string{"", "h1", "h2", "h3"}) || len(l.Values) != 4 ||
+		!slices.ContainsFunc(l.Labels, func(v WallValue) bool { return v.Value == "host" && v.Series == 3 }) ||
+		slices.ContainsFunc(l.Labels, func(v WallValue) bool { return v.Value == "job" }) {
+		t.Fatalf("by host: %+v; want the hostless group first, then each host, every value listed, host among the labels", byHost.Layout)
+	}
+	if fam := byHost.Layout.Groups[3].Families[0]; fam.Job != "zed" || fam.Name != "aaa" {
+		t.Errorf("h3's family %+v: want its job beside it", fam)
+	}
+	only := d.Wall(at, Display{GroupBy: "host", Only: []string{"h1", ""}}, -1, nil)
+	if l := only.Layout; !slices.Equal(names(l), []string{"", "h1"}) || len(only.Frame.Pixels) != 2 || only.Frame.Ticker.Series != 2 || len(l.Values) != 4 {
+		t.Errorf("only h1 and the hostless: groups %v, %d pixels, ticker %+v, %d values; want those two, every value still listed",
+			names(l), len(only.Frame.Pixels), only.Frame.Ticker, len(l.Values))
+	}
+	flat := d.Wall(at, Display{GroupBy: NoGrouping}, -1, nil)
+	if l := flat.Layout; l.GroupBy != "" || !slices.Equal(names(l), []string{""}) || len(flat.Frame.Pixels) != 4 || len(l.Values) != 0 {
+		t.Errorf("not grouped: by %q, groups %v, %d pixels, values %v; want one block of all four", l.GroupBy, names(l), len(flat.Frame.Pixels), l.Values)
+	}
+
+	// The autopilot of a display that shows only h2 stays on h2, though h1 lights up; the default display's moves to h1.
+	h2 := Display{GroupBy: "host", Only: []string{"h2"}}
+	if j, ok := d.Jury(at, h2, NoPin); !ok || j.Labels["host"] != "h2" {
+		t.Fatalf("h2's display: jury on %v, want h2", j.Labels)
+	}
+	at = end
+	d.Ingest([]query.Series{{Labels: gauge("h1"), Points: []query.Point{{T: at, V: daily("h1", at) + 300}}}})
+	if j, _ := d.Jury(at, Display{}, NoPin); j.Labels["host"] != "h1" || j.Why != "newest" {
+		t.Errorf("the default display: jury on %v (%s), want h1, newly lit", j.Labels, j.Why)
+	}
+	if j, _ := d.Jury(at, h2, NoPin); j.Labels["host"] != "h2" {
+		t.Errorf("h2's display: jury on %v, want h2 still", j.Labels)
+	}
+	if j, _ := d.Jury(at, h2, Pin{Key: labelKey(gauge("h1"), "queue_depth"), Layout: -1, Pixel: -1}); j.Why == "pinned" || j.Labels["host"] != "h2" {
+		t.Errorf("h1 pinned on h2's display: %s on %v, want the autopilot on h2", j.Why, j.Labels)
+	}
+	if p, ok := d.Pixel(h2, d.Wall(at, h2, -1, nil).Frame.Layout, 0); !ok || p.Key != labelKey(gauge("h2"), "queue_depth") {
+		t.Errorf("h2's display, pixel 0: %+v, want h2's series", p)
+	}
+}
+
+// TestWallSignalGroups: the wall's signals carry their group under the display, and those of groups it doesn't show
+// are left out.
+func TestWallSignalGroups(t *testing.T) {
+	l, err := NewLive(LiveOptions{Step: time.Minute, Config: DefaultConfig(), Mapping: compose(), Tiers: NewTiers(DefaultRollup(), DefaultRollup(), 10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ent := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "h1"}, Group: inventory.Ref{Label: "job", Value: "app"}}
+	var vs []SeriesView
+	for i := range 3 {
+		vs = append(vs, SeriesView{Key: strconv.Itoa(i), Labels: gauge("h1"), Ratio: 2, Since: t0, KMeans: true, Established: 48 * time.Hour})
+	}
+	l.tiers.Step(t0, []Group{{Entity: ent, Family: "queue_depth", Scored: 4, Anomalous: vs}})
+	if s := l.Wall(Display{GroupBy: "host"}, -1).Frame.Signals; len(s) != 1 || s[0].Group != "h1" || s[0].Job != "app" {
+		t.Errorf("by host: signals %+v, want h1's", s)
+	}
+	if s := l.Wall(Display{}, -1).Frame.Signals; len(s) != 1 || s[0].Group != "app" {
+		t.Errorf("by job: signals %+v, want app's", s)
+	}
+	if s := l.Wall(Display{GroupBy: "host", Only: []string{"h2"}}, -1).Frame.Signals; len(s) != 0 {
+		t.Errorf("only h2: signals %+v, want none", s)
+	}
+}
+
 // TestWallAndJury: the wall lays series out by job, family and key, and shows each one's state; the jury follows a
 // pinned pixel, else the series the newest samples lit, else tours the calm ones.
 func TestWallAndJury(t *testing.T) {
@@ -827,21 +912,21 @@ func TestWallAndJury(t *testing.T) {
 	}
 	run(d, map[string]string{"__name__": "aaa", "host": "h3", "job": "zed"}, end.Add(-30*time.Minute), end, func(time.Time) float64 { return 1 }, nil)
 	at := end.Add(-time.Minute)
-	w := d.Wall(at, -1, nil)
-	if w.Layout == nil || len(w.Layout.Jobs) != 2 || w.Layout.Jobs[0].Name != "app" || w.Layout.Jobs[1].Name != "zed" ||
-		w.Layout.Entities[w.Layout.Jobs[0].Families[0].Entities[0]] != "host=h1/job=app" {
+	w := d.Wall(at, Display{}, -1, nil)
+	if w.Layout == nil || len(w.Layout.Groups) != 2 || w.Layout.Groups[0].Name != "app" || w.Layout.Groups[1].Name != "zed" ||
+		w.Layout.Entities[w.Layout.Groups[0].Families[0].Entities[0]] != "host=h1/job=app" {
 		t.Fatalf("layout %+v: want app before zed, h1 before h2", w.Layout)
 	}
 	if got := w.Frame.Pixels; len(got) != 3 || got[0] != StateCalm || got[1] != StateCalm || got[2] != StateWarming {
 		t.Errorf("pixels %v: want the two calm, the new one warming", got)
 	}
-	if j, ok := d.Jury(at, Pin{Layout: w.Frame.Layout, Pixel: 1}); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
+	if j, ok := d.Jury(at, Display{}, Pin{Layout: w.Frame.Layout, Pixel: 1}); !ok || j.Why != "pinned" || j.Labels["host"] != "h2" || len(j.Models) == 0 || j.Verdict.Voters == 0 {
 		t.Errorf("pinned on h2: %+v", j)
 	}
 	// Each model's tolerance edges are where its level check starts counting a value as outside its range.
 	cfg := trimmedConfig()
 	s := d.series[labelKey(gauge("h2"), "queue_depth")]
-	j, _ := d.Jury(at, Pin{Layout: w.Frame.Layout, Pixel: 1})
+	j, _ := d.Jury(at, Display{}, Pin{Layout: w.Frame.Layout, Pixel: 1})
 	for i, jm := range j.Models {
 		m := s.models[i]
 		in, out := jm.TolHi-1e-9*max(1, jm.TolHi), jm.TolHi+1e-9*max(1, jm.TolHi)
@@ -851,16 +936,16 @@ func TestWallAndJury(t *testing.T) {
 			t.Errorf("model %d: tolerance %v–%v around %v–%v doesn't match the level check", i, jm.TolLo, jm.TolHi, jm.Lo, jm.Hi)
 		}
 	}
-	if j, ok := d.Jury(at, Pin{Layout: w.Frame.Layout + 1, Pixel: 1}); !ok || j.Why != "tour" {
+	if j, ok := d.Jury(at, Display{}, Pin{Layout: w.Frame.Layout + 1, Pixel: 1}); !ok || j.Why != "tour" {
 		t.Errorf("with an old layout and nothing lit: %+v, want a tour", j)
 	}
 	// h1 spikes: lit, and the hottest.
 	at = end
 	d.Ingest([]query.Series{{Labels: gauge("h1"), Points: []query.Point{{T: at, V: daily("h1", at) + 300}}}})
-	if w := d.Wall(at, w.Frame.Layout, nil); w.Layout != nil || w.Frame.Pixels[0]&0xf < StateKMeans || w.Frame.Pixels[0]>>4 == 0 || w.Frame.Ticker.Lit != 1 {
+	if w := d.Wall(at, Display{}, w.Frame.Layout, nil); w.Layout != nil || w.Frame.Pixels[0]&0xf < StateKMeans || w.Frame.Pixels[0]>>4 == 0 || w.Frame.Ticker.Lit != 1 {
 		t.Errorf("after the spike: %+v, want h1 lit far beyond its bar, and no layout again", w)
 	}
-	if j, ok := d.Jury(at, NoPin); !ok || j.Why != "newest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
+	if j, ok := d.Jury(at, Display{}, NoPin); !ok || j.Why != "newest" || j.Labels["host"] != "h1" || j.Tape[len(j.Tape)-1] == 'c' {
 		t.Errorf("autopilot: %s %s, want h1, the series the newest sample lit, its tape ending lit", j.Why, j.Key)
 	}
 
@@ -869,7 +954,7 @@ func TestWallAndJury(t *testing.T) {
 	// it however often the wall is laid out again, even with an old layout and pixel beside it.
 	pinned := func(pin Pin, pixel int) {
 		t.Helper()
-		j, ok := d.Jury(at, pin)
+		j, ok := d.Jury(at, Display{}, pin)
 		if !ok || j.Why != "pinned" || j.Key != s.key || j.Layout == w.Frame.Layout || j.Pixel != pixel {
 			t.Errorf("%+v: %s on %s, pixel %d of layout %d; want pinned on h2, its pixel %d in the new layout",
 				pin, j.Why, j.Key, j.Pixel, j.Layout, pixel)
@@ -880,11 +965,11 @@ func TestWallAndJury(t *testing.T) {
 	pinned(Pin{Layout: old, Pixel: 1}, 2)
 	pinned(Pin{Key: s.key, Layout: -1, Pixel: -1}, 2)
 	run(d, gauge("h00"), at.Add(-10*time.Minute), at, func(at time.Time) float64 { return daily("h00", at) }, nil)
-	if j, _ := d.Jury(at, Pin{Layout: old, Pixel: 1}); j.Why == "pinned" {
+	if j, _ := d.Jury(at, Display{}, Pin{Layout: old, Pixel: 1}); j.Why == "pinned" {
 		t.Errorf("by its pixel two layouts ago: pinned on %s", j.Labels["host"])
 	}
 	pinned(Pin{Key: s.key, Layout: old, Pixel: 1}, 3)
-	if j, _ := d.Jury(at, Pin{Key: "no such series", Layout: -1, Pixel: -1}); j.Why == "pinned" {
+	if j, _ := d.Jury(at, Display{}, Pin{Key: "no such series", Layout: -1, Pixel: -1}); j.Why == "pinned" {
 		t.Errorf("by a key no series has: pinned on %s", j.Key)
 	}
 }
@@ -899,10 +984,10 @@ func TestWallViewersAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			if w := d.Wall(end, -1, nil); w.Layout == nil || len(w.Frame.Pixels) != 2 {
+			if w := d.Wall(end, Display{}, -1, nil); w.Layout == nil || len(w.Frame.Pixels) != 2 {
 				t.Errorf("wall %+v, want both series", w)
 			}
-			d.Jury(end, NoPin)
+			d.Jury(end, Display{}, NoPin)
 		})
 	}
 	wg.Wait()
@@ -1148,7 +1233,7 @@ func TestAutopilot(t *testing.T) {
 	}
 	pick := func(after time.Duration) JuryView {
 		t.Helper()
-		j, ok := d.Jury(at.Add(after), NoPin)
+		j, ok := d.Jury(at.Add(after), Display{}, NoPin)
 		if !ok {
 			t.Fatal("no jury")
 		}

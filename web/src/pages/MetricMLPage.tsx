@@ -2,14 +2,15 @@ import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useJury, useMetricML, useWall } from '../api/queries'
-import { useDisplayStream } from '../api/stream'
+import { displayKey, useDisplayStream } from '../api/stream'
 import type { AnomalousRow, FamilyRecent, FamilyRow, MetricMLOverview } from '../api/types'
 import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
+import WallControls from '../components/WallControls'
 import { LineChart, type Point } from '../components/LineChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatBytes, formatClock, formatNumber, formatShort } from '../lib/format'
-import { useTimezone, useTitle } from '../lib/hooks'
+import { useShownDisplay, useTimezone, useTitle, useWallDisplay } from '../lib/hooks'
 import { shortName } from '../lib/names'
 import Spark from '../components/Spark'
 import { seriesLink } from '../lib/series'
@@ -370,25 +371,43 @@ function Anomalous({ rows, more, tz }: { rows: AnomalousRow[]; more: number; tz:
 }
 
 function Displays({ tz }: { tz: string }) {
+  const [display, setDisplay] = useWallDisplay()
   const [pin, setPin] = useState<{ layout: number; pixel: number }>()
-  useDisplayStream(pin)
-  const wall = useWall()
-  const jury = useJury(pin)
+  useDisplayStream(display, pin)
+  const wall = useWall(display)
+  const jury = useJury(display, pin)
+  const shown = useShownDisplay(display, wall.isPlaceholderData)
   const layout = wall.data?.layout
   const frame = wall.data?.frame
   if (wall.error) return <ErrorBox error={wall.error} what="the LED wall" />
   if (!frame || !layout || frame.layout !== layout.version) return <Loading what="the LED wall" />
+  const marked = jury.data && !wall.isPlaceholderData && jury.data.layout === layout.version ? jury.data : undefined
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div className="rounded-xl bg-slate-950/70 p-3 ring-1 ring-slate-800/70">
-        <LedWall
-          layout={layout}
-          frame={frame}
-          marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
-          markedName={jury.data && jury.data.layout === layout.version ? shortName(jury.data.name) : undefined}
-          onPick={(pixel) => setPin({ layout: layout.version, pixel })}
-          height={520}
-        />
+        <div className="mb-2">
+          <WallControls
+            layout={layout}
+            display={display}
+            onChange={(d) => {
+              // A pin is by pixel, which is another series in another display.
+              setDisplay(d)
+              setPin(undefined)
+            }}
+          />
+        </div>
+        <div className={`transition-opacity ${wall.isPlaceholderData ? 'opacity-50' : ''}`}>
+          <LedWall
+            key={displayKey(shown)}
+            display={shown}
+            layout={layout}
+            frame={frame}
+            marked={marked?.pixel}
+            markedName={marked && shortName(marked.name)}
+            onPick={(pixel) => !wall.isPlaceholderData && setPin({ layout: layout.version, pixel })}
+            height={520}
+          />
+        </div>
       </div>
       <div className="rounded-xl bg-slate-950/70 p-3 ring-1 ring-slate-800/70">
         {jury.data ? (
