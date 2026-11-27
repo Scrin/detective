@@ -196,6 +196,7 @@ func (ml *mlState) backfilled(rep metricml.BackfillReport) {
 	ml.m.backfillQueries.Add(float64(rep.Queries))
 	ml.m.backfillWaiting.Set(float64(rep.Waiting))
 	ml.m.backfillOldest.Set(rep.OldestWaitingFor.Seconds())
+	ml.m.backfillRemaining.Set(rep.Remaining.Seconds())
 	ml.bfMu.Lock()
 	defer ml.bfMu.Unlock()
 	if rep.Err != nil {
@@ -353,6 +354,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 			oldest = ml.now()
 		}
 		ml.m.backfillOldest.Set(ml.now().Sub(oldest).Seconds())
+		ml.m.backfillRemaining.Set(ml.backfill.Takes().Seconds())
 	}
 	if due {
 		ml.checkpoint(ctx, to, through, saved, ended)
@@ -570,17 +572,19 @@ type MetricMLStats struct {
 	Backfill *BackfillStats `json:"backfill,omitempty"`
 }
 
-// BackfillStats is the backfill now: the series waiting and since when the one that has waited longest has; since the
-// start, the series found in the metrics store, those found with nothing to learn from (such as NaN throughout), those
+// BackfillStats is the backfill now: the series waiting, since when the one that has waited longest has, and how long
+// reading them should take; since the start, the series found in the metrics store, those found with nothing to learn from (such as NaN throughout), those
 // not found, and those whose read failed; and the last failure, while the reads fail.
 type BackfillStats struct {
-	Waiting  int       `json:"waiting"`
-	Oldest   time.Time `json:"oldest,omitzero"`
-	Found    int       `json:"found"`
-	Empty    int       `json:"empty"`
-	NotFound int       `json:"not_found"`
-	Failed   int       `json:"failed"`
-	Error    string    `json:"error,omitempty"`
+	Waiting int       `json:"waiting"`
+	Oldest  time.Time `json:"oldest,omitzero"`
+	// Remaining is how long reading the series waiting should take at the pace set, in seconds.
+	Remaining float64 `json:"remaining_seconds"`
+	Found     int     `json:"found"`
+	Empty     int     `json:"empty"`
+	NotFound  int     `json:"not_found"`
+	Failed    int     `json:"failed"`
+	Error     string  `json:"error,omitempty"`
 }
 
 // stats returns the models now, for the Status page; nil without them. Only the loop calls it.
@@ -601,7 +605,7 @@ func (ml *mlState) stats() *MetricMLStats {
 	if ml.backfill != nil {
 		n, oldest := ml.backfill.Waiting()
 		ml.bfMu.Lock()
-		st.Backfill = &BackfillStats{Waiting: n, Oldest: oldest, Found: ml.bf.found, Empty: ml.bf.empty, NotFound: ml.bf.notFound, Failed: ml.bf.failed, Error: ml.bf.err}
+		st.Backfill = &BackfillStats{Waiting: n, Oldest: oldest, Remaining: ml.backfill.Takes().Seconds(), Found: ml.bf.found, Empty: ml.bf.empty, NotFound: ml.bf.notFound, Failed: ml.bf.failed, Error: ml.bf.err}
 		ml.bfMu.Unlock()
 	}
 	if n := len(ml.history); n > 0 {
@@ -763,7 +767,7 @@ func (ml *mlState) Jury(pin metricml.Pin) (metricml.JuryView, error) {
 
 type mlMetrics struct {
 	ready, evalSeconds, series, models, anomalous, restored, resumed prometheus.Gauge
-	backfillWaiting, backfillOldest                                  prometheus.Gauge
+	backfillWaiting, backfillOldest, backfillRemaining               prometheus.Gauge
 	backfilled                                                       *prometheus.CounterVec
 	backfillPoints, backfillQueries                                  prometheus.Counter
 	samples, saved                                                   prometheus.Counter
@@ -789,6 +793,8 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		resumed:         g("detective_metricml_resumed_series", "Series the start put back where they stood at the last stop, their runs going on."),
 		backfillWaiting: g("detective_metricml_backfill_waiting", "Series new to the models waiting for their history to be read."),
 		backfillOldest:  g("detective_metricml_backfill_oldest_seconds", "How long the series that has waited longest for its history has waited; 0 when none waits."),
+		backfillRemaining: g("detective_metricml_backfill_remaining_seconds",
+			"How long reading the series waiting should take at metricml.backfill_rate and backfill_query_rate; 0 when none waits."),
 		backfilled: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_metricml_backfilled_series_total", Help: "Series whose history the backfill read, by result: found, empty, not_found or failed.",
 		}, []string{"result"}),
@@ -839,7 +845,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_remote_write_bytes_total", Help: "Bytes of remote_write requests, by stage: compressed (as sent) or decoded.",
 		}, []string{"stage"}),
 	}
-	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest,
+	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest, m.backfillRemaining,
 		m.backfilled, m.backfillPoints, m.backfillQueries, m.samples, m.saved, m.bits,
 		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
 	for _, r := range metricml.PushResults {

@@ -1,6 +1,6 @@
 {
   "layout": {
-    "version": 4,
+    "version": 5,
     "entities": [
       "host=h1.example.com/job=app",
       "host=h2.example.com/job=app"
@@ -13,6 +13,7 @@
             "name": "queue_depth",
             "kind": "gauge",
             "entities": [
+              0,
               0,
               1
             ]
@@ -31,15 +32,15 @@
   },
   "frame": {
     "at": "2026-11-04T08:04:00Z",
-    "layout": 4,
-    "pixels": "9gICAg==",
+    "layout": 5,
+    "pixels": "AvYCAgI=",
     "signals": [],
     "ticker": {
-      "series": 4,
-      "models": 58,
+      "series": 5,
+      "models": 83,
       "lit": 1,
       "anomalous": 1,
-      "scored": 13182
+      "scored": 16478
     }
   }
 }

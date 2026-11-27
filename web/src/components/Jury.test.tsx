@@ -14,6 +14,7 @@ describe('Jury', () => {
   it('says a level anomaly is one, with the level count first, not as a shape vote of none', () => {
     const view: JuryView = {
       ...fixtures.jury,
+      models: fixtures.jury.models.slice(0, 11),
       anomalous: true,
       verdict: { kmeans: false, level: true, voters: 11, agree: 0, level_agree: 11 },
     }
@@ -22,6 +23,13 @@ describe('Jury', () => {
     expect(fan).toHaveAccessibleName('11 of 18 models: anomaly, level: 11/11 out of range, shape: 0/11 past bar')
     expect(screen.getByRole('region', { name: 'Jury' })).toHaveTextContent('unusual by: level')
     expect(screen.getByText('11 models judge this series')).toBeInTheDocument()
+  })
+
+  it('names the series by the labels that tell it from the others of its family on its entity', () => {
+    inRouter(<Jury view={fixtures.jury} tz="UTC" />)
+    expect(screen.getByTitle(/tell this series from the others/)).toHaveTextContent('queue=orders')
+    inRouter(<Jury view={{ ...fixtures.jury, key: 'alone', name: undefined }} tz="UTC" />)
+    expect(screen.getAllByTitle(/tell this series from the others/)).toHaveLength(1)
   })
 
   it('explains how it decides, on asking', async () => {

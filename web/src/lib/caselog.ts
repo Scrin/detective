@@ -1,4 +1,5 @@
 import type { JuryView } from '../api/types'
+import { shortName } from './names'
 import { decided } from './verdict'
 
 // The showcase's case log: the series the autopilot has put before the jury, newest first, kept in the browser for
@@ -10,6 +11,8 @@ export interface Pick {
   layout: number
   pixel: number
   family: string
+  /** The series' name in a word, when its family has others on its entity. */
+  name?: string
   entity: string
   why: Exclude<JuryView['why'], 'pinned'>
   at: string
@@ -24,6 +27,7 @@ export function logPick(log: Pick[], view: JuryView, max = 6): Pick[] {
     layout: view.layout,
     pixel: view.pixel,
     family: view.family,
+    name: shortName(view.name),
     entity: view.entity,
     why: view.why,
     at: view.at,

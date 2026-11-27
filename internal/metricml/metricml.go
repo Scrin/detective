@@ -283,10 +283,12 @@ func labelKey(labels map[string]string, name string) string {
 type SeriesView struct {
 	Key    string            `json:"key"`
 	Labels map[string]string `json:"labels"`
-	Kind   Kind              `json:"-"`
-	X      float64           `json:"x"`
-	KMeans bool              `json:"kmeans"`
-	Level  bool              `json:"level"`
+	// Name is the labels that tell it from the other series of its family on its entity.
+	Name   []NameLabel `json:"name,omitempty"`
+	Kind   Kind        `json:"-"`
+	X      float64     `json:"x"`
+	KMeans bool        `json:"kmeans"`
+	Level  bool        `json:"level"`
 	// Ratio is the larger of its k-means and level ratios: 1 is at the bar.
 	Ratio float64   `json:"ratio"`
 	Since time.Time `json:"since"`
@@ -356,12 +358,42 @@ func groupsOf(series []*series, t time.Time, rule Rule) []Group {
 			g.Anomalous = append(g.Anomalous, s.view(t, rule))
 		}
 	}
+	nameAnomalous(series, byKey)
 	out := make([]Group, 0, len(byKey))
 	for _, g := range byKey {
 		slices.SortFunc(g.Anomalous, func(a, b SeriesView) int { return cmp.Or(cmp.Compare(b.Ratio, a.Ratio), cmp.Compare(a.Key, b.Key)) })
 		out = append(out, *g)
 	}
 	return out
+}
+
+// nameAnomalous gives each anomalous series in groups its name labels, among the series of its group in shard: one
+// more pass over it for the groups with any, which are few.
+func nameAnomalous(shard []*series, groups map[unique.Handle[string]]*Group) {
+	var members map[unique.Handle[string]][]*series
+	for k, g := range groups {
+		if len(g.Anomalous) > 0 {
+			if members == nil {
+				members = map[unique.Handle[string]][]*series{}
+			}
+			members[k] = nil
+		}
+	}
+	if members == nil {
+		return
+	}
+	for _, s := range shard {
+		if m, ok := members[s.group]; ok {
+			members[s.group] = append(m, s)
+		}
+	}
+	for k, g := range groups {
+		for i := range g.Anomalous {
+			if src := g.Anomalous[i].src; src != nil {
+				g.Anomalous[i].Name = nameAmong(src, members[k])
+			}
+		}
+	}
 }
 
 func (s *series) view(t time.Time, rule Rule) SeriesView {

@@ -8,6 +8,7 @@ import { formatClock, formatNumber, formatShort } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
 import { coversDay, decided, levelCount, shapeCount } from '../lib/verdict'
 import HowModelsDecide from '../components/HowModelsDecide'
+import { shortName } from '../lib/names'
 
 // One modelled series: its values over its training window against its usual range, when it was anomalous, its ring
 // of models and its numbers. Its labels come from the metrics store: they're shown as text only.
@@ -224,7 +225,8 @@ export default function MetricMLSeriesPage() {
   const tz = useTimezone()
   const q = useMetricMLSeries(key)
   const s = q.data
-  useTitle(s ? s.family : 'Series')
+  const short = shortName(s?.name)
+  useTitle(s ? (short ? `${s.family} · ${short}` : s.family) : 'Series')
   if (!key) return <p className="text-zinc-400">No series asked for.</p>
   if (q.error instanceof ApiError && (q.error.status === 404 || q.error.status === 501)) {
     return <p className="text-zinc-400">{q.error.message}</p>

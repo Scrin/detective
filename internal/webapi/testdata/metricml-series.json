@@ -1,15 +1,22 @@
 {
-  "key": "queue_depth,host=h1.example.com,job=app",
+  "key": "queue_depth,host=h1.example.com,job=app,queue=orders",
   "job": "app",
+  "name": [
+    {
+      "label": "queue",
+      "value": "orders"
+    }
+  ],
   "family": "queue_depth",
   "entity": "host=h1.example.com/job=app",
   "kind": "gauge",
   "labels": {
     "__name__": "queue_depth",
     "host": "h1.example.com",
-    "job": "app"
+    "job": "app",
+    "queue": "orders"
   },
-  "query": "queue_depth{host=\"h1.example.com\", job=\"app\"}",
+  "query": "queue_depth{host=\"h1.example.com\", job=\"app\", queue=\"orders\"}",
   "step_seconds": 60,
   "first": "2026-11-02T00:00:00Z",
   "retyped": false,
@@ -1469,8 +1476,64 @@
   "models": [
     {
       "from": "2026-11-02T00:00:00Z",
-      "to": "2026-11-02T01:08:00Z",
+      "to": "2026-11-02T04:08:00Z",
       "lo": 100,
+      "hi": 119.6178147641077,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T01:08:00Z",
+      "to": "2026-11-02T07:08:00Z",
+      "lo": 106.01411599008546,
+      "hi": 121.99923846128343,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T04:08:00Z",
+      "to": "2026-11-02T10:08:00Z",
+      "lo": 109.88943125571782,
+      "hi": 121.99923846128343,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T07:08:00Z",
+      "to": "2026-11-02T13:08:00Z",
+      "lo": 94.40341971938015,
+      "hi": 121.02113032590307,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T10:08:00Z",
+      "to": "2026-11-02T16:08:00Z",
+      "lo": 82.46546488584985,
+      "hi": 111.07980999479093,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T13:08:00Z",
+      "to": "2026-11-02T19:08:00Z",
+      "lo": 80,
+      "hi": 95.81966011250104,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T16:08:00Z",
+      "to": "2026-11-02T22:08:00Z",
+      "lo": 80,
+      "hi": 92.53360665630314,
+      "flat": false,
+      "integer": false
+    },
+    {
+      "from": "2026-11-02T19:08:00Z",
+      "to": "2026-11-03T01:08:00Z",
+      "lo": 80.92566098503546,
       "hi": 107.76392536268179,
       "flat": false,
       "integer": false
@@ -1486,7 +1549,7 @@
     {
       "from": "2026-11-03T01:08:00Z",
       "to": "2026-11-03T07:08:00Z",
-      "lo": 117.74021666356442,
+      "lo": 106.01411599008546,
       "hi": 121.99923846128343,
       "flat": false,
       "integer": false
@@ -1558,22 +1621,22 @@
   ],
   "next_train": "2026-11-04T10:08:00Z",
   "kept_old": 0,
-  "absorbed": 1,
+  "absorbed": 0,
   "verdict": {
     "kmeans": true,
     "level": true,
-    "voters": 11,
-    "agree": 11,
-    "level_agree": 11
+    "voters": 18,
+    "agree": 18,
+    "level_agree": 18
   },
-  "ratio": 117.42321135847364,
+  "ratio": 116.42328566828272,
   "anomalous": true,
   "since": "2026-11-04T08:00:00Z",
   "stats": {
     "scored": 3296,
-    "kmeans": 1224,
+    "kmeans": 139,
     "level": 5,
-    "anomalous": 1029,
+    "anomalous": 39,
     "trimmed_kmeans": 0,
     "trimmed_level": 0,
     "trimmed_anomalous": 0

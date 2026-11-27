@@ -493,9 +493,14 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
       {ml.backfill && (
         <Row label="New series' history">
           {ml.backfill.waiting > 0 ? `${formatCount(ml.backfill.waiting)} waiting` : 'none waiting'}
+          {ml.backfill.waiting > 0 && (
+            <span title="At metricml.backfill_rate and backfill_query_rate; slower when the metrics store answers slowly">
+              , about {formatDuration(ml.backfill.remaining_seconds * 1000)} left
+            </span>
+          )}
           {ml.backfill.oldest && (
             <span className="text-zinc-400" title={formatFull(ml.backfill.oldest, tz)}>
-              , the oldest for {formatDuration(now - new Date(ml.backfill.oldest).getTime())}
+              , the oldest waiting for {formatDuration(now - new Date(ml.backfill.oldest).getTime())}
             </span>
           )}
           <span className="text-zinc-400">

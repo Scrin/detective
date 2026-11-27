@@ -25,6 +25,11 @@ describe('logPick', () => {
     expect(logPick(log, view('b', 'pinned'))).toBe(log)
   })
 
+  it("keeps the series' name in a word, when its family has others on its entity", () => {
+    expect(logPick([], view('a'))[0]!.name).toBe('orders')
+    expect(logPick([], { ...view('a'), name: undefined })[0]!.name).toBeUndefined()
+  })
+
   it('says what the jury found', () => {
     const v = { ...view('a'), verdict: { ...fixtures.jury.verdict, kmeans: false, level: true } }
     expect(logPick([], v)[0]!.found).toBe('level')

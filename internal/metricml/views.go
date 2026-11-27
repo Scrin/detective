@@ -213,11 +213,13 @@ type JuryView struct {
 	Key    string `json:"key"`
 	// Labels are the series' labels, as the metrics store has them: data from the stack, to show as text only.
 	Labels map[string]string `json:"labels"`
-	Family string            `json:"family"`
-	Entity string            `json:"entity"`
-	Kind   string            `json:"kind"`
-	At     time.Time         `json:"at"`
-	Value  float64           `json:"value"`
+	// Name is the labels that tell it from the other series of its family on its entity, such as a sensor's name.
+	Name   []NameLabel `json:"name,omitempty"`
+	Family string      `json:"family"`
+	Entity string      `json:"entity"`
+	Kind   string      `json:"kind"`
+	At     time.Time   `json:"at"`
+	Value  float64     `json:"value"`
 	// Models is the ring, oldest first; Seats, how many it can hold.
 	Models []JuryModel `json:"models"`
 	Seats  int         `json:"seats"`
@@ -293,13 +295,13 @@ func (d *Detector) Jury(t time.Time, pin Pin) (JuryView, bool) {
 		pixel = o.pixelOf(o.prev[pin.Pixel])
 	}
 	if pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
-		return d.cfg.jury(o.series[pixel], pixel, o.layout.Version, "pinned"), true
+		return d.juryOf(o.series[pixel], pixel, o.layout.Version, "pinned"), true
 	}
 	pick, why := d.autopilotPick(t, o)
 	if pick < 0 {
 		return JuryView{}, false
 	}
-	return d.cfg.jury(o.series[pick], pick, o.layout.Version, why), true
+	return d.juryOf(o.series[pick], pick, o.layout.Version, why), true
 }
 
 // autopilotDwell is the least the jury's autopilot stays on a series before it moves on, so it doesn't flicker between
@@ -413,6 +415,13 @@ func (d *Detector) autopilotPick(t time.Time, o *wallOrder) (int, string) {
 	return -1, ""
 }
 
+// juryOf is the jury on s, with its name.
+func (d *Detector) juryOf(s *series, pixel, version int, why string) JuryView {
+	v := d.cfg.jury(s, pixel, version, why)
+	v.Name = d.nameOf(s)
+	return v
+}
+
 func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	l := s.last
 	v := JuryView{
@@ -514,6 +523,7 @@ type FamilyRow struct {
 type AnomalousRow struct {
 	Key    string            `json:"key"`
 	Job    string            `json:"job"`
+	Name   []NameLabel       `json:"name,omitempty"`
 	Family string            `json:"family"`
 	Entity string            `json:"entity"`
 	Kind   string            `json:"kind"`
@@ -611,7 +621,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 	for _, s := range anomalous {
 		r := AnomalousRow{
 			Key: s.key, Job: cmp.Or(s.labels.get("job"), "(no job)"), Family: s.family, Entity: s.entity.Value().String(), Kind: s.kind.String(),
-			Labels: s.labels.asMap(), Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since.asTime(),
+			Labels: s.labels.asMap(), Name: d.nameOf(s), Shape: s.last.kmeans, Level: s.last.level, Ratio: min(ratio(s), ratioCap), Since: s.state.since.asTime(),
 			Value: s.last.x, Query: promQL(s.labels.asMap(), s.kind),
 		}
 		if n := len(s.models); n > 0 {
@@ -628,6 +638,7 @@ func (d *Detector) Overview(t time.Time) OverviewView {
 type SeriesDetailView struct {
 	Key      string            `json:"key"`
 	Job      string            `json:"job"`
+	Name     []NameLabel       `json:"name,omitempty"`
 	Family   string            `json:"family"`
 	Entity   string            `json:"entity"`
 	Kind     string            `json:"kind"`
@@ -674,7 +685,7 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	j := d.cfg.jury(s, -1, 0, "")
 	v := SeriesDetailView{
 		Key: s.key, Job: cmp.Or(s.labels.get("job"), "(no job)"), Family: s.family, Entity: s.entity.Value().String(), Kind: s.kind.String(),
-		Labels: s.labels.asMap(), Query: promQL(s.labels.asMap(), s.kind), Step: s.step.Seconds(), First: s.first.asTime(), Retyped: s.retyped,
+		Labels: s.labels.asMap(), Name: d.nameOf(s), Query: promQL(s.labels.asMap(), s.kind), Step: s.step.Seconds(), First: s.first.asTime(), Retyped: s.retyped,
 		Reverted: s.reverted, Constant: s.constant, Tape: j.Tape, Band: j.Band, KeptOld: s.keptOld, Absorbed: s.absorbed,
 		Verdict: j.Verdict, Ratio: min(max(s.last.kmRatio, s.last.lvRatio), ratioCap), Anomalous: s.state.anomalous, Stats: s.stats,
 	}

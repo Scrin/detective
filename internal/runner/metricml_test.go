@@ -260,8 +260,9 @@ func TestMetricMLBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 	ml.evaluate(ctx, start, &detect.Result{})
-	if n, oldest := ml.backfill.Waiting(); n != 1 || !oldest.Equal(start) || read(ml.m.backfillWaiting) != 1 {
-		t.Fatalf("%d waiting since %v, gauge %v: want the pushed series queued", n, oldest, read(ml.m.backfillWaiting))
+	if n, oldest := ml.backfill.Waiting(); n != 1 || !oldest.Equal(start) || read(ml.m.backfillWaiting) != 1 || read(ml.m.backfillRemaining) != 1.5 {
+		t.Fatalf("%d waiting since %v, gauges %v and %vs left: want the pushed series queued, 1.5s left (3 queries at 2 a second)",
+			n, oldest, read(ml.m.backfillWaiting), read(ml.m.backfillRemaining))
 	}
 	if !ml.backfill.Step(ctx, ml.adopt) {
 		t.Fatal("nothing backfilled")
@@ -273,8 +274,8 @@ func TestMetricMLBackfill(t *testing.T) {
 	if found, got, queries := read(ml.m.backfilled.WithLabelValues("found")), read(ml.m.backfillPoints), read(ml.m.backfillQueries); found != 1 || got != points || queries != 3 {
 		t.Errorf("found %v, %v points in %v queries: want 1, %v in 3", found, got, queries, points)
 	}
-	if b := ml.stats().Backfill; b == nil || b.Waiting != 0 || b.Found != 1 || b.Error != "" {
-		t.Errorf("Status: %+v, want none waiting, one found", b)
+	if b := ml.stats().Backfill; b == nil || b.Waiting != 0 || b.Remaining != 0 || b.Found != 1 || b.Error != "" || read(ml.m.backfillRemaining) != 0 {
+		t.Errorf("Status: %+v, %vs left: want none waiting, none left, one found", b, read(ml.m.backfillRemaining))
 	}
 
 	// Failing reads: a problem until one goes through.

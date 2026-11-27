@@ -899,6 +899,392 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Ready",
+      "description": "Whether the first evaluation since the start is done.",
+      "id": 106,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min(detective_ready{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#fab219",
+                "value": null
+              },
+              {
+                "color": "#0ca30c",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "starting"
+                },
+                "1": {
+                  "text": "yes"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Data behind",
+      "description": "How far behind now the data the last evaluation reached is: about detect.lag while it keeps up.",
+      "id": 107,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - max(detective_evaluated_up_to_timestamp_seconds{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Triage model",
+      "description": "The model that triages candidates (llm.model).",
+      "id": 108,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (model) (detective_llm_info{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{model}}",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "name",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Classify model",
+      "description": "The model that classifies log templates (llm.classify_model).",
+      "id": 109,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (classify_model) (detective_llm_info{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{classify_model}}",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "name",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Triage prompt",
+      "description": "The triage prompt's version; findings record it.",
+      "id": 110,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (prompt) (detective_llm_info{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{prompt}}",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "name",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Memory limit",
+      "description": "Go's soft memory limit, from GOMEMLIMIT, the container's limit or the machine's memory: see Memory below.",
+      "id": 111,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(detective_memory_limit_bytes{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
       "type": "row",
       "title": "Funnel",
       "id": 83,
@@ -907,7 +1293,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 9
+        "y": 13
       },
       "panels": []
     },
@@ -924,7 +1310,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 10
+        "y": 14
       },
       "targets": [
         {
@@ -1036,7 +1422,7 @@
         "h": 8,
         "w": 16,
         "x": 8,
-        "y": 10
+        "y": 14
       },
       "timeFrom": "30d",
       "targets": [
@@ -1255,7 +1641,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 22
       },
       "panels": []
     },
@@ -1272,7 +1658,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 19
+        "y": 23
       },
       "targets": [
         {
@@ -1461,7 +1847,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 19
+        "y": 23
       },
       "targets": [
         {
@@ -1572,7 +1958,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 27
+        "y": 31
       },
       "targets": [
         {
@@ -1760,7 +2146,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 27
+        "y": 31
       },
       "targets": [
         {
@@ -1889,7 +2275,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 35
+        "y": 39
       },
       "targets": [
         {
@@ -1957,7 +2343,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 35
+        "y": 39
       },
       "targets": [
         {
@@ -2146,7 +2532,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 35
+        "y": 39
       },
       "targets": [
         {
@@ -2275,7 +2661,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 43
+        "y": 47
       },
       "targets": [
         {
@@ -2342,7 +2728,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 43
+        "y": 47
       },
       "targets": [
         {
@@ -2405,7 +2791,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 55
       },
       "panels": []
     },
@@ -2422,7 +2808,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 52
+        "y": 56
       },
       "targets": [
         {
@@ -2596,7 +2982,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 52
+        "y": 56
       },
       "timeFrom": "30d",
       "targets": [
@@ -2696,7 +3082,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 52
+        "y": 56
       },
       "targets": [
         {
@@ -2793,6 +3179,255 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Signal links refused per hour, by reason",
+      "description": "Links the correlator didn't make: join_only, a member that only joined, such as a learned model's signal; no_scope, a member without a host; sealed, a candidate whose findings had all their judgements; window, a hostless link outside the join window. A rise for one reason: that rule is doing more than usual.",
+      "id": 112,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 64
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(detective_signal_links_refused_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "{{reason}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Candidates sealed and resumed per day",
+      "description": "sealed: candidates whose findings had all their judgements, which only their own signals join from then on; resumed: open candidates a restart carried over.",
+      "id": 113,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 64
+      },
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_candidates_sealed_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "sealed",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_candidates_resumed_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "resumed",
+          "refId": "B",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sealed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "resumed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Candidates suppressed per day, by rule",
+      "description": "Candidates a suppression rule held back. A rule catching none for weeks can go; a sudden rise for one: its match is broader than meant.",
+      "id": 114,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 64
+      },
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (rule, action) (increase(detective_suppressed_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "{{rule}} ({{action}})",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "Triage and findings",
       "id": 13,
@@ -2801,7 +3436,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 72
       },
       "panels": []
     },
@@ -2818,7 +3453,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 61
+        "y": 73
       },
       "targets": [
         {
@@ -2947,7 +3582,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 61
+        "y": 73
       },
       "targets": [
         {
@@ -3061,7 +3696,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 61
+        "y": 73
       },
       "timeFrom": "30d",
       "targets": [
@@ -3176,7 +3811,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 69
+        "y": 81
       },
       "targets": [
         {
@@ -3244,7 +3879,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 69
+        "y": 81
       },
       "targets": [
         {
@@ -3383,7 +4018,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 69
+        "y": 81
       },
       "targets": [
         {
@@ -3518,7 +4153,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 77
+        "y": 89
       },
       "panels": []
     },
@@ -3535,7 +4170,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 78
+        "y": 90
       },
       "timeFrom": "30d",
       "targets": [
@@ -3604,7 +4239,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 78
+        "y": 90
       },
       "timeFrom": "30d",
       "targets": [
@@ -3734,7 +4369,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 78
+        "y": 90
       },
       "timeFrom": "30d",
       "targets": [
@@ -3879,7 +4514,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 86
+        "y": 98
       },
       "timeFrom": "30d",
       "targets": [
@@ -3948,7 +4583,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 86
+        "y": 98
       },
       "timeFrom": "30d",
       "targets": [
@@ -4105,7 +4740,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 86
+        "y": 98
       },
       "timeFrom": "30d",
       "targets": [
@@ -4186,7 +4821,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 94
+        "y": 106
       },
       "timeFrom": "30d",
       "targets": [
@@ -4255,7 +4890,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 94
+        "y": 106
       },
       "targets": [
         {
@@ -4364,7 +4999,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 94
+        "y": 106
       },
       "timeFrom": "30d",
       "targets": [
@@ -4509,6 +5144,75 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Evidence items per day, by kind",
+      "description": "Items in the evidence packs triage starts from. An item kind that stops showing: its source fails, or the candidates changed.",
+      "id": 115,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 114
+      },
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind) (increase(detective_evidence_items_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "{{kind}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "LLM",
       "id": 20,
@@ -4517,7 +5221,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 102
+        "y": 122
       },
       "panels": []
     },
@@ -4534,7 +5238,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 103
+        "y": 123
       },
       "targets": [
         {
@@ -4633,7 +5337,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 103
+        "y": 123
       },
       "targets": [
         {
@@ -4774,7 +5478,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 103
+        "y": 123
       },
       "targets": [
         {
@@ -4903,7 +5607,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 111
+        "y": 131
       },
       "targets": [
         {
@@ -5077,7 +5781,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 111
+        "y": 131
       },
       "targets": [
         {
@@ -5190,7 +5894,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 111
+        "y": 131
       },
       "targets": [
         {
@@ -5246,6 +5950,140 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Request time, 95th percentile, by purpose",
+      "description": "How long LLM requests took, retries and waiting for requests_per_minute included, over the last hour. Rising: the endpoint is slow or rate-limiting.",
+      "id": 116,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 139
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, purpose) (rate(detective_llm_request_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[1h])))",
+          "legendFormat": "{{purpose}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Request time, median, by purpose",
+      "description": "The typical LLM request, over the last hour.",
+      "id": 117,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 139
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, purpose) (rate(detective_llm_request_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[1h])))",
+          "legendFormat": "{{purpose}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "Logs",
       "id": 24,
@@ -5254,7 +6092,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 119
+        "y": 147
       },
       "panels": []
     },
@@ -5271,7 +6109,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 120
+        "y": 148
       },
       "targets": [
         {
@@ -5414,7 +6252,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 120
+        "y": 148
       },
       "targets": [
         {
@@ -5481,7 +6319,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 120
+        "y": 148
       },
       "targets": [
         {
@@ -5590,7 +6428,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 128
+        "y": 156
       },
       "targets": [
         {
@@ -5657,7 +6495,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 128
+        "y": 156
       },
       "targets": [
         {
@@ -5724,7 +6562,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 128
+        "y": 156
       },
       "targets": [
         {
@@ -5816,7 +6654,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 136
+        "y": 164
       },
       "targets": [
         {
@@ -5884,7 +6722,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 136
+        "y": 164
       },
       "targets": [
         {
@@ -6055,7 +6893,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 144
+        "y": 172
       },
       "targets": [
         {
@@ -6123,7 +6961,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 144
+        "y": 172
       },
       "timeFrom": "30d",
       "targets": [
@@ -6188,7 +7026,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 152
+        "y": 180
       },
       "panels": []
     },
@@ -6205,7 +7043,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6284,7 +7122,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6346,7 +7184,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6408,7 +7246,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6470,7 +7308,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6531,7 +7369,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 153
+        "y": 181
       },
       "targets": [
         {
@@ -6593,7 +7431,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 157
+        "y": 185
       },
       "targets": [
         {
@@ -6661,7 +7499,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 157
+        "y": 185
       },
       "targets": [
         {
@@ -6759,7 +7597,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 157
+        "y": 185
       },
       "targets": [
         {
@@ -6873,7 +7711,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 165
+        "y": 193
       },
       "targets": [
         {
@@ -6971,7 +7809,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 165
+        "y": 193
       },
       "targets": [
         {
@@ -7103,7 +7941,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 165
+        "y": 193
       },
       "targets": [
         {
@@ -7171,7 +8009,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 173
+        "y": 201
       },
       "targets": [
         {
@@ -7239,7 +8077,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 173
+        "y": 201
       },
       "targets": [
         {
@@ -7350,7 +8188,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 173
+        "y": 201
       },
       "timeFrom": "30d",
       "targets": [
@@ -7450,7 +8288,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 181
+        "y": 209
       },
       "timeFrom": "30d",
       "targets": [
@@ -7553,6 +8391,976 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Models per series",
+      "description": "The rings' fill: up to 18 models a series. Well under 18 for long: series too young, too gappy or too anomalous to train; it dips when many new series come.",
+      "id": 118,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 217
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(detective_metricml_models{job=\"$job\", instance=~\"$instance\"}) / sum(detective_metricml_series{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "models a series",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Pushed samples per second, by result",
+      "description": "accepted: taken for the models; other_replica: an HA pair's other replica; over_cap: a new series over metricml.push.max_series; the rest are duplicates, late, stale markers, unsupported or unpaired.",
+      "id": 119,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 217
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (rate(detective_metricml_push_samples_total{job=\"$job\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "{{result}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8,
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "accepted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "other_replica"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8a"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "over_cap"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d03b3b"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Pushed series taken",
+      "description": "Series that sent a sample in the last 15 minutes. Against metricml.push.max_series: how close the cap is.",
+      "id": 120,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 217
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(detective_metricml_push_series{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "series",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "remote_write volume per second",
+      "description": "The requests as sent (compressed) and decoded.",
+      "id": 121,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 225
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (stage) (rate(detective_metricml_remote_write_bytes_total{job=\"$job\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "{{stage}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "compressed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "decoded"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "remote_write request time",
+      "description": "How long a request took to decode and give to the models, over 15 minutes. Toward seconds: the models are busy, and Prometheus's queue backs up.",
+      "id": 122,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 225
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(detective_metricml_remote_write_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[15m])))",
+          "legendFormat": "median",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(detective_metricml_remote_write_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[15m])))",
+          "legendFormat": "95th percentile",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "median"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "95th percentile"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "HA failovers per hour",
+      "description": "Times another replica was taken after the elected one went silent: a Prometheus restarting, or failing to send.",
+      "id": 123,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 225
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_metricml_push_failovers_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "failovers",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Backfill: series waiting",
+      "description": "Series new to the models waiting for their history to be read (metricml.backfill). A jump when Prometheus sends new series, back to 0 as they're read.",
+      "id": 124,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 233
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(detective_metricml_backfill_waiting{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "waiting",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Backfill: time left",
+      "description": "How long reading the series waiting should take at metricml.backfill_rate and backfill_query_rate (a lower bound: slow answers take longer), and how long the series that has waited longest has waited.",
+      "id": 125,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 233
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(detective_metricml_backfill_remaining_seconds{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "time left",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(detective_metricml_backfill_oldest_seconds{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "oldest has waited",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time left"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "oldest has waited"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Backfill: series read per hour, by result",
+      "description": "found: history read and taken; empty: in the metrics store with nothing to learn from, such as NaN throughout; not_found: not in it; failed: the read failed, counted at each try.",
+      "id": 126,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 233
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (increase(detective_metricml_backfilled_series_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "{{result}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "found"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "empty"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8a"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "not_found"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d03b3b"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Backfill: queries per second",
+      "description": "The backfill's queries to the metrics store, one at a time; under metricml.backfill_query_rate.",
+      "id": 127,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 241
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(detective_metricml_backfill_queries_total{job=\"$job\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "queries",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Backfill: points per second",
+      "description": "Points the backfill read from the metrics store; under metricml.backfill_rate.",
+      "id": 128,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 241
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(detective_metricml_backfill_points_total{job=\"$job\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "points",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "title": "Delivery",
       "id": 86,
@@ -7561,7 +9369,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 189
+        "y": 249
       },
       "panels": []
     },
@@ -7578,7 +9386,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 190
+        "y": 250
       },
       "timeFrom": "30d",
       "targets": [
@@ -7753,7 +9561,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 190
+        "y": 250
       },
       "targets": [
         {
@@ -7821,7 +9629,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 198
+        "y": 258
       },
       "targets": [
         {
@@ -7932,7 +9740,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 198
+        "y": 258
       },
       "targets": [
         {
@@ -8000,7 +9808,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 198
+        "y": 258
       },
       "targets": [
         {
@@ -8129,6 +9937,246 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Annotations waiting to be written again",
+      "description": "Candidates whose annotation's last write failed; each is written again every evaluation for up to an hour. Above 0 for long: Grafana fails or refuses writes.",
+      "id": 129,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 266
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(detective_annotations_unwritten{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "unwritten",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Annotation writes given up per hour",
+      "description": "Writes given up after an hour of failures: those annotations stay as Grafana last took them.",
+      "id": 130,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 266
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_annotations_given_up_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "given up",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "given up"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d03b3b"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Annotations",
+      "description": "Whether Detective writes Grafana annotations: off once Grafana refused its credential.",
+      "id": 131,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 266
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min(detective_annotations_enabled{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#fab219",
+                "value": null
+              },
+              {
+                "color": "#0ca30c",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "off: credential refused"
+                },
+                "1": {
+                  "text": "on"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "not configured"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
       "type": "row",
       "title": "Detective's health",
       "id": 28,
@@ -8137,7 +10185,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 206
+        "y": 274
       },
       "panels": []
     },
@@ -8154,7 +10202,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 207
+        "y": 275
       },
       "targets": [
         {
@@ -8222,7 +10270,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 207
+        "y": 275
       },
       "targets": [
         {
@@ -8361,7 +10409,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 207
+        "y": 275
       },
       "targets": [
         {
@@ -8459,7 +10507,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 215
+        "y": 283
       },
       "targets": [
         {
@@ -8468,8 +10516,20 @@
             "uid": "${datasource}"
           },
           "expr": "sum(increase(detective_evaluations_total{job=\"$job\", instance=~\"$instance\", result=\"error\"}[1h]))",
-          "legendFormat": "with errors",
+          "legendFormat": "evaluations with errors",
           "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_evaluation_errors_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "query and read errors",
+          "refId": "B",
           "range": true,
           "instant": false,
           "interval": "1h"
@@ -8496,15 +10556,45 @@
             "pointSize": 8
           },
           "color": {
-            "mode": "fixed",
-            "fixedColor": "#d03b3b"
+            "mode": "palette-classic"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "query and read errors"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "evaluations with errors"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d03b3b"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
-          "showLegend": false,
+          "showLegend": true,
           "displayMode": "list",
           "placement": "bottom",
           "calcs": []
@@ -8518,7 +10608,7 @@
     {
       "type": "timeseries",
       "title": "Memory",
-      "description": "",
+      "description": "What the process holds, the heap left after a collection, and Go's soft memory limit. The heap nearing the limit: the collector works hard, and the learned models need fewer series or more memory.",
       "id": 33,
       "datasource": {
         "type": "prometheus",
@@ -8528,7 +10618,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 215
+        "y": 283
       },
       "targets": [
         {
@@ -8539,6 +10629,28 @@
           "expr": "max(process_resident_memory_bytes{job=\"$job\", instance=~\"$instance\"})",
           "legendFormat": "resident",
           "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(go_gc_heap_live_bytes{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "heap left after a collection",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (source) (detective_memory_limit_bytes{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "soft limit ({{source}})",
+          "refId": "C",
           "range": true,
           "instant": false
         }
@@ -8564,15 +10676,45 @@
             "pointSize": 8
           },
           "color": {
-            "mode": "fixed",
-            "fixedColor": "#3987e5"
+            "mode": "palette-classic"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "heap left after a collection"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "resident"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
-          "showLegend": false,
+          "showLegend": true,
           "displayMode": "list",
           "placement": "bottom",
           "calcs": []
@@ -8596,7 +10738,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 215
+        "y": 283
       },
       "targets": [
         {
@@ -8664,7 +10806,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 223
+        "y": 291
       },
       "targets": [
         {
@@ -8837,7 +10979,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 223
+        "y": 291
       },
       "targets": [
         {
@@ -8961,7 +11103,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 223
+        "y": 291
       },
       "targets": [
         {
@@ -9028,7 +11170,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 231
+        "y": 299
       },
       "targets": [
         {
@@ -9137,7 +11279,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 231
+        "y": 299
       },
       "targets": [
         {
@@ -9204,7 +11346,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 231
+        "y": 299
       },
       "targets": [
         {
@@ -9272,7 +11414,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 239
+        "y": 307
       },
       "targets": [
         {
@@ -9350,7 +11492,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 239
+        "y": 307
       },
       "targets": [
         {
@@ -9405,6 +11547,240 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Requests refused for their credential per hour, by reason",
+      "description": "Requests to the API, the web UI or /metrics refused. no credential is how a browser learns to ask; a stream of wrong credential is someone guessing, or a client with an old one.",
+      "id": 132,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 315
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(detective_auth_refused_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "{{reason}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Live display streams open",
+      "description": "The web UI's live displays of the learned models open now: one an open Metric ML page or showcase.",
+      "id": 133,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 315
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(detective_http_streams{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "streams",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Signals' history at the last start, by how",
+      "description": "restored: from the store; read_whole: from the backends. Many read whole after a restart: the saved history didn't fit the configuration any more.",
+      "id": 134,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 315
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (how) (detective_start_history{job=\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{how}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "restored"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read_whole"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "table",
       "title": "Parts whose reads fail",
       "id": 82,
@@ -9417,7 +11793,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 247
+        "y": 323
       },
       "targets": [
         {
@@ -9465,7 +11841,7 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 247
+        "y": 323
       },
       "targets": [
         {

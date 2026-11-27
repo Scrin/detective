@@ -10,6 +10,7 @@ import { LineChart, type Point } from '../components/LineChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
 import { formatBytes, formatClock, formatNumber, formatShort } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
+import { shortName } from '../lib/names'
 import Spark from '../components/Spark'
 import { seriesLink } from '../lib/series'
 
@@ -384,6 +385,7 @@ function Displays({ tz }: { tz: string }) {
           layout={layout}
           frame={frame}
           marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
+          markedName={jury.data && jury.data.layout === layout.version ? shortName(jury.data.name) : undefined}
           onPick={(pixel) => setPin({ layout: layout.version, pixel })}
           height={520}
         />

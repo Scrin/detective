@@ -455,6 +455,20 @@ export default function Jury({ view, tz, onUnpin }: { view: JuryView; tz: string
         >
           {view.family}
         </Link>
+        {view.name && view.name.length > 0 && (
+          <div
+            className="font-mono text-sm break-all text-slate-200"
+            title="The labels that tell this series from the others of its family on its entity"
+          >
+            {view.name.map((l, i) => (
+              <span key={l.label}>
+                {i > 0 && <span className="text-slate-600"> · </span>}
+                <span className="text-slate-500">{l.label}=</span>
+                {l.value}
+              </span>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap gap-x-3 text-xs text-slate-400">
           <span>{view.entity}</span>
           <span className="text-slate-500">{view.kind}</span>

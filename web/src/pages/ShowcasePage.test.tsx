@@ -10,7 +10,7 @@ describe('ShowcasePage', () => {
   it('shows the wall, the jury on the newest unusual series, and the ticker', async () => {
     const calls = mockApi()
     renderAt('/showcase')
-    expect(await screen.findByRole('img', { name: 'LED wall: 4 series, 1 lit now' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'LED wall: 5 series, 1 lit now' })).toBeInTheDocument()
     const jury = screen.getByRole('region', { name: 'Jury' })
     expect(jury).toHaveTextContent(fixtures.jury.family)
     expect(jury).toHaveTextContent('autopilot, the newest unusual series')

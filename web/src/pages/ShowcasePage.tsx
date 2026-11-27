@@ -8,6 +8,7 @@ import Jury from '../components/Jury'
 import LedWall from '../components/LedWall'
 import { ErrorBox, Loading } from '../components/ui'
 import { logPick, pickedFor, type Pick } from '../lib/caselog'
+import { shortName } from '../lib/names'
 import { formatClock } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
 import { useCountUp } from '../lib/motion'
@@ -235,6 +236,7 @@ function CaseLog({
                 <span className="font-mono text-slate-500">{formatClock(c.at, tz)}</span>
                 <span className="min-w-0 flex-1 truncate">
                   <span className="font-mono text-slate-200">{c.family}</span>
+                  {c.name && <span className="text-slate-300"> · {c.name}</span>}
                   <span className="text-slate-500"> on {c.entity}</span>
                 </span>
                 <span className={foundTone[c.found]}>{c.found}</span>
@@ -341,6 +343,7 @@ export default function ShowcasePage() {
                 layout={layout}
                 frame={frame}
                 marked={jury.data && jury.data.layout === layout.version ? jury.data.pixel : undefined}
+                markedName={jury.data && jury.data.layout === layout.version ? shortName(jury.data.name) : undefined}
                 onPick={(pixel) => setPin({ layout: layout.version, pixel })}
                 height={wallHeight}
               />

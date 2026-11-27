@@ -273,7 +273,11 @@ func newSignal(t time.Time, id string, g Group, why string) detect.Signal {
 	}
 	summary := fmt.Sprintf("%d of %d series of %s on %s behave unlike they have lately (%s)", len(g.Anomalous), g.Scored, g.Family, g.Entity, how)
 	if why == WhySustained {
-		summary = fmt.Sprintf("one series of %s on %s has behaved unlike it has lately for %s (%s)", g.Family, g.Entity, t.Sub(w.Since).Round(time.Minute), how)
+		family := g.Family
+		if len(w.Name) > 0 {
+			family += " (" + nameText(w.Name) + ")"
+		}
+		summary = fmt.Sprintf("one series of %s on %s has behaved unlike it has lately for %s (%s)", family, g.Entity, t.Sub(w.Since).Round(time.Minute), how)
 	}
 	return detect.Signal{
 		ID: id, Detector: DetectorName, Name: g.Family, Entity: g.Entity, Labels: w.Labels, Start: start,

@@ -47,7 +47,8 @@ type BackfillOptions struct {
 }
 
 // BackfillReport is one group's read: its query and series, what they took (Adopted), the queries made and points
-// read, how long it took, and the error that stopped it, if one did; then its series wait to be read again.
+// read, how long it took, and the error that stopped it, if one did; then its series wait to be read again. Waiting,
+// OldestWaitingFor and Remaining are the queue after it, Remaining as Takes says.
 type BackfillReport struct {
 	Query                  string
 	Series                 int
@@ -58,6 +59,7 @@ type BackfillReport struct {
 	Retry                  time.Time
 	Waiting                int
 	OldestWaitingFor       time.Duration
+	Remaining              time.Duration
 }
 
 // Backfill reads the history of series new to the models.
@@ -235,6 +237,7 @@ func (b *Backfill) Step(ctx context.Context, adopt func(*Learned) Adopted) bool 
 	}
 	r.Took = b.o.Clock.Now().Sub(started)
 	r.Waiting, r.OldestWaitingFor = b.waitingNow()
+	r.Remaining = b.Takes()
 	if b.o.Observe != nil {
 		b.o.Observe(r)
 	}

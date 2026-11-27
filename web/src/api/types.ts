@@ -435,13 +435,16 @@ export interface MetricMLStats {
 }
 
 /**
- * The backfill now: the series waiting, and since when the one that has waited longest has; since the start, the
+ * The backfill now: the series waiting, since when the one that has waited longest has, and how long reading them
+ * should take; since the start, the
  * series found in the metrics store, those found with nothing to learn from (such as NaN throughout), those not found
  * and those whose read failed; and the last failure, while the reads fail.
  */
 export interface BackfillStats {
   waiting: number
   oldest?: string
+  /** How long reading the series waiting should take at the pace set. */
+  remaining_seconds: number
   found: number
   empty: number
   not_found: number
@@ -688,6 +691,13 @@ export interface JuryPin {
 }
 
 /** One series' models at work on its newest sample. */
+/** One of the labels that tell a series from the other series of its family on its entity, such as a sensor's name:
+ * data from the stack, shown as text only. */
+export interface NameLabel {
+  label: string
+  value: string
+}
+
 export interface JuryView {
   pixel: number
   layout: number
@@ -697,6 +707,8 @@ export interface JuryView {
   key: string
   /** The series' labels from the metrics store: data from the stack, shown as text only. */
   labels: Record<string, string>
+  /** The labels that tell it from the other series of its family on its entity; none when it's alone. */
+  name?: NameLabel[]
   family: string
   entity: string
   kind: string
@@ -798,6 +810,7 @@ export interface FamilyRow {
 export interface AnomalousRow {
   key: string
   job: string
+  name?: NameLabel[]
   family: string
   entity: string
   kind: string
@@ -835,6 +848,7 @@ export interface HistoryPoint {
 export interface MetricMLSeries {
   key: string
   job: string
+  name?: NameLabel[]
   family: string
   entity: string
   kind: string

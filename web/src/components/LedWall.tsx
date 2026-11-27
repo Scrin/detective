@@ -78,13 +78,15 @@ export default function LedWall({
   layout,
   frame,
   marked,
+  markedName,
   onPick,
   height = 560,
 }: {
   layout: WallLayout
   frame: WallFrame
-  /** The jury's pixel, on trial. */
+  /** The jury's pixel, on trial, and its series' name in a word, for the caption. */
   marked?: number
+  markedName?: string
   /** A click on a pixel picks it for the jury. */
   onPick?: (pixel: number) => void
   height?: number
@@ -374,7 +376,7 @@ export default function LedWall({
         brackets(ctx, x - 4, y - 4, s + 7, s + 7, Math.max(3, s / 2))
         const what = describePixel(layout, marked)
         if (what) {
-          const label = `on trial: ${what.family}`
+          const label = `on trial: ${what.family}${markedName ? ` · ${markedName}` : ''}`
           ctx.font = '500 11px ui-sans-serif, system-ui, sans-serif'
           const tw = ctx.measureText(label).width
           const lx = Math.min(x + s + 10, width - tw - 12)
@@ -393,7 +395,7 @@ export default function LedWall({
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [base, placement, pixels, signalled, marked, layout, width, height, peers, reduce])
+  }, [base, placement, pixels, signalled, marked, markedName, layout, width, height, peers, reduce])
 
   const at = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect()
