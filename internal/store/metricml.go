@@ -101,8 +101,9 @@ func (s *Store) TakeMetricMLPositions(ctx context.Context) (_ []MetricMLPosition
 }
 
 // SaveMetricML saves the series' states that changed, the intervals that ended, and through, how far the models had
-// read, as CursorMetricML, in one transaction.
-func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, intervals []MetricMLInterval, now, through time.Time) (err error) {
+// read, as CursorMetricML, in one transaction; and deletes the states of the series forget names, the models having
+// let them go, before it saves: one let go and back since is saved anew.
+func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, intervals []MetricMLInterval, forget []string, now, through time.Time) (err error) {
 	ctx, end := s.call(ctx, OpMetricML, "metricml_series")
 	defer end(&err)
 	keys := make([]string, len(series))
@@ -117,6 +118,11 @@ func (s *Store) SaveMetricML(ctx context.Context, series []MetricMLSeries, inter
 		ikeys[i], from[i], to[i] = iv.Key, iv.From, iv.To
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if len(forget) > 0 {
+			if _, err := exec(ctx, tx, `DELETE FROM metricml_series WHERE key = ANY($1)`, forget); err != nil {
+				return err
+			}
+		}
 		if len(series) > 0 {
 			if _, err := exec(ctx, tx, `
 				INSERT INTO metricml_series (key, saved_at, data)

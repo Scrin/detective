@@ -84,7 +84,8 @@ type Detector struct {
 	types   map[string]string
 	series  map[string]*series
 	shards  [][]*series
-	// generation counts the series made, so the wall's layouts are laid out again only when there are new ones;
+	// generation counts the changes to the series, those made and those let go, so the wall's layouts are laid out
+	// again only when there are new ones;
 	// walls are each display's layout, as of a generation, autopilots each display's jury pick when nobody pinned a
 	// series, wallUses counts the times a layout was asked for, and labels are what the wall can be grouped by, as
 	// of labelsAt: all under wallMu.
@@ -103,6 +104,15 @@ type Detector struct {
 	// feeds counts the feeds, each series' fed the one that last gave it a sample.
 	feeds   uint32
 	skipped int
+	// gone is what the series let go of counted (Forget), so the totals don't fall; goneEnded, the spans they ended
+	// since the last checkpoint; forgotten, their keys, for their saved states to be deleted.
+	gone      Totals
+	goneEnded []Ended
+	forgotten []string
+	// clocks are how long each source has been sending, by its HA cluster's value of clusterLabel, or "" for every
+	// series without one: a series' silence counts on its source's clock.
+	clusterLabel string
+	clocks       map[string]*dataClock
 }
 
 // New returns a detector. types are the metric families' types from the metrics store's metadata (counter, gauge,
@@ -112,7 +122,9 @@ func New(cfg Config, mapping inventory.Mapping, types map[string]string) *Detect
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)
 	}
-	return &Detector{cfg: cfg, mapping: mapping, types: types, series: map[string]*series{}, shards: make([][]*series, workers)}
+	return &Detector{
+		cfg: cfg, mapping: mapping, types: types, series: map[string]*series{}, shards: make([][]*series, workers), clocks: map[string]*dataClock{},
+	}
 }
 
 // CountFrom makes the series' stats count only samples from t on.
@@ -141,9 +153,10 @@ func (d *Detector) Ingest(batch []query.Series) {
 // forever is later than any sample.
 var forever = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// feed is one modelled series' points from a batch, and how far it's been fed.
+// feed is one modelled series' points from a batch, its source's data clock, and how far it's been fed.
 type feed struct {
 	s      *series
+	clock  *dataClock
 	points []query.Point
 	// counts are a mean's counts, at the same times as its sums; nil for any other kind.
 	counts   []query.Point
@@ -154,6 +167,7 @@ type feed struct {
 func (f *feed) until(d *Detector, t time.Time) {
 	if f.next < len(f.points) && !f.points[f.next].T.After(t) {
 		f.s.fed = d.feeds
+		f.s.activeAt = seconds(f.clock.active)
 	}
 	for f.next < len(f.points) && !f.points[f.next].T.After(t) {
 		p := f.points[f.next]
@@ -187,13 +201,16 @@ func (d *Detector) prepare(batch []query.Series) [][]*feed {
 	feeds := make([][]*feed, len(d.shards))
 	add := func(raw map[string]string, family string, kind Kind, points, counts []query.Point) {
 		s := d.lookup(raw, family, kind, points)
-		feeds[s.shard] = append(feeds[s.shard], &feed{s: s, points: points, counts: counts})
+		feeds[s.shard] = append(feeds[s.shard], &feed{s: s, clock: d.clockOf(raw), points: points, counts: counts})
 	}
 	type halves struct{ sum, count *query.Series }
 	pairs := map[string]*halves{}
 	var pairOrder []string
 	for i := range batch {
 		raw := &batch[i]
+		if n := len(raw.Points); n > 0 {
+			d.clockOf(raw.Labels).saw(instantOf(raw.Points[n-1].T))
+		}
 		name := raw.Labels["__name__"]
 		ty := classify(name, d.types)
 		if ty.skip {
@@ -257,8 +274,10 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 	return s
 }
 
-// place resolves s's entity from its labels m, and puts it in the shard of its entity and family.
+// place resolves s's entity from its labels m, and puts it in the shard of its entity and family; and starts its
+// silence on its source's data clock.
 func (d *Detector) place(s *series, m map[string]string) {
+	s.activeAt = seconds(d.clockOf(m).active)
 	e := d.mapping.Resolve(inventory.SourceMetrics, m)
 	s.entity = unique.Make(e)
 	s.group = unique.Make(e.String() + "\x00" + s.family)
@@ -443,32 +462,38 @@ type Totals struct {
 	Models   int `json:"models"`
 }
 
-// Totals counts the series and models, and the trainings so far.
+// Totals counts the series and models, and the trainings so far, those of the series let go included.
 func (d *Detector) Totals() Totals {
-	t := Totals{Series: len(d.series), Skipped: d.skipped}
+	t := d.gone
+	t.Series, t.Skipped = len(d.series), d.skipped
 	for _, s := range d.series {
+		t.count(s)
 		t.Models += len(s.models)
-		t.Trained += s.trainings.trained
-		t.KeptOld += s.trainings.keptOld
-		t.TooFew += s.trainings.tooFew
-		t.Absorbed += s.absorbed
-		t.Scored += s.stats.Scored
-		t.KMeans += s.stats.KMeans
-		t.Level += s.stats.Level
 		if s.state.anomalous {
 			t.Anomalous++
 		}
 		if s.last.kmeans || s.last.level {
 			t.Lit++
 		}
-		if s.retyped {
-			t.Retyped++
-		}
-		if s.reverted {
-			t.Reverted++
-		}
 	}
 	return t
+}
+
+// count adds what s counted so far: its trainings, its samples scored and their bits, and whether it was retyped.
+func (t *Totals) count(s *series) {
+	t.Trained += s.trainings.trained
+	t.KeptOld += s.trainings.keptOld
+	t.TooFew += s.trainings.tooFew
+	t.Absorbed += s.absorbed
+	t.Scored += s.stats.Scored
+	t.KMeans += s.stats.KMeans
+	t.Level += s.stats.Level
+	if s.retyped {
+		t.Retyped++
+	}
+	if s.reverted {
+		t.Reverted++
+	}
 }
 
 // SeriesReport is one series' kind and stats, for a replay's report.

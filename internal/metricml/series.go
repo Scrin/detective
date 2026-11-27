@@ -180,6 +180,9 @@ type series struct {
 	prevV    float64
 	prevC    float64
 	havePrev bool
+	// activeAt is where its source's data clock stood at its newest sample, in seconds, in the padding after
+	// havePrev: how long it has been silent while the source sent (forget.go).
+	activeAt uint32
 	step     time.Duration
 
 	// recent are the newest values of the current unbroken run, at most history of them; win, the values of the last

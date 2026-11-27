@@ -56,14 +56,18 @@ type mlState struct {
 	last      metricml.Totals
 	lastTiers metricml.TierStats
 	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
-	// one failed; unsaved are the intervals a failed checkpoint didn't write. saveTiers writes where the daily cap
-	// stands, with each checkpoint; savePositions writes where the series stand, at a stop.
-	save          func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error
+	// one failed; unsaved are the intervals a failed checkpoint didn't write, and unforgotten the series let go whose
+	// states it didn't delete. saveTiers writes where the daily cap stands, with each checkpoint; savePositions writes
+	// where the series stand, at a stop.
+	save          func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended, forget []string) error
 	saveTiers     func(ctx context.Context, st metricml.TierState, at time.Time) error
 	savePositions func(ctx context.Context, ps []metricml.Position, at time.Time) error
 	savedAt       time.Time
 	saveAll       bool
 	unsaved       []metricml.Ended
+	unforgotten   []string
+	// forgetAfter is metricml.forget_after, for the log line of the series let go.
+	forgetAfter time.Duration
 	// lastSave is when a checkpoint last went through, and savedSeries how many series' states they saved.
 	lastSave    time.Time
 	savedSeries int
@@ -144,6 +148,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
+		ForgetAfter: time.Duration(mc.ForgetAfter),
 		Push: metricml.PushOptions{
 			ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, Failover: time.Duration(mc.Push.Failover), MaxSeries: mc.Push.MaxSeries,
 		},
@@ -154,6 +159,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	ml := &mlState{
 		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay,
 		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
+		forgetAfter: time.Duration(mc.ForgetAfter),
 	}
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
@@ -245,7 +251,7 @@ func (r *Runner) storeMetricML(ml *mlState) {
 		}
 		return n, err
 	}
-	ml.save = func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended) error {
+	ml.save = func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended, forget []string) error {
 		ss := make([]store.MetricMLSeries, len(saved))
 		for i, s := range saved {
 			ss[i] = store.MetricMLSeries{Key: s.Key, Data: s.Data}
@@ -254,7 +260,7 @@ func (r *Runner) storeMetricML(ml *mlState) {
 		for i, e := range ended {
 			ivs[i] = store.MetricMLInterval{Key: e.Key, From: e.From, To: e.To}
 		}
-		err := r.st.SaveMetricML(ctx, ss, ivs, r.clk.Now(), through)
+		err := r.st.SaveMetricML(ctx, ss, ivs, forget, r.clk.Now(), through)
 		if err != nil {
 			r.storeFailed(ctx, store.OpMetricML, err)
 		}
@@ -379,14 +385,20 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
 	var ended []metricml.Ended
+	var forgotten []string
 	var tiers metricml.TierState
 	through := ml.live.Through()
 	due := to.Sub(ml.savedAt) >= checkpointEvery
 	if due {
 		saved, ended = ml.live.Checkpoint(ml.saveAll)
+		forgotten = ml.live.Forgotten()
 		tiers = ml.live.TierState()
 	}
 	ml.mu.Unlock()
+	if mr.Forgotten > 0 {
+		ml.m.forgotten.Add(float64(mr.Forgotten))
+		ml.log.InfoContext(ctx, "series forgotten", "series", mr.Forgotten, "silent_for", ml.forgetAfter)
+	}
 	ml.countPush(pc)
 	if ml.backfill != nil {
 		ml.backfill.Add(made)
@@ -399,7 +411,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		ml.m.backfillRemaining.Set(ml.backfill.Takes().Seconds())
 	}
 	if due {
-		ml.checkpoint(ctx, to, through, saved, ended, tiers)
+		ml.checkpoint(ctx, to, through, saved, ended, forgotten, tiers)
 	}
 	if ml.keep > 0 && ml.prune != nil && to.Sub(ml.prunedAt) >= pruneEvery {
 		// A failure waits for the next day too: it costs only space, and the store's problem says so meanwhile.
@@ -521,22 +533,25 @@ func (ml *mlState) record(at time.Time, t metricml.Totals, ts metricml.TierStats
 
 // checkpoint writes what changed by through, how far the models have read, outside the lock. After a failure the
 // next checkpoint saves every series, and the intervals this one didn't write go with it.
-func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended, tiers metricml.TierState) {
+func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended, forgotten []string,
+	tiers metricml.TierState,
+) {
 	if ml.save == nil {
 		return // nowhere to save to
 	}
 	ended = append(ml.unsaved, ended...)
-	if err := ml.save(ctx, through, saved, ended); err != nil {
-		ml.saveAll, ml.unsaved = true, ended
+	forgotten = append(ml.unforgotten, forgotten...)
+	if err := ml.save(ctx, through, saved, ended, forgotten); err != nil {
+		ml.saveAll, ml.unsaved, ml.unforgotten = true, ended, forgotten
 		return
 	}
 	if ml.saveTiers != nil {
 		_ = ml.saveTiers(ctx, tiers, at) // the store's problem says when it fails; the next checkpoint tries again
 	}
-	ml.savedAt, ml.saveAll, ml.unsaved, ml.lastSave = at, false, nil, at
+	ml.savedAt, ml.saveAll, ml.unsaved, ml.unforgotten, ml.lastSave = at, false, nil, nil, at
 	ml.savedSeries += len(saved)
 	ml.m.saved.Add(float64(len(saved)))
-	ml.log.DebugContext(ctx, "checkpoint", "series", len(saved), "intervals", len(ended))
+	ml.log.DebugContext(ctx, "checkpoint", "series", len(saved), "intervals", len(ended), "forgotten", len(forgotten))
 }
 
 // closed counts a closed candidate by the part the models' signals played in it, if any.
@@ -562,11 +577,12 @@ func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	ml.mu.Lock()
 	ml.stopping = true
 	saved, ended := ml.live.Checkpoint(ml.saveAll)
+	forgotten := ml.live.Forgotten()
 	tiers := ml.live.TierState()
 	through := ml.live.Through()
 	ps := ml.live.Positions()
 	ml.mu.Unlock()
-	ml.checkpoint(ctx, at, through, saved, ended, tiers)
+	ml.checkpoint(ctx, at, through, saved, ended, forgotten, tiers)
 	if ml.savePositions == nil {
 		return
 	}
@@ -827,7 +843,7 @@ type mlMetrics struct {
 	backfillWaiting, backfillOldest, backfillRemaining               prometheus.Gauge
 	backfilled                                                       *prometheus.CounterVec
 	backfillPoints, backfillQueries                                  prometheus.Counter
-	samples, saved                                                   prometheus.Counter
+	samples, saved, forgotten                                        prometheus.Counter
 	bits, trainings, retyped, signals, candidates                    *prometheus.CounterVec
 	open                                                             *prometheus.GaugeVec
 	pushSamples, pushBytes                                           *prometheus.CounterVec
@@ -863,6 +879,9 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		}),
 		saved: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_saved_series_total", Help: "Series' states saved to the store, at the checkpoints and at a stop.",
+		}),
+		forgotten: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "detective_metricml_forgotten_series_total", Help: "Series let go after sending nothing for metricml.forget_after, their models and saved state dropped.",
 		}),
 		samples: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_samples_scored_total", Help: "Samples the models scored.",
@@ -903,7 +922,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		}, []string{"stage"}),
 	}
 	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest, m.backfillRemaining,
-		m.backfilled, m.backfillPoints, m.backfillQueries, m.samples, m.saved, m.bits,
+		m.backfilled, m.backfillPoints, m.backfillQueries, m.samples, m.saved, m.forgotten, m.bits,
 		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
 	for _, r := range metricml.PushResults {
 		m.pushSamples.WithLabelValues(r)

@@ -539,18 +539,19 @@ func TestFindingsAfter(t *testing.T) {
 
 // TestMetricML: series' states are upserted and returned; states saved before the cut-off are deleted when read;
 // intervals are kept, an interval saved again takes its new end, and only those that ended since come back; the
-// cursor holds how far the last save's models had read; intervals that ended before a time are deleted.
+// cursor holds how far the last save's models had read; intervals that ended before a time are deleted; the states
+// of series let go are deleted, unless saved again in the same save.
 func TestMetricML(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)
 	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	old := []store.MetricMLSeries{{Key: "a", Data: []byte{1}}, {Key: "b", Data: []byte{2}}}
 	ivs := []store.MetricMLInterval{{Key: "a", From: t0.Add(-5 * time.Hour), To: t0.Add(-4 * time.Hour)}, {Key: "a", From: t0.Add(-time.Hour), To: t0.Add(-50 * time.Minute)}}
-	if err := s.SaveMetricML(ctx, old, ivs, t0.Add(-60*time.Hour), t0.Add(-62*time.Hour)); err != nil {
+	if err := s.SaveMetricML(ctx, old, ivs, nil, t0.Add(-60*time.Hour), t0.Add(-62*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	ivs[1].To = t0.Add(-30 * time.Minute)
-	if err := s.SaveMetricML(ctx, []store.MetricMLSeries{{Key: "a", Data: []byte{3}}}, ivs[1:], t0, t0.Add(-2*time.Minute)); err != nil {
+	if err := s.SaveMetricML(ctx, []store.MetricMLSeries{{Key: "a", Data: []byte{3}}}, ivs[1:], nil, t0, t0.Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if through, ok, err := s.Cursor(ctx, store.CursorMetricML); err != nil || !ok || !through.Equal(t0.Add(-2*time.Minute)) {
@@ -574,6 +575,17 @@ func TestMetricML(t *testing.T) {
 	}
 	if _, left, _ := s.MetricML(ctx, t0.Add(-100*time.Hour), t0.Add(-100*time.Hour)); len(left) != 1 || !left[0].To.Equal(t0.Add(-30*time.Minute)) {
 		t.Errorf("intervals left %+v: want the newer one", left)
+	}
+	// c is let go, and a let go and back with a new state in the same save; their intervals stay till they're old.
+	both := []store.MetricMLSeries{{Key: "a", Data: []byte{4}}, {Key: "c", Data: []byte{5}}}
+	if err := s.SaveMetricML(ctx, both, nil, nil, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveMetricML(ctx, both[:1], nil, []string{"a", "c"}, t0.Add(time.Minute), t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if kept, left, _ := s.MetricML(ctx, t0.Add(-100*time.Hour), t0.Add(-100*time.Hour)); len(kept) != 1 || kept[0].Key != "a" || len(left) != 1 {
+		t.Errorf("after letting go of a and c: states %+v, intervals %+v; want a's new state alone, and the interval kept", kept, left)
 	}
 }
 

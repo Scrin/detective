@@ -22,6 +22,10 @@ type Live struct {
 	read time.Time
 	push *pusher
 	now  func() time.Time
+	// forgetAfter is how long a series may send nothing before it's let go, 0 for never; swept, when StepTo last
+	// looked.
+	forgetAfter time.Duration
+	swept       time.Time
 }
 
 // LiveOptions are how a Live takes its samples and raises signals.
@@ -37,6 +41,9 @@ type LiveOptions struct {
 	Now func() time.Time
 	// Backfill records the series made on their first pushed sample, for TakeNew.
 	Backfill bool
+	// ForgetAfter is how long a series may send nothing, while its source sends, before its models are let go
+	// (Detector.Forget); 0 keeps every series.
+	ForgetAfter time.Duration
 }
 
 // catchUp is the most an evaluation steps the tiers through after a pause: the newest of it.
@@ -47,11 +54,15 @@ func NewLive(o LiveOptions) (*Live, error) {
 	if o.Step <= 0 || o.Tiers == nil {
 		return nil, fmt.Errorf("metricml: live models need tiers and a step")
 	}
-	l := &Live{d: New(o.Config, o.Mapping, o.Types), step: o.Step, tiers: o.Tiers, push: newPusher(o.Push, o.Step, o.Types), now: o.Now}
+	l := &Live{
+		d: New(o.Config, o.Mapping, o.Types), step: o.Step, tiers: o.Tiers, push: newPusher(o.Push, o.Step, o.Types), now: o.Now,
+		forgetAfter: o.ForgetAfter,
+	}
 	if l.now == nil {
 		l.now = time.Now
 	}
 	l.d.recordNew = o.Backfill
+	l.d.clusterLabel = o.Push.ClusterLabel
 	return l, nil
 }
 
@@ -81,9 +92,14 @@ func (l *Live) Feed(batch []query.Series) {
 
 // StepTo steps the tiers to to, a step at a time since the last, on the models as they stand: the samples are fed as
 // they come, and the evaluation only raises the signals. The first steps only to; after a long pause it steps at
-// most catchUp, the newest.
+// most catchUp, the newest. Every forgetEvery, it lets go of the series silent for ForgetAfter while their source
+// sent.
 func (l *Live) StepTo(to time.Time) Result {
 	var res Result
+	if l.forgetAfter > 0 && to.Sub(l.swept) >= forgetEvery {
+		l.swept = to
+		res.Forgotten = l.d.Forget(l.forgetAfter)
+	}
 	end := to.Truncate(l.step)
 	if !end.After(l.read) {
 		return res
@@ -160,9 +176,10 @@ func (l *Live) FeedTo(ctx context.Context, src Ranger, selectors []string, to ti
 	return res, nil
 }
 
-// Result is one evaluation's signals.
+// Result is one evaluation's signals, and how many series it let go.
 type Result struct {
 	Opened, Closed []detect.Signal
+	Forgotten      int
 }
 
 // Wall returns display's LED wall now: its frame, and its layout when version isn't the current one. Its signals are
@@ -211,6 +228,9 @@ func (l *Live) Checkpoint(all bool) ([]Saved, []Ended) { return l.d.Checkpoint(a
 func (l *Live) Restore(saved []Saved, ended []Ended, through time.Time) int {
 	return l.d.Restore(saved, ended, through)
 }
+
+// Forgotten returns the keys of the series let go since the last call, to delete: see Detector.Forgotten.
+func (l *Live) Forgotten() []string { return l.d.Forgotten() }
 
 // Positions returns where every series stands, to save at a stop: see Detector.Positions.
 func (l *Live) Positions() []Position { return l.d.Positions() }

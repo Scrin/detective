@@ -169,6 +169,7 @@ func TestParseErrors(t *testing.T) {
 		{"a rule's bad regexp", "suppress: [{ name: x, template: 1, entity: { host: '=~(' }, action: quiet, until: 2026-12-31, reason: r }]\n", "x: entity.host"},
 		{"two rules of one name", "suppress: [{ name: x, template: 1, action: quiet, until: 2026-12-31, reason: r }, { name: x, template: 2, action: quiet, until: 2026-12-31, reason: r }]\n", "x: the name is used twice"},
 		{"intervals kept too briefly", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, keep_intervals: 1h }\n", "keep_intervals is 1h: keep at least 6h"},
+		{"series forgotten in an outage", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, forget_after: 30m }\n", "forget_after is 30m: give at least 1h"},
 		{"no failover", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, push: { failover: 0s } }\n", "push.failover must be positive"},
 		{"selectors, gone", "metricml: { enabled: true, selectors: ['{job=\"node\"}'] }\n", "metricml.selectors is gone: the learned models take every series pushed"},
 		{"warm_start, gone", "metricml: { enabled: true, warm_start: 54h }\n", "metricml.warm_start is gone: a start reads no history"},
@@ -187,19 +188,27 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-// The learned models' intervals stay 30 days unless the configuration says otherwise, and 0 keeps them for good.
+// The learned models' intervals stay 7 days, and their silent series a day, unless the configuration says
+// otherwise; 0 keeps them for good.
 func TestMetricMLKeepIntervals(t *testing.T) {
 	const base = "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true%s }\n"
 	for _, tc := range []struct {
-		extra string
-		want  time.Duration
-	}{{"", 7 * 24 * time.Hour}, {", keep_intervals: 30d", 30 * 24 * time.Hour}, {", keep_intervals: 0s", 0}} {
+		extra        string
+		keep, forget time.Duration
+	}{
+		{"", 7 * 24 * time.Hour, 24 * time.Hour},
+		{", keep_intervals: 30d, forget_after: 3d", 30 * 24 * time.Hour, 72 * time.Hour},
+		{", keep_intervals: 0s, forget_after: 0s", 0, 0},
+	} {
 		cfg, err := config.Parse([]byte(fmt.Sprintf(base, tc.extra)), ".")
 		if err != nil {
 			t.Fatalf("%q: %v", tc.extra, err)
 		}
-		if got := time.Duration(cfg.MetricML.KeepIntervals); got != tc.want {
-			t.Errorf("%q: keep_intervals %v, want %v", tc.extra, got, tc.want)
+		if got := time.Duration(cfg.MetricML.KeepIntervals); got != tc.keep {
+			t.Errorf("%q: keep_intervals %v, want %v", tc.extra, got, tc.keep)
+		}
+		if got := time.Duration(cfg.MetricML.ForgetAfter); got != tc.forget {
+			t.Errorf("%q: forget_after %v, want %v", tc.extra, got, tc.forget)
 		}
 	}
 }

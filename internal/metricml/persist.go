@@ -32,10 +32,12 @@ type Ended struct {
 }
 
 // Checkpoint returns the states of the series that changed since the last checkpoint, or of every series when all
-// is set, and the anomaly intervals that ended since; and forgets both, as saved.
+// is set, and the anomaly intervals that ended since, those of the series let go included; and forgets both, as
+// saved.
 func (d *Detector) Checkpoint(all bool) ([]Saved, []Ended) {
 	var saved []Saved
-	var ended []Ended
+	ended := d.goneEnded
+	d.goneEnded = nil
 	for _, s := range d.series {
 		if s.dirty || all {
 			saved = append(saved, Saved{Key: s.key, Data: s.encode()})

@@ -37,7 +37,14 @@ type MetricML struct {
 	// 0 keeps them for good. The default is the 7 days the page shows (webapi's seriesIntervalsFor): older ones serve
 	// nothing.
 	KeepIntervals model.Duration `yaml:"keep_intervals"`
+	// ForgetAfter is how long a series may send nothing, while the rest of its data comes, before its models are let
+	// go, with their memory and saved state; 0 keeps every series.
+	ForgetAfter model.Duration `yaml:"forget_after"`
 }
+
+// minForgetAfter is the shortest forget_after: longer than a scrape interval, an HA pair's failover and a short
+// outage, so only series that have gone are let go.
+const minForgetAfter = time.Hour
 
 // MetricMLPush is how the learned models take pushed series: the labels telling the replicas of an HA pair apart
 // (the replica's samples are taken from one replica of each cluster, and the replica label left out of the series, as
@@ -85,6 +92,7 @@ func DefaultMetricML() MetricML {
 		MaxCandidatesPerDay: 10,
 		Push:                MetricMLPush{MaxSeries: 20000, Failover: model.Duration(90 * time.Second)},
 		KeepIntervals:       model.Duration(7 * 24 * time.Hour),
+		ForgetAfter:         model.Duration(24 * time.Hour),
 	}
 }
 
@@ -152,6 +160,10 @@ func (m *MetricML) validate() error {
 	if m.KeepIntervals < 0 || m.KeepIntervals > 0 && time.Duration(m.KeepIntervals) < metricmlTrainWindow {
 		errs = append(errs, fmt.Errorf("keep_intervals is %s: keep at least 6h, the training window a restart restores "+
 			"intervals from, or 0 to keep them for good", m.KeepIntervals))
+	}
+	if m.ForgetAfter < 0 || m.ForgetAfter > 0 && time.Duration(m.ForgetAfter) < minForgetAfter {
+		errs = append(errs, fmt.Errorf("forget_after is %s: give at least 1h, so a series is let go only once it has gone, "+
+			"not in an outage, or 0 to keep every series", m.ForgetAfter))
 	}
 	return errors.Join(errs...)
 }

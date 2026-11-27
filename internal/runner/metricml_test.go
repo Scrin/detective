@@ -58,6 +58,7 @@ func newMLState(t *testing.T, t0, fault, fed time.Time, mc config.MetricML) (*ml
 		Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: inventory.NewMapping(config.Entities{Preset: "compose"}),
 		Tiers: metricml.NewTiers(rollupOf(mc.Join, time.Duration(mc.CloseAfter)), rollupOf(mc.Open, time.Duration(mc.CloseAfter)), mc.MaxCandidatesPerDay),
 		Push:  metricml.PushOptions{ClusterLabel: "zone", ReplicaLabel: "__replica__"}, Now: clock, Backfill: mc.Backfill > 0,
+		ForgetAfter: time.Duration(mc.ForgetAfter),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +170,7 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	var positions []metricml.Position
 	fail := false
 	var through time.Time
-	ml.save = func(_ context.Context, th time.Time, saved []metricml.Saved, ended []metricml.Ended) error {
+	ml.save = func(_ context.Context, th time.Time, saved []metricml.Saved, ended []metricml.Ended, _ []string) error {
 		calls = append(calls, [2]int{len(saved), len(ended)})
 		through = th
 		if fail {
@@ -213,6 +214,65 @@ func TestMetricMLCheckpoints(t *testing.T) {
 	}
 	if err := pushQueue(t, ml, t0, t0.Add(100*time.Hour), start.Add(12*time.Minute)); !errors.Is(err, server.ErrBusy) {
 		t.Errorf("a push after the stop: %v, want it refused as busy, for Prometheus to send again", err)
+	}
+}
+
+// TestMetricMLForgets: a series silent for metricml.forget_after while data comes is let go at an evaluation,
+// counted, and its saved state deleted at the next checkpoint, or the one after when that fails; a day without any
+// data lets go of nothing.
+func TestMetricMLForgets(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	start := t0.Add(50 * time.Hour)
+	ml, now := newMLState(t, t0, t0.Add(100*time.Hour), start, config.DefaultMetricML())
+	var forgets [][]string
+	fail := true
+	ml.save = func(_ context.Context, _ time.Time, _ []metricml.Saved, _ []metricml.Ended, forget []string) error {
+		forgets = append(forgets, forget)
+		if fail {
+			return errors.New("the store is down")
+		}
+		return nil
+	}
+	evaluate := func(at time.Time) {
+		*now = at
+		var res detect.Result
+		ml.evaluate(t.Context(), at, &res)
+	}
+	// Another series, h2, pushed every 10 minutes from from up to to.
+	push := func(from, to time.Time) {
+		for at := from; at.Before(to); at = at.Add(10 * time.Minute) {
+			*now = at
+			body := remotewrite.Encode(remotewrite.Request{Series: []remotewrite.Series{{
+				Labels:  []remotewrite.Label{{Name: "__name__", Value: "queue_depth"}, {Name: "host", Value: "h2"}, {Name: "job", Value: "app"}, {Name: "__replica__", Value: "a"}},
+				Samples: []remotewrite.Sample{{Value: 5, Timestamp: at.UnixMilli()}},
+			}}})
+			if err := ml.RemoteWrite(t.Context(), body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	evaluate(start.Add(25 * time.Hour))
+	if read(ml.m.forgotten) != 0 {
+		t.Fatalf("25 hours without any data: %v let go, want none", read(ml.m.forgotten))
+	}
+	back := start.Add(26 * time.Hour)
+	push(back, back.Add(23*time.Hour))
+	evaluate(back.Add(23 * time.Hour))
+	if read(ml.m.forgotten) != 0 {
+		t.Fatalf("silent for 23 hours of h2's data: %v let go, want none", read(ml.m.forgotten))
+	}
+	push(back.Add(23*time.Hour), back.Add(25*time.Hour))
+	evaluate(back.Add(25 * time.Hour))
+	key := "queue_depth,host=h1,job=app"
+	if read(ml.m.forgotten) != 1 || len(forgets) == 0 || !slices.Equal(forgets[len(forgets)-1], []string{key}) {
+		t.Fatalf("silent for 25 hours of h2's data: %v let go, deletes %v; want h1, its state deleted", read(ml.m.forgotten), forgets)
+	}
+	fail = false
+	n := len(forgets)
+	evaluate(back.Add(25*time.Hour + 10*time.Minute))
+	evaluate(back.Add(25*time.Hour + 20*time.Minute))
+	if len(forgets) != n+2 || !slices.Equal(forgets[n], []string{key}) || len(forgets[n+1]) != 0 {
+		t.Errorf("deletes after the failure %v: want the failed one tried again, then none", forgets[n:])
 	}
 }
 
