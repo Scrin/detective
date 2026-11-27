@@ -52,6 +52,10 @@ type Config struct {
 	Of   int
 	// RebaselineAfter is how long a series may be too anomalous to train before its new normal is learned.
 	RebaselineAfter time.Duration
+	// MaskFrom is how many models a series needs before its training leaves out the spans they found anomalous.
+	// Until then those spans are mostly what its few models haven't seen yet, not incidents: a lone first model
+	// trained on a quiet hour calls everything after it unusual, and leaving that out would keep it alone for a day.
+	MaskFrom int
 	// Workers is how many goroutines feed, score and train the series at once, each with its own share of them;
 	// 0 is one per CPU.
 	Workers int
@@ -67,7 +71,7 @@ func DefaultConfig() Config {
 		BitThreshold: 0.99, MinModels: 1,
 		LevelMargin: 0.5, LevelRelFloor: 0.02, LevelCountK: 2, LevelMinSpan: 24 * time.Hour,
 		Hits: 3, Of: 4,
-		RebaselineAfter: 24 * time.Hour,
+		RebaselineAfter: 24 * time.Hour, MaskFrom: 3,
 	}
 }
 

@@ -520,9 +520,9 @@ func (s *series) due(d *Detector, t time.Time) bool {
 	return time.Duration(ti-s.lastTrain) >= d.cfg.TrainEvery
 }
 
-// train fits a new model on the training window, leaving out the spans the series was anomalous in. When most of
-// the window was anomalous it keeps the old models, unless that has gone on for RebaselineAfter: then the new normal
-// is learned (absorbed), and the series stops being anomalous for it.
+// train fits a new model on the training window, leaving out the spans the series was anomalous in once it has
+// MaskFrom models. When most of the window was anomalous it keeps the old models, unless that has gone on for
+// RebaselineAfter: then the new normal is learned (absorbed), and the series stops being anomalous for it.
 func (s *series) train(d *Detector, t time.Time) {
 	cfg := &d.cfg
 	s.dirty = true
@@ -530,8 +530,9 @@ func (s *series) train(d *Detector, t time.Time) {
 		return
 	}
 	rebaseline := s.keptOld > 0 && time.Duration(s.keptOld)*cfg.TrainEvery >= cfg.RebaselineAfter
+	young := len(s.models) < cfg.MaskFrom
 	masked := func(t time.Time) bool {
-		if rebaseline {
+		if rebaseline || young {
 			return false
 		}
 		at := instantOf(t)

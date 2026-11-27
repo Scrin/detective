@@ -580,6 +580,44 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// TestYoungRingTrainsOnEverything: a series with fewer than MaskFrom models trains on its whole window though its
+// models found all of it anomalous, as that's mostly what they haven't seen yet; with MaskFrom models it leaves those
+// spans out, and keeps its old models when they're most of the window.
+func TestYoungRingTrainsOnEverything(t *testing.T) {
+	d := New(DefaultConfig(), compose(), nil)
+	ls := gauge("h1")
+	var pts []query.Point
+	for m := range 7 * 60 {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		pts = append(pts, query.Point{T: at, V: daily("h1", at)})
+	}
+	d.Ingest([]query.Series{{Labels: ls, Points: pts}})
+	s := d.series[labelKey(ls, "queue_depth")]
+	if len(s.models) == 0 {
+		t.Fatal("no model from 7 hours")
+	}
+	at := t0.Add(7 * time.Hour)
+	anomalousAll := func() {
+		s.state = hysteresis{anomalous: true, since: instantOf(t0)}
+		s.nextTry, s.keptOld = 0, 0
+	}
+
+	s.models = s.models[:1]
+	anomalousAll()
+	s.train(d, at)
+	if len(s.models) != 2 || s.keptOld != 0 {
+		t.Errorf("one model, its window all anomalous: %d models, kept old %d; want a second trained on it all", len(s.models), s.keptOld)
+	}
+	for len(s.models) < d.cfg.MaskFrom {
+		s.models = append(s.models, s.models[0])
+	}
+	anomalousAll()
+	s.train(d, at)
+	if len(s.models) != d.cfg.MaskFrom || s.keptOld != 1 {
+		t.Errorf("%d models, its window all anomalous: %d models, kept old %d; want the old ones kept", d.cfg.MaskFrom, len(s.models), s.keptOld)
+	}
+}
+
 // TestTiers: a family that meets the join conditions opens a join-only signal; once it also meets the open
 // conditions for their hold, the signal is sent again, promoted; past the daily cap, others stay join-only.
 func TestTiers(t *testing.T) {

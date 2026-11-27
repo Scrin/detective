@@ -482,17 +482,19 @@ isn't saved.
 
 A series new to Detective, one no start restored, such as one Prometheus has just been told to send, has its history
 read from the metrics store once, `metricml.backfill` of it, through the `prometheus` backend's connection. Its first
-pushed sample queues it, in the background, with a query for its metric family, `job` and `instance` that its
-neighbours queued meanwhile share. A query reads up to a day of the group's history, less for a large group, so a
-response holds at most some 500,000 points; the queries go one at a time, paced to `metricml.backfill_rate` points and
+pushed sample queues it, in the background, with a query for its metric family, `job` and `instance` that its neighbours
+queued meanwhile share. A query reads up to a day of the group's history, less for a large group, so a response holds at
+most some 500,000 points; the queries go one at a time, paced to `metricml.backfill_rate` points and
 `metricml.backfill_query_rate` queries a second, so a million new series at once are a steady trickle to the metrics
 store rather than a burst. The history trains models aside, as the pushes would have, and the series takes them, its
 training window and the time it was first seen, so it's scored from its next sample. Until then it learns from its
-pushes, as does a series the metrics store doesn't have, or has with nothing to learn from, such as a summary's
-quantile that is NaN throughout: scored once it has models of its own, about 70 minutes after its first sample, its
-ring full in two days. Either way the series is saved, so a restart within two days restores it rather than reading
-it again. A read that fails is tried again a minute later, then two, and up to half an hour apart. The reads count
-with Detective's others (`detective_queries_total{backend="prometheus"}`), as triage sees them.
+pushes, as does a series the metrics store doesn't have, or has with nothing to learn from, such as a summary's quantile
+that is NaN throughout: scored once it has models of its own, about 70 minutes after its first sample, its ring full in
+two days. Its first three models train on all it sent, as a young model finds much of what it hasn't seen yet unusual;
+from then on, training leaves out the spans the models found anomalous. Either way the series is saved, so a restart
+within two days restores it rather than reading it again. A read that fails is tried again a minute later, then two, and
+up to half an hour apart. The reads count with Detective's others (`detective_queries_total{backend="prometheus"}`), as
+triage sees them.
 
 The web UI's Metric ML page shows the models, and the Status page a card of their numbers. The Status page's problems
 say when push has taken nothing for 5 minutes, when the models take more than half the evaluation interval, when the
