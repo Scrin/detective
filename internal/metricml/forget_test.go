@@ -2,6 +2,7 @@ package metricml
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -121,20 +122,25 @@ func TestForgetBreaks(t *testing.T) {
 		t.Errorf("let go of %d series after 25 hours of h1's data, want h2", n)
 	}
 
-	// One HA cluster sends nothing while the other sends: its series aren't silent, until the cluster has sent nothing
-	// for as long as a series may: then it's gone, its series and its clock.
+	// One HA cluster sends nothing while the other sends: its series aren't silent, not even after a day, a site's
+	// outage; once the cluster has sent nothing for a week, it's gone, its series and its clock.
 	d = New(DefaultConfig(), compose(), nil)
 	d.clusterLabel = "zone"
 	a := map[string]string{"__name__": "queue_depth", "host": "h1", "job": "app", "zone": "z1"}
 	b := map[string]string{"__name__": "queue_depth", "host": "h2", "job": "app", "zone": "z2"}
-	feedAll(d, t0, t0.Add(25*time.Hour), until(a, "a", forever), until(b, "b", t0.Add(2*time.Hour)))
+	feedAll(d, t0, end, until(a, "a", forever), until(b, "b", t0.Add(2*time.Hour)))
 	if n := d.Forget(24 * time.Hour); n != 0 {
-		t.Errorf("let go of %d series of a cluster that sent nothing for 23 hours of the other's data, want none", n)
+		t.Errorf("let go of %d series of a cluster that sent nothing for 28 hours of the other's data, want none", n)
 	}
 	saved, _ := d.Checkpoint(true)
-	feedAll(d, t0.Add(25*time.Hour), end, until(a, "a", forever))
+	week := t0.Add(2*time.Hour + clusterGoneAfter)
+	feedAll(d, end, week.Add(-time.Hour), until(a, "a", forever))
+	if n := d.Forget(24 * time.Hour); n != 0 {
+		t.Errorf("let go of %d series of a cluster that sent nothing for a week less an hour, want none", n)
+	}
+	feedAll(d, week.Add(-time.Hour), week.Add(time.Hour), until(a, "a", forever))
 	if n := d.Forget(24 * time.Hour); n != 1 || d.series[key(a)] == nil || d.series[key(b)] != nil || d.clocks["z2"] != nil {
-		t.Errorf("let go of %d series after z2 sent nothing for 28 hours of z1's data, z2's clock %v; want h2, and the clock gone", n, d.clocks["z2"])
+		t.Errorf("let go of %d series after z2 sent nothing for a week of z1's data, z2's clock %v; want h2, and the clock gone", n, d.clocks["z2"])
 	}
 
 	// A series a restart restored, which hasn't sent since, is let go once others have sent long enough after the
@@ -186,6 +192,26 @@ func TestMakeRoom(t *testing.T) {
 	// h29 last sent 10 minutes ago and stays, with the senders, over the limit; h21 to h28 are let go.
 	if n := d.MakeRoom(5); n != 8 || len(d.series) != 11 || d.series[key(gauge("h29"))] == nil {
 		t.Errorf("limit 5: let go of %d, %d left; want 8, the senders and h29, quiet under 15 minutes, left", n, len(d.series))
+	}
+}
+
+// TestDropClocks: a source's clock goes once none of its series are left, whether let go for room or never made, as
+// a family the models skip, so sources that send once don't pile up.
+func TestDropClocks(t *testing.T) {
+	d := New(DefaultConfig(), compose(), nil)
+	d.clusterLabel = "zone"
+	z1 := map[string]string{"__name__": "queue_depth", "host": "h1", "job": "app", "zone": "z1"}
+	z3 := map[string]string{"__name__": "queue_depth", "host": "h3", "job": "app", "zone": "z3"}
+	z4 := map[string]string{"__name__": "http_request_duration_seconds_bucket", "le": "1", "host": "h4", "job": "app", "zone": "z4"}
+	feedAll(d, t0, t0.Add(time.Hour), until(z1, "z1", forever), until(z3, "z3", t0.Add(time.Minute)), until(z4, "z4", t0.Add(time.Minute)))
+	if d.clocks["z3"] == nil || d.clocks["z4"] == nil {
+		t.Fatalf("clocks %v: want z3's and z4's while their series are new", slices.Collect(maps.Keys(d.clocks)))
+	}
+	if n := d.MakeRoom(1); n != 1 || d.series[key(z3)] != nil {
+		t.Fatalf("limit 1: let go of %d, want z3's series", n)
+	}
+	if got := slices.Sorted(maps.Keys(d.clocks)); !slices.Equal(got, []string{"z1"}) {
+		t.Errorf("clocks %v, want z1's alone", got)
 	}
 }
 

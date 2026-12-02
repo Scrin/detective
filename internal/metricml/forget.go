@@ -14,14 +14,21 @@ import (
 // Silence counts only while data comes: a series is let go once it has sent nothing while its source went on sending
 // for ForgetAfter. A break in the data, when Detective is stopped or Prometheus can't send, isn't silence: otherwise
 // a day's outage would let go of every series at once, and then read all their history again. A break in one HA
-// cluster's data isn't silence for its series either, until the cluster itself has sent nothing for ForgetAfter
-// while the rest sent: then it's gone, as a cluster shut down is, and all its series with it.
+// cluster's data isn't silence for its series either, until the cluster itself has sent nothing for clusterGoneAfter
+// while the rest sent: then it's gone, as a cluster shut down is, and all its series with it. That's longer than a
+// series' ForgetAfter, as series with no history in the metrics store, which only learn from their pushes, would take
+// days to learn again after a site's day-long outage.
 //
 // The models hold at most as many series as the push takes (MakeRoom): series that each send a while and then never
-// again would otherwise fill them faster than ForgetAfter empties them.
+// again would otherwise fill them faster than ForgetAfter empties them. A source's clock goes once none of its series
+// are left, so sources that send once don't pile up either.
 
 // forgetEvery is how often Live looks for series silent long enough to let go.
 const forgetEvery = 10 * time.Minute
+
+// clusterGoneAfter is how long an HA cluster may send nothing, while the rest of the data comes, before it's gone,
+// with all its series, when that's longer than ForgetAfter.
+const clusterGoneAfter = 7 * 24 * time.Hour
 
 // breakAfter is the longest a source may send nothing and still be sending: longer than any scrape interval and
 // remote_write's batching. A longer gap is a break, which no series' silence counts.
@@ -101,22 +108,34 @@ func (d *Detector) quiet(key string) time.Duration {
 func seconds(d time.Duration) uint32 { return uint32(min(d/time.Second, math.MaxUint32)) } //nolint:gosec // capped above
 
 // Forget lets go of the series that have sent nothing for after while their source was sending, and those of sources
-// that have sent nothing for after while the rest did, whose clocks go too: their models, their place on the wall and
-// their saved state, which Forgotten names for the next checkpoint to delete. A series that was anomalous when it went
-// silent has its span end at its last scored sample, saved with the next checkpoint's. What the series counted stays
-// in the totals. It returns how many it let go.
+// that have sent nothing for clusterGoneAfter, or after if longer, while the rest did: their models, their place on
+// the wall and their saved state, which Forgotten names for the next checkpoint to delete. A series that was anomalous
+// when it went silent has its span end at its last scored sample, saved with the next checkpoint's. What the series
+// counted stays in the totals. The clocks of sources with no series left go. It returns how many it let go.
 func (d *Detector) Forget(after time.Duration) int {
 	gone := map[string]bool{}
 	for k := range d.clocks {
-		if d.quiet(k) >= after {
+		if d.quiet(k) >= max(after, clusterGoneAfter) {
 			gone[k] = true
 		}
 	}
 	n := d.letGoWhere(func(s *series) bool { return gone[d.sourceOf(s)] || d.silence(s) >= after })
-	for k := range gone {
-		delete(d.clocks, k)
-	}
+	d.dropClocks()
 	return n
+}
+
+// dropClocks lets go of the clocks of sources none of whose series are left: those let go, or never made, as a
+// family the models skip. One that sends again starts a clock anew, as its series are new.
+func (d *Detector) dropClocks() {
+	used := map[string]bool{}
+	for _, s := range d.series {
+		used[d.sourceOf(s)] = true
+	}
+	for k := range d.clocks {
+		if !used[k] {
+			delete(d.clocks, k)
+		}
+	}
 }
 
 // roomFor is how many series MakeRoom leaves of limit, so a churn of new series doesn't make room again at every step.
@@ -146,7 +165,11 @@ func (d *Detector) MakeRoom(limit int) int {
 	for _, q := range qs[:min(len(qs), len(d.series)-roomFor(limit))] {
 		drop[q.s] = true
 	}
-	return d.letGoWhere(func(s *series) bool { return drop[s] })
+	n := d.letGoWhere(func(s *series) bool { return drop[s] })
+	if n > 0 {
+		d.dropClocks()
+	}
+	return n
 }
 
 // letGoWhere lets go of the series gone says are, and returns how many.
