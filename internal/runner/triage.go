@@ -17,7 +17,6 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
-	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
 	"github.com/Scrin/detective/internal/store"
@@ -79,11 +78,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	client.Log = r.logs.llm
 	client.Observe = r.m.observeLLM
 	client.Paced = r.m.paced
-	red, err := redact.ForConfig(cfg)
-	if err != nil {
-		return err
-	}
-	red.Counted = func(mask string) { r.m.redactions.WithLabelValues(mask).Inc() }
+	red := r.red
 	card := ""
 	if cfg.SystemCard != "" {
 		b, err := os.ReadFile(cfg.SystemCard)

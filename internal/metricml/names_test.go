@@ -67,3 +67,21 @@ func TestPushInvalidName(t *testing.T) {
 		t.Errorf("counts %+v, batch %v: want 5 invalid, the dotted one taken", c.Samples, b)
 	}
 }
+
+// TestOnSeries: the labels of each series the models make, and each they restore, are told once.
+func TestOnSeries(t *testing.T) {
+	var told []map[string]string
+	d := New(DefaultConfig(), compose(), nil)
+	d.onSeries = func(m map[string]string) { told = append(told, m) }
+	feedAll(d, t0, t0.Add(3*time.Minute), until(gauge("h1"), "h1", forever))
+	if len(told) != 1 || told[0]["host"] != "h1" || told[0]["job"] != "app" {
+		t.Fatalf("told %v, want h1's labels once", told)
+	}
+	saved, _ := d.Checkpoint(true)
+	r := New(DefaultConfig(), compose(), nil)
+	r.onSeries = d.onSeries
+	r.Restore(saved, nil, t0.Add(3*time.Minute))
+	if len(told) != 2 || told[1]["host"] != "h1" {
+		t.Errorf("told %v, want h1's labels again on restoring it", told)
+	}
+}

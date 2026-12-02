@@ -45,6 +45,9 @@ type LiveOptions struct {
 	// ForgetAfter is how long a series may send nothing, while its source sends, before its models are let go
 	// (Detector.Forget); 0 keeps every series.
 	ForgetAfter time.Duration
+	// OnSeries, when set, is told the labels of each series the models make or restore, under their lock: for the
+	// redactor to learn the masked labels' values, say. It must be quick.
+	OnSeries func(labels map[string]string)
 }
 
 // catchUp is the most an evaluation steps the tiers through after a pause: the newest of it.
@@ -64,6 +67,7 @@ func NewLive(o LiveOptions) (*Live, error) {
 	}
 	l.d.recordNew = o.Backfill
 	l.d.clusterLabel = o.Push.ClusterLabel
+	l.d.onSeries = o.OnSeries
 	return l, nil
 }
 

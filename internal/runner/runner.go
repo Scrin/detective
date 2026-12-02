@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +34,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/memlimit"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/server"
 	"github.com/Scrin/detective/internal/source/grafana"
 	"github.com/Scrin/detective/internal/source/loki"
@@ -82,6 +86,7 @@ type Runner struct {
 	notifier *finding.Notifier
 	sources  detect.Sources
 	logsQ    *query.Logs
+	metricsQ *query.Metrics
 	// metricml is the learned models of metric series, when the configuration turns them on; api, what /api
 	// serves, which their displays are set on.
 	metricml *mlState
@@ -121,6 +126,9 @@ type Runner struct {
 	amPosts     map[string]lastPost
 	// recheckedAt is when the skipped signals were last checked again.
 	recheckedAt time.Time
+	// red masks what goes to the LLM, with the LLM only; learnedAt is when it last read the masked labels' values.
+	red       *redact.Redactor
+	learnedAt time.Time
 
 	// annotated holds each open candidate's annotation and how many signals it showed.
 	annotated map[string]annotated
@@ -489,7 +497,14 @@ func (r *Runner) setup(ctx context.Context) error {
 		sources.Logs = logsQ
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
-	r.sources, r.logsQ = sources, logsQ
+	r.sources, r.logsQ, r.metricsQ = sources, logsQ, metricsQ
+	if cfg.LLM != nil {
+		// Made before the learned models start, so it learns the masked labels' values of the series they restore.
+		if r.red, err = redact.ForConfig(cfg); err != nil {
+			return fmt.Errorf("redact: %w", err)
+		}
+		r.red.Counted = func(mask string) { r.m.redactions.WithLabelValues(mask).Inc() }
+	}
 
 	now := r.clk.Now()
 	scrape := detect.ScrapeInterval(ctx, metricsQ, now)
@@ -659,6 +674,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	defer span.End()
 	r.classify(ctx)
 	r.recheckSkipped(ctx)
+	r.learnMasked(ctx)
 	res := r.engine.Evaluate(ctx, from, to)
 	if r.intake != nil {
 		lr := r.intake.Evaluate(ctx, from, to)
@@ -921,6 +937,68 @@ func (r *Runner) recheckSkipped(ctx context.Context) {
 	}
 	span.SetAttributes(attribute.Int("detective.watched", len(back)))
 	r.update(func(s *Status) { s.Signals, s.Skipped = r.engine.Names(), r.skipped })
+}
+
+// learnEvery is how often the masked labels' values are read from the metrics store and Loki, for the redactor to
+// mask wherever they're written; learnSpan, how far back the series they're read from reach.
+const (
+	learnEvery = time.Hour
+	learnSpan  = 24 * time.Hour
+)
+
+// learnMasked reads the values of the labels mask_labels names, in the jobs it names, from the metrics store and Loki
+// when it's time, for the redactor to mask them wherever they're written, not only beside their label's name. The
+// learned models' series teach it theirs as they come (learnSeries).
+func (r *Runner) learnMasked(ctx context.Context) {
+	jobs := r.cfg.Redact.LabelJobs()
+	if r.red == nil || len(jobs) == 0 {
+		return
+	}
+	defer func() {
+		for label, n := range r.red.Known() {
+			r.m.knownValues.WithLabelValues(label).Set(float64(n))
+		}
+	}()
+	now := r.clk.Now()
+	if !r.learnedAt.IsZero() && now.Sub(r.learnedAt) < learnEvery {
+		return
+	}
+	r.learnedAt = now
+	ctx, span := tracing.Start(ctx, "learn masked values")
+	defer span.End()
+	for _, label := range slices.Sorted(maps.Keys(jobs)) {
+		var matchers []string
+		selector := ""
+		if js := jobs[label]; len(js) > 0 {
+			alt := make([]string, len(js))
+			for i, j := range js {
+				alt[i] = regexp.QuoteMeta(j)
+			}
+			selector = "{job=~" + strconv.Quote(strings.Join(alt, "|")) + "}"
+			matchers = append(matchers, selector)
+		}
+		n := 0
+		vs, err := r.metricsQ.LabelValues(ctx, label, matchers, now.Add(-learnSpan), now)
+		if err != nil {
+			r.log.WarnContext(ctx, "masked values unread", "label", label, "backend", query.BackendPrometheus, "err", err)
+		}
+		n += r.red.Learn(label, vs...)
+		if r.logsQ != nil {
+			vs, err := r.logsQ.LabelValues(ctx, label, selector, now.Add(-learnSpan), now)
+			if err != nil {
+				r.log.WarnContext(ctx, "masked values unread", "label", label, "backend", query.BackendLoki, "err", err)
+			}
+			n += r.red.Learn(label, vs...)
+		}
+		r.log.DebugContext(ctx, "masked values learnt", "label", label, "new", n, "known", r.red.Known()[label])
+	}
+}
+
+// learnSeries has the redactor learn the masked labels' values of a series the learned models make or restore.
+func (r *Runner) learnSeries(labels map[string]string) {
+	if r.red != nil {
+		r.red.LearnLabels(labels)
+	}
 }
 
 // storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.

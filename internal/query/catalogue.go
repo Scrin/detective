@@ -47,6 +47,29 @@ func (m *Metrics) Names(ctx context.Context, matchers []string, start, end time.
 	return out, nil
 }
 
+// LabelValues returns the values label has in the series that match any of matchers between start and end; in every
+// series when there are no matchers.
+func (m *Metrics) LabelValues(ctx context.Context, label string, matchers []string, start, end time.Time) ([]string, error) {
+	api, ok := m.api.(CatalogueQuerier)
+	if !ok {
+		return nil, errNoCatalogue
+	}
+	var vs model.LabelValues
+	err := m.once(ctx, "label_values", label+" "+strings.Join(matchers, " or "), start, end, func(ctx context.Context) (int, error) {
+		var err error
+		vs, _, _, err = api.LabelValues(ctx, label, matchers, start, end)
+		return len(vs), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, string(v))
+	}
+	return out, nil
+}
+
 // SeriesLabels returns the labels, the metric name among them, of up to ListLimit series that match any of matchers
 // between start and end, and whether there were more.
 func (m *Metrics) SeriesLabels(ctx context.Context, matchers []string, start, end time.Time) ([]map[string]string, bool, error) {

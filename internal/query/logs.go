@@ -29,6 +29,11 @@ type LokiQuerier interface {
 	Logs(ctx context.Context, query string, start, end time.Time, limit int) ([]loki.Stream, error)
 }
 
+// LokiLabeller is the part of Loki's client that lists a label's values.
+type LokiLabeller interface {
+	LabelValues(ctx context.Context, name, query string, start, end time.Time) ([]string, error)
+}
+
 // Logs runs LogQL one query at a time, because a wide Loki query fans out into many subqueries on the server.
 type Logs struct {
 	api LokiQuerier
@@ -62,6 +67,27 @@ const (
 func NewLogs(api LokiQuerier) *Logs {
 	// Six-hour chunks: a day of a busy scope's log volume can outrun a 30-second timeout.
 	return &Logs{api: api, sem: make(chan struct{}, 1), MaxSpan: 6 * time.Hour, PageSize: 5000, PageBytes: 1 << 20}
+}
+
+// LabelValues returns the values label has in the streams that match selector between start and end; in every stream
+// when it's "".
+func (l *Logs) LabelValues(ctx context.Context, label, selector string, start, end time.Time) ([]string, error) {
+	api, ok := l.api.(LokiLabeller)
+	if !ok {
+		return nil, errors.New("this log source can't list a label's values")
+	}
+	if err := l.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer l.release()
+	q := label + " " + selector
+	sctx, span := startSpan(ctx, BackendLoki, "label_values", q, start, end, 0)
+	started := time.Now()
+	vs, err := api.LabelValues(sctx, label, selector, start, end)
+	l.Observe.observe(sctx, BackendLoki, "label_values", started, len(vs), err)
+	endSpan(span, len(vs), err)
+	logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "label_values", query: q, start: start, end: end, took: time.Since(started), results: len(vs), err: err})
+	return vs, err
 }
 
 func (l *Logs) acquire(ctx context.Context) error {

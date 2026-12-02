@@ -102,6 +102,7 @@ type metrics struct {
 	evidenceMissing    *prometheus.CounterVec
 	packBytes          prometheus.Histogram
 	redactions         *prometheus.CounterVec
+	knownValues        *prometheus.GaugeVec
 	rejudgeChanges     *prometheus.CounterVec
 	llmErrors          *prometheus.CounterVec
 	llmPacing          *prometheus.HistogramVec
@@ -293,6 +294,9 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		redactions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_redactions_total", Help: "Values masked before text went to the LLM, by mask: secret, ip, email, url or a configured pattern's name.",
 		}, []string{"mask"}),
+		knownValues: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "detective_redact_known_values", Help: "Values of each label in redact.mask_labels learnt, which are masked wherever they're written.",
+		}, []string{"label"}),
 		rejudgeChanges: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_rejudgement_changes_total", Help: "Judgements again that switched whether the finding notifies, from and to: notify or quiet.",
 		}, []string{"from", "to"}),
@@ -369,7 +373,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	for _, c := range []prometheus.Collector{
 		m.signalsClosed, m.heldBack, m.signalSeries, m.signalSeconds, m.seriesEvents, m.logReads, m.logReadLag, m.logTruncated,
 		m.templatesCreated, m.classified, m.fellBack, m.unclassifiedOldest, m.signatures, m.lokiHalved, m.links, m.linksRefused, m.candidateSignals,
-		m.resumed, m.triageWait, m.triageSeconds, m.evidenceItems, m.evidenceMissing, m.packBytes, m.redactions, m.rejudgeChanges,
+		m.resumed, m.triageWait, m.triageSeconds, m.evidenceItems, m.evidenceMissing, m.packBytes, m.redactions, m.knownValues, m.rejudgeChanges,
 		m.llmErrors, m.llmPacing, m.amPosts, m.storeBytes, m.storeRows, m.snapshotBytes, m.storeSeconds,
 	} {
 		f(c)

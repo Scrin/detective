@@ -149,7 +149,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
-		ForgetAfter: time.Duration(mc.ForgetAfter),
+		ForgetAfter: time.Duration(mc.ForgetAfter), OnSeries: r.learnSeries,
 		Push: metricml.PushOptions{
 			ClusterLabel: mc.Push.ClusterLabel, ReplicaLabel: mc.Push.ReplicaLabel, Failover: time.Duration(mc.Push.Failover), MaxSeries: mc.Push.MaxSeries,
 		},

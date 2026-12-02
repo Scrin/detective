@@ -77,6 +77,7 @@ type Redactor struct {
 	key    []byte
 	masks  []Mask
 	labels *labelMask
+	known  knownValues
 	ip     bool
 	email  bool
 	url    bool
@@ -167,8 +168,10 @@ func (r *Redactor) String(s string) string {
 	if r == nil {
 		return s
 	}
-	// Label values go first, each whole, though one may hold an address or match a pattern of the user's.
+	// Label values go first, each whole, though one may hold an address or match a pattern of the user's: those
+	// learnt wherever they're written, then any beside their label's name.
 	if r.labels != nil {
+		s = r.maskKnown(s)
 		s = r.labels.mask(s, r.placeholder)
 	}
 	// The user's patterns go next: one such as a Matrix ID can contain a host name or address of its own.

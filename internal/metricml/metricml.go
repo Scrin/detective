@@ -114,6 +114,8 @@ type Detector struct {
 	clusterLabel string
 	clocks       map[string]*dataClock
 	all          dataClock
+	// onSeries, when set, is told the labels of each series made or restored.
+	onSeries func(labels map[string]string)
 }
 
 // New returns a detector. types are the metric families' types from the metrics store's metadata (counter, gauge,
@@ -278,6 +280,9 @@ func (d *Detector) lookup(raw map[string]string, family string, kind Kind, point
 // place resolves s's entity from its labels m, and puts it in the shard of its entity and family; and starts its
 // silence on its source's data clock.
 func (d *Detector) place(s *series, m map[string]string) {
+	if d.onSeries != nil {
+		d.onSeries(m)
+	}
 	s.activeAt = seconds(d.clockOf(m).active)
 	e := d.mapping.Resolve(inventory.SourceMetrics, m)
 	s.entity = unique.Make(e)
