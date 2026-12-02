@@ -22,10 +22,19 @@ const (
 	PushOverCap      = "over_cap"      // a new series over max_series
 	PushUnsupported  = "unsupported"   // native histograms and exemplars
 	PushUnpaired     = "unpaired"      // a _sum or _count whose other half of the step didn't come
+	PushOutOfBounds  = "out_of_bounds" // more than pushAhead after the request or pushBehind before it
 )
 
 // PushResults are every push result, for counters to start at 0.
-var PushResults = []string{PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired}
+var PushResults = []string{PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired, PushOutOfBounds}
+
+// pushAhead and pushBehind bound a pushed sample's time around the request's: Prometheus sends samples as it scrapes
+// them, or from its WAL after an outage, hours old at most. A time far outside, such as a clock gone wrong or
+// microseconds sent as milliseconds, would put a series' window and its forgetting out of step with everything else.
+const (
+	pushAhead  = 10 * time.Minute
+	pushBehind = 24 * time.Hour
+)
 
 // PushOptions are how pushed series are taken: every series pushed is, up to MaxSeries; the labels telling HA
 // replicas apart, so only one replica of each cluster is taken, the replica label left out of a series' identity, as
@@ -130,11 +139,8 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 	var c PushCounts
 	var batch []entry
 	p.sweep(now)
+	c.add(PushUnsupported, req.Histograms+req.Exemplars)
 	for _, rs := range req.Series {
-		c.add(PushUnsupported, rs.Histograms+rs.Exemplars)
-		if len(rs.Samples) == 0 {
-			continue
-		}
 		if !p.fromElected(now, rs.Labels, &c) {
 			c.add(PushOtherReplica, len(rs.Samples))
 			continue
@@ -153,6 +159,10 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 		last := st.last
 		var points []query.Point
 		for _, s := range rs.Samples {
+			if at := time.UnixMilli(s.Timestamp); at.After(now.Add(pushAhead)) || at.Before(now.Add(-pushBehind)) {
+				c.add(PushOutOfBounds, 1)
+				continue
+			}
 			if remotewrite.IsStale(s.Value) {
 				c.add(PushStale, 1)
 				continue

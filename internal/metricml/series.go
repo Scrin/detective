@@ -34,7 +34,13 @@ func (w *window) push(t time.Time, x float64, from time.Time) {
 	span := t.Sub(from)
 	if w.used > 0 {
 		if gap := t.Sub(w.first); w.step == 0 || gap%w.step != 0 {
-			w.layout(gcd(w.step, gap), span)
+			// Times are whole seconds, so a step under one means a gap that isn't, as only a time past what a
+			// Duration holds gives: start the ring again at t rather than lay it out at a step no window could hold.
+			if step := gcd(w.step, gap); step >= time.Second {
+				w.layout(step, span)
+			} else {
+				w.reset()
+			}
 		}
 	}
 	w.add(t, x)

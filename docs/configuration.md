@@ -469,8 +469,11 @@ waits a few seconds for its `_count` of the same scrape, which Prometheus sends 
 mean. Signals step once an evaluation, at the newest step. Of each cluster, one replica's samples are taken; once it
 has been silent for longer than `metricml.push.failover`, the next replica to send is taken instead, and what that one
 sent in the meantime is lost, as in the metrics store's HA deduplication. Requests are `remote_write` 1.0
-(Prometheus's default), up to 10 MB as sent; two decode at once, and others wait, then get a 503, which Prometheus
-sends again; so does a request while Detective starts or stops. A request when the learned models are off gets a 404,
+(Prometheus's default), up to 10 MB as sent and 64 MB decoded, 100,000 series with samples, 500,000 samples and 256
+labels a series; a larger one gets a 413, which Prometheus doesn't send again: lower `max_samples_per_send` in its
+`queue_config`. Two decode at once, and others wait, then get a 503, which Prometheus sends again; so does a request
+while Detective starts or stops. A sample more than 10 minutes after the request or a day before it is left out,
+counted as `out_of_bounds`: a clock gone wrong, or a sender writing times in another unit. A request when the learned models are off gets a 404,
 which Prometheus doesn't send again. Native histograms and exemplars aren't used; metric metadata is read once at a
 start, to type the series.
 

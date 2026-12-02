@@ -73,6 +73,54 @@ func TestDecodeRefuses(t *testing.T) {
 	}
 }
 
+// TestDecodeEmptyAndLimits: series without samples are counted, with the histograms and exemplars a request carried,
+// and cost no memory: once, 1.5 MB of them decoded to 2 GB. A request past the series, sample or label limits is
+// refused as too large.
+func TestDecodeEmptyAndLimits(t *testing.T) {
+	req := Request{Series: []Series{{Labels: []Label{{"__name__", "up"}}, Samples: []Sample{{Value: 1, Timestamp: 1}}}}}
+	for range 200_000 {
+		req.Series = append(req.Series, Series{})
+	}
+	body := Encode(req)
+	var got Request
+	allocs := testing.AllocsPerRun(1, func() {
+		var err error
+		if got, _, err = Decode(body, 64<<20); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(got.Series) != 1 || got.Empty != 200_000 || allocs > 100 {
+		t.Errorf("%d series kept, %d empty, %v allocations; want the one with a sample, 200,000 empty, and few allocations", len(got.Series), got.Empty, allocs)
+	}
+
+	one := func(labels, samples int) Series {
+		s := Series{}
+		for i := range labels {
+			s.Labels = append(s.Labels, Label{Name: "l" + string(rune('a'+i%26)) + string(rune('a'+i/26%26)), Value: "v"})
+		}
+		for i := range samples {
+			s.Samples = append(s.Samples, Sample{Value: 1, Timestamp: int64(i)})
+		}
+		return s
+	}
+	many := Request{}
+	for range MaxSeries + 1 {
+		many.Series = append(many.Series, one(1, 1))
+	}
+	for name, r := range map[string]Request{
+		"too many series":  many,
+		"too many samples": {Series: []Series{one(1, MaxSamples+1)}},
+		"too many labels":  {Series: []Series{one(MaxLabels+1, 1)}},
+	} {
+		if _, _, err := Decode(Encode(r), 64<<20); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%s: %v, want too large", name, err)
+		}
+	}
+	if _, _, err := Decode(Encode(Request{Series: []Series{one(MaxLabels, 1000)}}), 64<<20); err != nil {
+		t.Errorf("at the limits: %v", err)
+	}
+}
+
 // FuzzDecode: whatever arrives, Decode returns a request or one of its errors, never panics, and never decodes past
 // its limit.
 func FuzzDecode(f *testing.F) {

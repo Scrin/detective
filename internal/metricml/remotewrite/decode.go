@@ -10,20 +10,31 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// Request is one remote_write request: its series, and the metadata entries it carried, counted.
+// Request is one remote_write request: its series that carry samples, and what it carried that isn't read, counted:
+// native histogram samples, exemplars, metadata entries, and series without samples, which aren't kept.
 type Request struct {
-	Series   []Series
-	Metadata int
-}
-
-// Series is one series of a request: its labels, its samples in the order sent, and how many native histogram
-// samples and exemplars it carried, which aren't read.
-type Series struct {
-	Labels     []Label
-	Samples    []Sample
+	Series     []Series
 	Histograms int
 	Exemplars  int
+	Metadata   int
+	Empty      int
 }
+
+// Series is one series of a request: its labels, and its samples in the order sent.
+type Series struct {
+	Labels  []Label
+	Samples []Sample
+}
+
+// The most one request may hold, past which Decode refuses it with ErrTooLarge: far more than Prometheus sends
+// (max_samples_per_send is 2,000 by default), and little enough memory once decoded. The byte limit alone doesn't
+// bound that, as a message of a few bytes decodes to a struct of tens.
+const (
+	MaxSeries  = 100_000
+	MaxSamples = 500_000
+	// MaxLabels is a series' labels.
+	MaxLabels = 256
+)
 
 // Label is a label of a series.
 type Label struct{ Name, Value string }
@@ -104,12 +115,33 @@ func fields(b []byte, f func(num protowire.Number, typ protowire.Type, v []byte,
 	return nil
 }
 
+// decodeRequest reads a WriteRequest. Each series is counted first, which allocates nothing, so one without samples
+// costs no memory and one past the limits is refused before it's built.
 func decodeRequest(b []byte) (Request, error) {
 	var req Request
+	samples := 0
 	err := fields(b, func(num protowire.Number, typ protowire.Type, v []byte, _ uint64) error {
 		switch {
 		case num == fieldTimeseries && typ == protowire.BytesType:
-			s, err := decodeSeries(v)
+			n, err := countSeries(v)
+			if err != nil {
+				return err
+			}
+			req.Histograms += n.histograms
+			req.Exemplars += n.exemplars
+			switch {
+			case n.samples == 0:
+				req.Empty++
+				return nil
+			case n.labels > MaxLabels:
+				return fmt.Errorf("%w: a series with %d labels, more than %d", ErrTooLarge, n.labels, MaxLabels)
+			case len(req.Series) == MaxSeries:
+				return fmt.Errorf("%w: more than %d series with samples in one request", ErrTooLarge, MaxSeries)
+			case samples+n.samples > MaxSamples:
+				return fmt.Errorf("%w: more than %d samples in one request", ErrTooLarge, MaxSamples)
+			}
+			samples += n.samples
+			s, err := decodeSeries(v, n)
 			if err != nil {
 				return err
 			}
@@ -122,8 +154,33 @@ func decodeRequest(b []byte) (Request, error) {
 	return req, err
 }
 
-func decodeSeries(b []byte) (Series, error) {
-	var s Series
+// counts are how many of each field a series holds.
+type counts struct{ labels, samples, histograms, exemplars int }
+
+func countSeries(b []byte) (counts, error) {
+	var n counts
+	err := fields(b, func(num protowire.Number, typ protowire.Type, _ []byte, _ uint64) error {
+		if typ != protowire.BytesType {
+			return nil
+		}
+		switch num {
+		case fieldLabels:
+			n.labels++
+		case fieldSamples:
+			n.samples++
+		case fieldExemplars:
+			n.exemplars++
+		case fieldHistograms:
+			n.histograms++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// decodeSeries reads a series' labels and samples, n counting them.
+func decodeSeries(b []byte, n counts) (Series, error) {
+	s := Series{Labels: make([]Label, 0, n.labels), Samples: make([]Sample, 0, n.samples)}
 	err := fields(b, func(num protowire.Number, typ protowire.Type, v []byte, _ uint64) error {
 		if typ != protowire.BytesType {
 			return nil
@@ -141,10 +198,6 @@ func decodeSeries(b []byte) (Series, error) {
 				return err
 			}
 			s.Samples = append(s.Samples, x)
-		case fieldExemplars:
-			s.Exemplars++
-		case fieldHistograms:
-			s.Histograms++
 		}
 		return nil
 	})

@@ -44,8 +44,7 @@ func TestPushTakes(t *testing.T) {
 		rw(labels("h1", "b"), at(scraped, 1)),
 		rw(labels("h2", "a"), at(scraped, 2), at(scraped.Add(10*time.Second), 3), at(scraped.Add(-time.Minute), 4)),
 		rw(labels("h3", "a"), at(scraped, 6)),
-		{Labels: rw(labels("h1", "a")).Labels, Histograms: 2, Exemplars: 1},
-	}})
+	}, Histograms: 2, Exemplars: 1})
 	want := map[string]int{PushAccepted: 2, PushOtherReplica: 1, PushDuplicate: 1, PushOutOfOrder: 1, PushOverCap: 1, PushUnsupported: 3}
 	if !equalCounts(c.Samples, want) || c.Failovers != 0 {
 		t.Errorf("counts %+v, want %+v", c, want)
