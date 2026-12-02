@@ -343,6 +343,28 @@ func TestWebUIAccess(t *testing.T) {
 	}
 }
 
+// TestPushAccess: push is protected by server.auth or client certificates, and open without either.
+func TestPushAccess(t *testing.T) {
+	bearer := &config.ServerAuth{BearerTokenFile: "token"}
+	certs := &config.ServerTLS{CertFile: "c", KeyFile: "k", ClientCAFile: "ca"}
+	for _, tc := range []struct {
+		server config.Server
+		want   string
+		ok     bool
+	}{
+		{config.Server{}, "no auth", false},
+		{config.Server{TLS: &config.ServerTLS{CertFile: "c", KeyFile: "k"}}, "no auth", false},
+		{config.Server{Auth: bearer}, "server.auth's credential", true},
+		{config.Server{TLS: certs}, "client certificates", true},
+		{config.Server{Auth: bearer, TLS: certs}, "client certificates and server.auth's credential", true},
+	} {
+		how, ok := tc.server.PushAccess()
+		if !strings.HasPrefix(how, tc.want) || ok != tc.ok {
+			t.Errorf("%+v: %q, %t; want %q…, %t", tc.server, how, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestLog(t *testing.T) {
 	cfg, err := config.Parse([]byte("log: { level: notice, components: { llm: debug } }\n"), t.TempDir())
 	if err != nil {

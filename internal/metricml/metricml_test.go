@@ -974,6 +974,46 @@ func TestWallAndJury(t *testing.T) {
 	}
 }
 
+// TestWallDisplayKeys: displays whose groups would join to the same text are kept apart, so one viewer can't blank
+// another's wall; each display's autopilot is kept and let go with its layout, carried to the layout new series make,
+// and many displays leave no more than the layouts kept.
+func TestWallDisplayKeys(t *testing.T) {
+	d := New(trimmedConfig(), compose(), nil)
+	end := t0.Add(2 * time.Hour)
+	run(d, gauge("h1"), t0, end, func(at time.Time) float64 { return daily("h1", at) }, nil)
+	run(d, gauge("h2"), t0, end, func(at time.Time) float64 { return daily("h2", at) }, nil)
+	if w := d.Wall(end, Display{GroupBy: "host", Only: []string{"h1\x00h2"}}, -1, nil); len(w.Frame.Pixels) != 0 {
+		t.Errorf("a group named h1, NUL, h2: %d pixels, want none", len(w.Frame.Pixels))
+	}
+	if w := d.Wall(end, Display{GroupBy: "host", Only: []string{"h1", "h2"}}, -1, nil); len(w.Frame.Pixels) != 2 {
+		t.Errorf("h1 and h2: %d pixels, want both, not the other display's layout", len(w.Frame.Pixels))
+	}
+
+	for i := range 2 * maxDisplays {
+		d.Jury(end, Display{GroupBy: "host", Only: []string{"h1", strconv.Itoa(i)}}, NoPin)
+	}
+	if len(d.walls) != maxDisplays {
+		t.Errorf("after %d displays: %d layouts kept, want %d", 2*maxDisplays, len(d.walls), maxDisplays)
+	}
+	h1 := Display{GroupBy: "host", Only: []string{"h1"}}
+	d.Jury(end, h1, NoPin)
+	before := d.walls[h1.key()]
+	run(d, gauge("h3"), end.Add(-time.Hour), end, func(at time.Time) float64 { return daily("h3", at) }, nil)
+	d.Jury(end, h1, NoPin)
+	after := d.walls[h1.key()]
+	if before == nil || after == nil || after == before || after.pilot == nil || after.pilot != before.pilot {
+		t.Errorf("laid out again for a new series: layout %p then %p, autopilot %p then %p; want a new layout, the same autopilot",
+			before, after, pilotOf(before), pilotOf(after))
+	}
+}
+
+func pilotOf(o *wallOrder) *autopilot {
+	if o == nil {
+		return nil
+	}
+	return o.pilot
+}
+
 // TestWallViewersAtOnce: viewers read the wall and the jury at once, under the models' read lock, while new series
 // lay it out again; the race detector checks the layout they share.
 func TestWallViewersAtOnce(t *testing.T) {

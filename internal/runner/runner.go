@@ -351,6 +351,13 @@ func (r *Runner) start(ctx context.Context) (err error) {
 			r.logs.server.Warn("web UI on every other path", "protected_by", how)
 		}
 	}
+	if cfg.MetricML.Enabled {
+		if how, ok := cfg.Server.PushAccess(); ok {
+			r.logs.server.Info("remote_write on /api/v1/write", "protected_by", how)
+		} else {
+			r.logs.server.Warn("remote_write on /api/v1/write", "protected_by", how)
+		}
+	}
 
 	octx, span := tracing.Start(ctx, "open store")
 	err = r.openStore(octx)

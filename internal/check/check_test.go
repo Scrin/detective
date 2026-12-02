@@ -406,6 +406,27 @@ func TestWebUIAccess(t *testing.T) {
 	}
 }
 
+// TestPushAccess checks that push without auth is a warning, with the learned models on, in a section that isn't
+// counted as a connection; and that there's no section with them off.
+func TestPushAccess(t *testing.T) {
+	for _, tc := range []struct {
+		auth *config.ServerAuth
+		want report.Status
+	}{
+		{nil, report.Warn},
+		{&config.ServerAuth{BearerTokenFile: "token"}, report.OK},
+	} {
+		cfg := &config.Config{Server: config.Server{Auth: tc.auth}, MetricML: config.MetricML{Enabled: true}}
+		rep := check.New(cfg, clock.Real{}).Run(context.Background())
+		if len(rep.Sections) != 1 || rep.Sections[0].Name != "push" || !rep.Sections[0].Uncounted || rep.Sections[0].Steps[0].Status != tc.want {
+			t.Errorf("auth %+v: %+v, want one uncounted push section at %s", tc.auth, rep.Sections, tc.want)
+		}
+	}
+	if rep := check.New(&config.Config{}, clock.Real{}).Run(context.Background()); len(rep.Sections) != 0 {
+		t.Errorf("without the learned models: %+v, want no section", rep.Sections)
+	}
+}
+
 // TestSuppressRules checks that each suppression rule is reported, with a warning when it ends within a week or has
 // ended, in a section that isn't counted as a connection.
 func TestSuppressRules(t *testing.T) {

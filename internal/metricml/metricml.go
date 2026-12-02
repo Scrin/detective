@@ -86,13 +86,12 @@ type Detector struct {
 	shards  [][]*series
 	// generation counts the changes to the series, those made and those let go, so the wall's layouts are laid out
 	// again only when there are new ones;
-	// walls are each display's layout, as of a generation, autopilots each display's jury pick when nobody pinned a
-	// series, wallUses counts the times a layout was asked for, and labels are what the wall can be grouped by, as
-	// of labelsAt: all under wallMu.
+	// walls are each display's layout, as of a generation, with its autopilot, which picks the jury's series when
+	// nobody pinned one; wallUses counts the times a layout was asked for, and labels are what the wall can be
+	// grouped by, as of labelsAt: all under wallMu.
 	generation int
 	wallMu     sync.Mutex
 	walls      map[string]*wallOrder
-	autopilots map[string]*autopilot
 	wallUses   uint64
 	labels     []WallValue
 	labelsAt   int

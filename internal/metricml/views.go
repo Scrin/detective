@@ -2,6 +2,7 @@ package metricml
 
 import (
 	"cmp"
+	"fmt"
 	"math/bits"
 	"slices"
 	"strings"
@@ -134,17 +135,31 @@ func (d Display) groupOf(get func(string) string) string {
 }
 
 // shows reports whether d shows group.
-func (d Display) shows(group string) bool { return d.Only == nil || slices.Contains(d.Only, group) }
+func (d Display) shows() func(group string) bool {
+	if d.Only == nil {
+		return func(string) bool { return true }
+	}
+	set := make(map[string]bool, len(d.Only))
+	for _, g := range d.Only {
+		set[g] = true
+	}
+	return func(g string) bool { return set[g] }
+}
 
-// key tells displays apart, for the layouts and autopilots kept for each.
+// key tells displays apart, for the layouts and autopilots kept for each: each group shown with its length before it,
+// so no group's value can make two displays one.
 func (d Display) key() string {
-	k := d.label() + "\x00"
+	var k strings.Builder
+	k.WriteString(d.label())
 	if d.Only != nil {
 		only := slices.Clone(d.Only)
 		slices.Sort(only)
-		k += "only\x00" + strings.Join(only, "\x00")
+		k.WriteString("\x00only")
+		for _, g := range only {
+			fmt.Fprintf(&k, "\x00%d:%s", len(g), g)
+		}
 	}
-	return k
+	return k.String()
 }
 
 // wallOrder is a display's cached layout and its series in their order; and the series in the layout before, by its
@@ -157,6 +172,8 @@ type wallOrder struct {
 	prev        []*series
 	// used is when it was last asked for, in Detector.wallUses, so the least used is let go first.
 	used uint64
+	// pilot is the display's autopilot, kept and let go with its layout, and carried to its next one.
+	pilot *autopilot
 }
 
 // maxDisplays is how many displays' layouts and autopilots are kept: as many as there are viewers with different
@@ -200,22 +217,23 @@ func (d *Detector) layoutFor(display Display) *wallOrder {
 	label := display.label()
 	values := map[string]int{}
 	shown := make([]*series, 0, len(d.series))
+	shows := display.shows()
 	for _, s := range d.series {
 		g := display.groupOf(s.labels.get)
 		values[g]++
-		if display.shows(g) {
+		if shows(g) {
 			shown = append(shown, s)
 		}
 	}
 	o := &wallOrder{
-		display: display, prevVersion: -1, used: d.wallUses,
+		display: display, prevVersion: -1, used: d.wallUses, pilot: &autopilot{},
 		// Empty, not null, where there's nothing: no series shown, or no grouping to choose values of.
 		layout: WallLayout{Version: d.generation, GroupBy: label, Entities: []string{}, Groups: []WallGroup{}, Values: []WallValue{}},
 	}
 	slices.SortFunc(shown, o.compare)
 	o.series = shown
 	if old != nil {
-		o.prevVersion, o.prev = old.layout.Version, old.series
+		o.prevVersion, o.prev, o.pilot = old.layout.Version, old.series, old.pilot
 	}
 	if label != "" {
 		for v, n := range values {
@@ -260,7 +278,6 @@ func (d *Detector) layoutFor(display Display) *wallOrder {
 			}
 		}
 		delete(d.walls, least)
-		delete(d.autopilots, least)
 	}
 	return o
 }
@@ -448,7 +465,7 @@ func (d *Detector) Jury(t time.Time, display Display, pin Pin) (JuryView, bool) 
 	if pixel >= 0 && pixel < len(o.series) && o.series[pixel].last.scored {
 		return d.juryOf(o.series[pixel], pixel, o.layout.Version, "pinned"), true
 	}
-	pick, why := d.autopilotPick(t, o, d.autopilotFor(display))
+	pick, why := d.autopilotPick(t, o, o.pilot)
 	if pick < 0 {
 		return JuryView{}, false
 	}
@@ -563,22 +580,6 @@ func (d *Detector) autopilotPick(t time.Time, o *wallOrder, ap *autopilot) (int,
 		return move(calm[int(t.Unix()/60)%len(calm)], "tour")
 	}
 	return -1, ""
-}
-
-// autopilotFor is display's autopilot, kept as long as its layout is.
-func (d *Detector) autopilotFor(display Display) *autopilot {
-	d.wallMu.Lock()
-	defer d.wallMu.Unlock()
-	k := display.key()
-	ap := d.autopilots[k]
-	if ap == nil {
-		if d.autopilots == nil {
-			d.autopilots = map[string]*autopilot{}
-		}
-		ap = &autopilot{}
-		d.autopilots[k] = ap
-	}
-	return ap
 }
 
 // juryOf is the jury on s, with its name.

@@ -414,6 +414,14 @@ func TestMetricMLDisplays(t *testing.T) {
 			t.Errorf("%s: %d, want 400", path, r.StatusCode)
 		}
 	}
+	// At most 1,000 groups named.
+	only := strings.Repeat("&only=g", 1000)
+	if r := send(t, c, "GET", base+"/api/metricml/wall?group=host"+only, "", "", nil); r.StatusCode != http.StatusOK {
+		t.Errorf("1,000 groups: %d %s", r.StatusCode, r.Body)
+	}
+	if r := send(t, c, "GET", base+"/api/metricml/jury?group=host"+only+"&only=h", "", "", nil); r.StatusCode != http.StatusBadRequest || !strings.Contains(r.Body, "at most 1000") {
+		t.Errorf("1,001 groups: %d %s, want 400", r.StatusCode, r.Body)
+	}
 	if r := send(t, c, "GET", base+"/api/metricml", "", "", nil); r.StatusCode != http.StatusOK || !strings.Contains(r.Body, "overview") {
 		t.Errorf("overview: %d %s", r.StatusCode, r.Body)
 	}
@@ -665,8 +673,8 @@ func TestTraced(t *testing.T) {
 }
 
 // TestStream: the live displays' stream sends events as they come, behind the API's auth, with the headers that keep
-// a reverse proxy from holding them back; an error before the first event answers with its status; a shutdown ends
-// the stream rather than waiting for it.
+// a reverse proxy from holding them back; an error before the first event answers with its status; at most 32 are
+// open at once; a shutdown ends the streams rather than waiting for them.
 func TestStream(t *testing.T) {
 	cfg := config.Server{Listen: "127.0.0.1:0", Auth: &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, t.TempDir(), "token", []byte("s3cret\n"))}}
 	api := &fakeAPI{}
@@ -723,10 +731,32 @@ func TestStream(t *testing.T) {
 	if len(event) != 2 || event[0] != "event: wall" || event[1] != `data: {"display":"host|a","layout":3,"pin_key":"k","pin_layout":2,"pixel":7}` {
 		t.Errorf("the first event: %q", event)
 	}
-	if open := gauge(t, reg, "detective_http_streams"); open != 1 {
+	if open := streamsOpen(t, reg); open != 1 {
 		t.Errorf("%v streams open, want 1", open)
 	}
-	// A shutdown ends the open stream instead of waiting for it.
+	// At most 32 streams: one more is refused, and doesn't count.
+	for range 31 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("stream %d of 32: %d", int(streamsOpen(t, reg))+1, resp.StatusCode)
+		}
+	}
+	if r := send(t, c, "GET", url, "s3cret", "", nil); r.StatusCode != http.StatusServiceUnavailable || !strings.Contains(r.Body, "32 streams") {
+		t.Errorf("the 33rd stream: %d %s, want 503", r.StatusCode, r.Body)
+	}
+	if open := streamsOpen(t, reg); open != 32 {
+		t.Errorf("%v streams open, want 32", open)
+	}
+	// A shutdown ends the open streams instead of waiting for them.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := s.Shutdown(ctx); err != nil {
@@ -735,13 +765,14 @@ func TestStream(t *testing.T) {
 	if _, err := io.ReadAll(rd); err != nil {
 		t.Errorf("the stream after the shutdown: %v", err)
 	}
-	if open := gauge(t, reg, "detective_http_streams"); open != 0 {
+	if open := streamsOpen(t, reg); open != 0 {
 		t.Errorf("%v streams open after the shutdown, want 0", open)
 	}
 }
 
-// gauge reads a gauge from reg.
-func gauge(t *testing.T, reg *prometheus.Registry, name string) float64 {
+// streamsOpen reads detective_http_streams from reg.
+func streamsOpen(t *testing.T, reg *prometheus.Registry) float64 {
+	const name = "detective_http_streams"
 	t.Helper()
 	mfs, err := reg.Gather()
 	if err != nil {

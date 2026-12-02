@@ -82,6 +82,9 @@ func (c *Checker) Run(ctx context.Context) *report.Report {
 	if c.cfg.Server.WebUI {
 		rep.Sections = append(rep.Sections, webUI(c.cfg.Server))
 	}
+	if c.cfg.MetricML.Enabled {
+		rep.Sections = append(rep.Sections, push(c.cfg.Server))
+	}
 	if res := c.suppressRules(); res != nil {
 		rep.Sections = append(rep.Sections, res)
 	}
@@ -96,6 +99,21 @@ func webUI(s config.Server) *report.Section {
 	if !ok {
 		it.Status = report.Warn
 		it.Hint = "use server.auth.basic_auth or client certificates, or put an authenticating reverse proxy in front that adds the token"
+	}
+	res.Add(it)
+	return res
+}
+
+// push reports how remote_write's pushes to the learned models are protected. Like the web UI's, it isn't counted as
+// a connection.
+func push(s config.Server) *report.Section {
+	res := &report.Section{Name: "push", Uncounted: true}
+	how, ok := s.PushAccess()
+	it := report.Item{Name: "access", Status: report.OK, Detail: how}
+	if !ok {
+		it.Status = report.Warn
+		it.Hint = "set server.auth, which Prometheus sends with remote_write's authorization or basic_auth, or client certificates; " +
+			"or keep Detective's port on a network only the Prometheus servers that push can reach"
 	}
 	res.Add(it)
 	return res

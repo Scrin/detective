@@ -446,6 +446,21 @@ func (s Server) WebUIAccess() (how string, ok bool) {
 		"or behind a reverse proxy that authenticates people", true
 }
 
+// PushAccess says how remote_write's pushes to /api/v1/write are protected, for the startup log and
+// `detective check`. ok is false when anyone who reaches Detective can push.
+func (s Server) PushAccess() (how string, ok bool) {
+	certs := s.TLS != nil && s.TLS.ClientCAFile != ""
+	switch {
+	case s.Auth != nil && certs:
+		return "client certificates and server.auth's credential", true
+	case s.Auth != nil:
+		return "server.auth's credential, the same one that reads findings and gives feedback", true
+	case certs:
+		return "client certificates", true
+	}
+	return "no auth: anyone who reaches Detective can push series, which the learned models take and keep", false
+}
+
 // AuthMetrics reports whether /metrics needs the credential.
 func (s Server) AuthMetrics() bool { return s.Auth != nil && (s.MetricsAuth == nil || *s.MetricsAuth) }
 

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -108,6 +109,14 @@ type WallDisplay struct {
 // labelRE is what a label's name may be.
 var labelRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// maxWallOnly is the most groups a display may name in only: more than a wall offers but by job in a very large
+// stack, and few enough that the displays kept, each keyed by its list, stay small.
+const maxWallOnly = 1000
+
+// maxStreams is the most event streams open at once. Each reads every series up to ten times a second; a page
+// refused one polls instead, and tries the stream again later.
+const maxStreams = 32
+
 // wallDisplay reads the display from the query: group, the label, or - for none; and only, once for each group shown,
 // empty for the series without the label; none for every group. False when it answered a bad one.
 func wallDisplay(w http.ResponseWriter, r *http.Request) (WallDisplay, bool) {
@@ -118,6 +127,10 @@ func wallDisplay(w http.ResponseWriter, r *http.Request) (WallDisplay, bool) {
 		return d, false
 	}
 	if only, ok := q["only"]; ok {
+		if len(only) > maxWallOnly {
+			http.Error(w, fmt.Sprintf("only: %d groups, at most %d; leave only out to show every group", len(only), maxWallOnly), http.StatusBadRequest)
+			return d, false
+		}
 		d.Only = only
 	}
 	return d, true
@@ -255,8 +268,10 @@ type Server struct {
 	// log last said so.
 	refused  *prometheus.CounterVec
 	requests *prometheus.CounterVec
-	// streams counts the event streams open; closing is closed when the server shuts down, which ends them.
+	// streams shows the event streams open, which open counts against maxStreams; closing is closed when the server
+	// shuts down, which ends them.
 	streams  prometheus.Gauge
+	open     atomic.Int32
 	closing  chan struct{}
 	mu       sync.Mutex
 	wrong    int
@@ -462,6 +477,13 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			if !ok {
 				return
 			}
+			if s.open.Add(1) > maxStreams {
+				s.open.Add(-1)
+				http.Error(w, fmt.Sprintf("%d streams are open, the most there may be: close a live display elsewhere; this one polls meanwhile", maxStreams),
+					http.StatusServiceUnavailable)
+				return
+			}
+			defer s.open.Add(-1)
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
 			go func() {

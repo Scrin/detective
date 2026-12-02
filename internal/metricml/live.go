@@ -186,9 +186,10 @@ type Result struct {
 // those of the groups it shows, each with its group.
 func (l *Live) Wall(display Display, version int) WallView {
 	open := []WallSignal{}
+	shows := display.shows()
 	for _, s := range l.tiers.Active() {
 		g := display.groupOf(func(name string) string { return s.Labels[name] })
-		if display.shows(g) {
+		if shows(g) {
 			open = append(open, WallSignal{Group: g, Job: s.Labels["job"], Family: s.Name, Entity: s.Entity.String(), Open: !s.JoinOnly})
 		}
 	}

@@ -448,6 +448,8 @@ conditions, at most `max_candidates_per_day` signals a day. Experimental, and of
 Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history,
 and score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
 `remote_write` to the Prometheus servers that scrape the series, pointing at Detective's server with its credential.
+Without `server.auth` or client certificates, anyone who reaches Detective can push, and `detective run` and
+`detective check` warn about it: keep its port on a network only those Prometheus servers reach.
 Every series it sends is modelled, up to `push.max_series`, so choose them there, with `write_relabel_configs`; leave
 out histograms' buckets, which the models don't use:
 
