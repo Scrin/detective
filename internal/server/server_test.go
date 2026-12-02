@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -852,4 +853,72 @@ func streamsOpen(t *testing.T, reg *prometheus.Registry) float64 {
 	}
 	t.Fatalf("no %s", name)
 	return 0
+}
+
+// rawPush opens a connection to addr and sends a push's headers, declaring length bytes, and sent of them; it returns
+// the connection's reader, for the response.
+func rawPush(t *testing.T, addr string, length, sent int) *bufio.Reader {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	head := fmt.Sprintf("POST /api/v1/write HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Encoding: snappy\r\nContent-Type: application/x-protobuf\r\nContent-Length: %d\r\n\r\n", length)
+	if _, err := conn.Write(append([]byte(head), make([]byte, sent)...)); err != nil {
+		t.Fatal(err)
+	}
+	return bufio.NewReader(conn)
+}
+
+// statusOf reads the response to a raw request.
+func statusOf(t *testing.T, rd *bufio.Reader) int {
+	t.Helper()
+	resp, err := http.ReadResponse(rd, nil)
+	if err != nil {
+		t.Fatalf("reading the response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
+// TestPushBodies: a push declaring a body over the limit is refused before it's read; a body that doesn't come whole
+// within its time is answered 408; at most 8 bodies are read and held at once, and a push waiting longer than its
+// turn allows gets a 503, which Prometheus sends again, while the others go on.
+func TestPushBodies(t *testing.T) {
+	server.SetBodyTimes(t, 500*time.Millisecond, 100*time.Millisecond)
+	s, err := server.New(config.Server{Listen: "127.0.0.1:0"}, prometheus.NewRegistry(), func() error { return nil }, func() any { return nil }, &fakeAPI{metricml: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	if rd := rawPush(t, s.Addr(), 11<<20, 0); statusOf(t, rd) != http.StatusRequestEntityTooLarge {
+		t.Error("a body declared over 10 MB: want 413 before it's sent")
+	}
+	started := time.Now()
+	if rd := rawPush(t, s.Addr(), 100, 10); statusOf(t, rd) != http.StatusRequestTimeout || time.Since(started) > 5*time.Second {
+		t.Errorf("a body that stops: want 408 after its time, got it after %s", time.Since(started))
+	}
+
+	// Eight slow bodies hold every turn; a ninth push waits its while and gets a 503.
+	var slow []*bufio.Reader
+	for range 8 {
+		slow = append(slow, rawPush(t, s.Addr(), 100, 10))
+	}
+	time.Sleep(50 * time.Millisecond) // the eight have taken their turns
+	if rd := rawPush(t, s.Addr(), 10, 10); statusOf(t, rd) != http.StatusServiceUnavailable {
+		t.Error("a ninth push while eight are read: want 503")
+	}
+	for _, rd := range slow {
+		if got := statusOf(t, rd); got != http.StatusRequestTimeout {
+			t.Errorf("a slow body: %d, want 408", got)
+		}
+	}
+	if rd := rawPush(t, s.Addr(), 10, 10); statusOf(t, rd) != http.StatusNoContent {
+		t.Error("a push once the slow ones are gone: want 204")
+	}
 }

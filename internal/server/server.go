@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -11,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"mime"
 	"net"
@@ -197,6 +197,30 @@ type Detail struct {
 // maxRemoteWrite is the largest remote_write body taken, as sent: Prometheus's batches are far smaller.
 const maxRemoteWrite = 10 << 20
 
+// maxPushBodies is the most remote_write bodies read and held at once, each up to maxRemoteWrite: they wait there for a
+// decoder, so many at once would hold gigabytes.
+const maxPushBodies = 8
+
+// pushBodyWait is how long a push waits for its turn to be read before a 503, which Prometheus sends again; bodyFor,
+// how long a request may take to send its body once its headers have come, so a body sent slowly can't hold its
+// connection, and a push its turn, for good. Variables for the tests.
+var (
+	pushBodyWait = 5 * time.Second
+	bodyFor      = 30 * time.Second
+)
+
+// bodyDeadline has the request's body read within bodyFor. It's this request's, not the server's ReadTimeout, which
+// would end the event streams too.
+func bodyDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyFor))
+}
+
+// jsonBody reads a small JSON body into v, within bodyFor.
+func jsonBody(w http.ResponseWriter, r *http.Request, v any) error {
+	bodyDeadline(w)
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(v)
+}
+
 // Triage states of a candidate.
 const (
 	// TriageDone: the candidate has a finding, which may say the LLM couldn't be reached.
@@ -270,12 +294,14 @@ type Server struct {
 	requests *prometheus.CounterVec
 	// streams shows the event streams open, which open counts against maxStreams; closing is closed when the server
 	// shuts down, which ends them.
-	streams   prometheus.Gauge
-	open      atomic.Int32
-	closing   chan struct{}
-	mu        sync.Mutex
-	wrong     burst
-	strangers burst
+	streams prometheus.Gauge
+	open    atomic.Int32
+	closing chan struct{}
+	// pushBodies holds a place for each push body being read, or held for a decoder.
+	pushBodies chan struct{}
+	mu         sync.Mutex
+	wrong      burst
+	strangers  burst
 }
 
 // burst counts refusals of one kind since the WARN about them, at most once a minute, last said so.
@@ -303,6 +329,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 	})
 	reg.MustRegister(s.streams)
 	s.closing = make(chan struct{})
+	s.pushBodies = make(chan struct{}, maxPushBodies)
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "detective_http_requests_total",
 		Help: "Requests Detective's server answered, by route (the API's patterns; ui for the web UI's pages; unrouted for none) and code.",
@@ -513,11 +540,35 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, "want remote_write 1.0: Content-Encoding snappy, Content-Type application/x-protobuf", http.StatusUnsupportedMediaType)
 				return
 			}
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRemoteWrite))
-			if err != nil {
-				http.Error(w, fmt.Sprintf("the body is over %d bytes, or broke off: %v", maxRemoteWrite, err), http.StatusRequestEntityTooLarge)
+			if r.ContentLength > maxRemoteWrite {
+				http.Error(w, fmt.Sprintf("the body is %d bytes, over %d; lower max_samples_per_send in Prometheus's queue_config", r.ContentLength, maxRemoteWrite),
+					http.StatusRequestEntityTooLarge)
 				return
 			}
+			wait := time.NewTimer(pushBodyWait)
+			defer wait.Stop()
+			select {
+			case s.pushBodies <- struct{}{}:
+				defer func() { <-s.pushBodies }()
+			case <-wait.C:
+				http.Error(w, fmt.Sprintf("%d pushes are being read; Prometheus sends it again", maxPushBodies), http.StatusServiceUnavailable)
+				return
+			case <-r.Context().Done():
+				return
+			}
+			bodyDeadline(w)
+			// Sized from Content-Length, which Prometheus sends, so reading doesn't grow the buffer to twice the body.
+			buf := bytes.NewBuffer(make([]byte, 0, int(max(r.ContentLength, 0))+bytes.MinRead)) //nolint:gosec // at most maxRemoteWrite, checked above
+			if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxRemoteWrite)); err != nil {
+				if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
+					http.Error(w, fmt.Sprintf("the body is over %d bytes; lower max_samples_per_send in Prometheus's queue_config", maxRemoteWrite),
+						http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, fmt.Sprintf("the body didn't come whole within %s: %v", bodyFor, err), http.StatusRequestTimeout)
+				return
+			}
+			body := buf.Bytes()
 			if err := api.RemoteWrite(r.Context(), body); err != nil {
 				answer(w, nil, err)
 				return
@@ -535,7 +586,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				Feedback string `json:"feedback"`
 				Note     string `json:"note"`
 			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil || !slices.Contains(finding.Feedbacks, body.Feedback) {
+			if err := jsonBody(w, r, &body); err != nil || !slices.Contains(finding.Feedbacks, body.Feedback) {
 				http.Error(w, `want {"feedback": "`+strings.Join(finding.Feedbacks, `" | "`)+`", "note": "…"}`, http.StatusBadRequest)
 				return
 			}
@@ -555,7 +606,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			var body LogLevels
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			if err := jsonBody(w, r, &body); err != nil {
 				http.Error(w, `want {"level": "debug", "components": {"llm": "trace"}, "for": "1h"}`, http.StatusBadRequest)
 				return
 			}
@@ -573,7 +624,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			answer(w, st, err)
 		})))
 	}
-	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(traced(s.logRequests(s.hosts(mux)))), ReadHeaderTimeout: 10 * time.Second}
+	// No ReadTimeout or WriteTimeout, which would end the event streams: bodies have a deadline of their own (bodyFor);
+	// an idle connection is closed after two minutes.
+	s.srv = &http.Server{
+		Addr: cfg.Listen, Handler: headers(traced(s.logRequests(s.hosts(mux)))), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+	}
 	if cfg.TLS != nil {
 		tc, err := tlsConfig(cfg.TLS, s.log)
 		if err != nil {

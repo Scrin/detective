@@ -64,7 +64,8 @@ database fails a call instead of stalling an evaluation. A URL can set others, s
 ## `server`
 
 Detective's own HTTP server: `/healthz` (always open), `/metrics`, the API under `/api/` and, with `web_ui`, the
-web UI on every other path.
+web UI on every other path. A request's headers must come within 10 seconds and its body within 30; a connection idle
+for two minutes is closed. Responses have no time limit, so the live displays' streams can last.
 
 | Key | Default | What it does |
 |---|---|---|
@@ -483,8 +484,9 @@ has been silent for longer than `metricml.push.failover`, the next replica to se
 sent in the meantime is lost, as in the metrics store's HA deduplication. Requests are `remote_write` 1.0
 (Prometheus's default), up to 10 MB as sent and 64 MB decoded, 100,000 series with samples, 500,000 samples and 256
 labels a series; a larger one gets a 413, which Prometheus doesn't send again: lower `max_samples_per_send` in its
-`queue_config`. Two decode at once, and others wait, then get a 503, which Prometheus sends again; so does a request
-while Detective starts or stops. A sample more than 10 minutes after the request or a day before it is left out,
+`queue_config`. Eight bodies are read at once and two decode; others wait a few seconds, then get a 503, which
+Prometheus sends again; so does a request while Detective starts or stops. A body that doesn't come whole within 30
+seconds gets a 408. A sample more than 10 minutes after the request or a day before it is left out,
 counted as `out_of_bounds`: a clock gone wrong, or a sender writing times in another unit. A series with more than
 64 labels, or more than 4 KiB of label names and values, is left out, counted as `label_limit`; one without a metric
 name, or with an empty name or one that isn't UTF-8, as `invalid_name`. Names that aren't plain Prometheus names, such
