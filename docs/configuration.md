@@ -78,10 +78,19 @@ web UI on every other path.
 | `server.metrics_auth` | `true` with `auth` | `false` leaves `/metrics` open for scraping while the rest needs the credential. |
 | `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See the README's [Web UI](../README.md#web-ui) section. |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
+| `server.allowed_hosts` | none | Without `auth`, the names Detective answers to besides IP addresses, names without a dot, names under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.svc`, and `external_url`'s and `listen`'s host. A request to another name gets a 403 (see below). `*` answers every name. |
 
 `detective_auth_refused_total{reason}` counts the requests refused for their credential: `no credential`, `wrong
 credential` or `no client certificate`. While wrong credentials keep coming, a WARN, `wrong credentials`, says how
 many at most once a minute. Detective doesn't slow down guessing; a reverse proxy in front can.
+
+Without `auth`, Detective trusts everyone who reaches its port: they can read findings, give feedback, change log
+levels and, with the learned models, push series. It answers only requests addressed to its own names, so a web page
+someone on that network opens can't reach it through their browser: a page can point a name of its own at
+Detective's address after it loads (DNS rebinding), but its requests still carry that name. A request to another name
+gets a 403 and counts as `unknown host`, with a WARN, `unknown hosts`, at most once a minute naming the last one. If
+people or Prometheus reach Detective by a name it doesn't know, add the name to `allowed_hosts`. Anything reachable
+beyond a trusted network needs `auth` and TLS, or an authenticating reverse proxy.
 
 ## `log`
 
@@ -448,8 +457,9 @@ conditions, at most `max_candidates_per_day` signals a day. Experimental, and of
 Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history,
 and score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
 `remote_write` to the Prometheus servers that scrape the series, pointing at Detective's server with its credential.
-Without `server.auth` or client certificates, anyone who reaches Detective can push, and `detective run` and
-`detective check` warn about it: keep its port on a network only those Prometheus servers reach.
+Without `server.auth` or client certificates, anyone who reaches Detective's port can push: keep it on a trusted
+network, or behind a reverse proxy that authenticates Prometheus. `detective run` and `detective check` say how push is
+protected.
 Every series it sends is modelled, up to `push.max_series`, so choose them there, with `write_relabel_configs`; leave
 out histograms' buckets, which the models don't use:
 

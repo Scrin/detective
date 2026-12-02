@@ -406,20 +406,21 @@ func TestWebUIAccess(t *testing.T) {
 	}
 }
 
-// TestPushAccess checks that push without auth is a warning, with the learned models on, in a section that isn't
+// TestPushAccess checks that how push is protected is reported with the learned models on, in a section that isn't
 // counted as a connection; and that there's no section with them off.
 func TestPushAccess(t *testing.T) {
 	for _, tc := range []struct {
 		auth *config.ServerAuth
-		want report.Status
+		want string
 	}{
-		{nil, report.Warn},
-		{&config.ServerAuth{BearerTokenFile: "token"}, report.OK},
+		{nil, "no auth of its own"},
+		{&config.ServerAuth{BearerTokenFile: "token"}, "server.auth's credential"},
 	} {
 		cfg := &config.Config{Server: config.Server{Auth: tc.auth}, MetricML: config.MetricML{Enabled: true}}
 		rep := check.New(cfg, clock.Real{}).Run(context.Background())
-		if len(rep.Sections) != 1 || rep.Sections[0].Name != "push" || !rep.Sections[0].Uncounted || rep.Sections[0].Steps[0].Status != tc.want {
-			t.Errorf("auth %+v: %+v, want one uncounted push section at %s", tc.auth, rep.Sections, tc.want)
+		if len(rep.Sections) != 1 || rep.Sections[0].Name != "push" || !rep.Sections[0].Uncounted ||
+			rep.Sections[0].Steps[0].Status != report.OK || !strings.HasPrefix(rep.Sections[0].Steps[0].Detail, tc.want) {
+			t.Errorf("auth %+v: %+v, want one uncounted push section, ok, %q…", tc.auth, rep.Sections, tc.want)
 		}
 	}
 	if rep := check.New(&config.Config{}, clock.Real{}).Run(context.Background()); len(rep.Sections) != 0 {

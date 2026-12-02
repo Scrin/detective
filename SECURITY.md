@@ -25,8 +25,11 @@ makes them reachable or worse.
 What an operator decides, and the README and configuration reference describe:
 
 - **The API and the web UI** show findings, their redacted evidence and the LLM's transcripts, and take feedback,
-  changes to log levels and, with the learned models, metrics pushed with `remote_write`. Put them behind
-  `server.auth` and TLS, or an authenticating reverse proxy, whenever they're reachable beyond a trusted network.
+  changes to log levels and, with the learned models, metrics pushed with `remote_write`. Without `server.auth`,
+  Detective trusts everyone who can reach its port. It answers only requests addressed to its own names, so a web page
+  can't reach it through the browser of someone on that network (DNS rebinding); `server.allowed_hosts` adds names.
+  Whenever Detective is reachable beyond a trusted network, put it behind `server.auth` and TLS, or an
+  authenticating reverse proxy.
 - **Credentials** for the stack, the store and the LLM are read from files (`*_file` settings) and never logged.
   Detective only queries Loki, Mimir and Tempo, so read-only credentials do for them; Grafana's token needs to write
   annotations only if annotations are on, and Alertmanager receives the alerts it sends.

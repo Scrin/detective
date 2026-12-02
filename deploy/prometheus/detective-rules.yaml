@@ -121,6 +121,14 @@ groups:
           summary: Detective refuses many wrong credentials
           description: "{{ $labels.instance }} refuses {{ $value | humanize }} wrong credentials a second: someone guessing the password, or a client with an old one. Its log's `wrong credentials` lines say from where."
 
+      - alert: DetectiveUnknownHost
+        expr: sum by (job, instance) (increase(detective_auth_refused_total{reason="unknown host"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective refuses requests to a name that isn't its own
+          description: "{{ $labels.instance }} refused {{ $value | humanize }} requests in 15 minutes to a host that isn't one of its names: a client that reaches it by a name missing from server.allowed_hosts, or a web page trying to reach it through someone's browser. Its log's `unknown hosts` lines name the host and the client."
+
       - alert: DetectiveDailyCapHit
         expr: sum by (job, instance) (increase(detective_notify_decisions_total{decision="daily_cap"}[1d])) > 0
         labels:

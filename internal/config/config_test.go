@@ -145,6 +145,9 @@ func TestParseErrors(t *testing.T) {
 		{"external url without the ui", "server: { external_url: https://detective.example.com }\n", "need web_ui: true"},
 		{"external url with a path", "server: { web_ui: true, external_url: https://example.com/detective }\n", "give no path"},
 		{"external url without a scheme", "server: { web_ui: true, external_url: detective.example.com }\n", "external_url"},
+		{"allowed host with a scheme", "server: { allowed_hosts: ['https://detective.example.com'] }\n", "allowed_hosts: \"https://detective.example.com\": want a host name"},
+		{"allowed host with a port", "server: { allowed_hosts: [detective.example.com, 'detective.example.com:8080'] }\n", "without a scheme or port"},
+		{"allowed host empty", "server: { allowed_hosts: [''] }\n", "allowed_hosts"},
 		{"match-all scope", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".*\"}' }]\n", "would match every stream"},
 		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
 		{"mask pattern matching nothing", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: 'x*' } }]\n", "matches empty text"},
@@ -350,17 +353,15 @@ func TestPushAccess(t *testing.T) {
 	for _, tc := range []struct {
 		server config.Server
 		want   string
-		ok     bool
 	}{
-		{config.Server{}, "no auth", false},
-		{config.Server{TLS: &config.ServerTLS{CertFile: "c", KeyFile: "k"}}, "no auth", false},
-		{config.Server{Auth: bearer}, "server.auth's credential", true},
-		{config.Server{TLS: certs}, "client certificates", true},
-		{config.Server{Auth: bearer, TLS: certs}, "client certificates and server.auth's credential", true},
+		{config.Server{}, "no auth of its own"},
+		{config.Server{TLS: &config.ServerTLS{CertFile: "c", KeyFile: "k"}}, "no auth of its own"},
+		{config.Server{Auth: bearer}, "server.auth's credential"},
+		{config.Server{TLS: certs}, "client certificates"},
+		{config.Server{Auth: bearer, TLS: certs}, "client certificates and server.auth's credential"},
 	} {
-		how, ok := tc.server.PushAccess()
-		if !strings.HasPrefix(how, tc.want) || ok != tc.ok {
-			t.Errorf("%+v: %q, %t; want %q…, %t", tc.server, how, ok, tc.want, tc.ok)
+		if how := tc.server.PushAccess(); !strings.HasPrefix(how, tc.want) {
+			t.Errorf("%+v: %q, want %q…", tc.server, how, tc.want)
 		}
 	}
 }

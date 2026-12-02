@@ -264,18 +264,24 @@ type Server struct {
 	cfg config.Server
 	log *slog.Logger
 
-	// refused counts requests auth turned away; wrong counts those with a wrong credential since warned, when the
-	// log last said so.
+	// refused counts requests auth turned away; wrong and strangers count those with a wrong credential, and those to
+	// a host not Detective's, since the log last warned of them.
 	refused  *prometheus.CounterVec
 	requests *prometheus.CounterVec
 	// streams shows the event streams open, which open counts against maxStreams; closing is closed when the server
 	// shuts down, which ends them.
-	streams  prometheus.Gauge
-	open     atomic.Int32
-	closing  chan struct{}
-	mu       sync.Mutex
-	wrong    int
-	warnedAt time.Time
+	streams   prometheus.Gauge
+	open      atomic.Int32
+	closing   chan struct{}
+	mu        sync.Mutex
+	wrong     burst
+	strangers burst
+}
+
+// burst counts refusals of one kind since the WARN about them, at most once a minute, last said so.
+type burst struct {
+	n  int
+	at time.Time
 }
 
 // New returns a server for cfg. health returns nil while Detective is healthy; status returns what /api/status
@@ -287,7 +293,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 	}
 	s := &Server{cfg: cfg, log: logging.Or(log), refused: prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "detective_auth_refused_total",
-		Help: "Requests to the API, the web UI or /metrics refused for their credential, by reason: no credential, wrong credential or no client certificate.",
+		Help: "Requests refused for their credential, by reason: no credential, wrong credential or no client certificate; or, without auth, unknown host, for a name not Detective's.",
 	}, []string{"reason"})}
 	reg.MustRegister(s.refused)
 	// Defined before the requests' counter, which has labels, as the metrics reference's test reads a metric's labels
@@ -567,7 +573,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			answer(w, st, err)
 		})))
 	}
-	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(traced(s.logRequests(mux))), ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{Addr: cfg.Listen, Handler: headers(traced(s.logRequests(s.hosts(mux)))), ReadHeaderTimeout: 10 * time.Second}
 	if cfg.TLS != nil {
 		tc, err := tlsConfig(cfg.TLS, s.log)
 		if err != nil {
@@ -884,21 +890,100 @@ func (s *Server) auth(next http.Handler) http.Handler {
 	})
 }
 
-// refuse counts and logs a request turned away for its credential. A request without one is how a browser learns to
-// prompt, so only wrong credentials are a WARN: at most once a minute, with how many came since.
+// refuse counts and logs a request turned away for its credential or its host. A request without a credential is how
+// a browser learns to prompt, so only wrong credentials and unknown hosts are a WARN: at most once a minute each,
+// with how many came since.
 func (s *Server) refuse(r *http.Request, reason string) {
 	s.refused.WithLabelValues(reason).Inc()
 	s.log.Debug("auth refused", "path", r.URL.Path, "remote", r.RemoteAddr, "reason", reason)
-	if reason != "wrong credential" {
+	b, event := &s.wrong, "wrong credentials"
+	attrs := []any{"last_remote", r.RemoteAddr, "last_path", r.URL.Path}
+	switch reason {
+	case "wrong credential":
+	case "unknown host":
+		b, event = &s.strangers, "unknown hosts"
+		attrs = append(attrs, "last_host", shortHost(r.Host))
+	default:
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.wrong++
-	if now := time.Now(); now.Sub(s.warnedAt) >= time.Minute {
-		s.log.Warn("wrong credentials", "refused", s.wrong, "last_remote", r.RemoteAddr, "last_path", r.URL.Path)
-		s.wrong, s.warnedAt = 0, now
+	b.n++
+	if now := time.Now(); now.Sub(b.at) >= time.Minute {
+		s.log.Warn(event, append([]any{"refused", b.n}, attrs...)...)
+		b.n, b.at = 0, now
 	}
+}
+
+// localSuffixes are domains no one can register in public DNS, so a page on the internet can't point a name in them
+// at Detective.
+var localSuffixes = []string{".localhost", ".local", ".internal", ".home.arpa", ".lan", ".svc"}
+
+// hostCheck tells Detective's own names from others, for a server without auth: IP addresses, names without a dot or
+// under localSuffixes, external_url's and listen's host, and allowed_hosts. It's nil when every name is answered: with
+// auth, or allowed_hosts "*".
+func hostCheck(cfg config.Server) func(host string) bool {
+	if cfg.Auth != nil || slices.Contains(cfg.AllowedHosts, "*") {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, h := range cfg.AllowedHosts {
+		names[normalHost(h)] = true
+	}
+	if u, err := url.Parse(cfg.ExternalURL); err == nil && u.Hostname() != "" {
+		names[normalHost(u.Hostname())] = true
+	}
+	if h, _, err := net.SplitHostPort(cfg.Listen); err == nil && h != "" {
+		names[normalHost(h)] = true
+	}
+	return func(host string) bool {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = normalHost(host)
+		if !strings.Contains(host, ".") || net.ParseIP(host) != nil || names[host] {
+			return true
+		}
+		for _, s := range localSuffixes {
+			if strings.HasSuffix(host, s) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// normalHost is a host as hostCheck compares it: in lower case, without an IPv6 address's brackets or a final dot.
+func normalHost(h string) string {
+	return strings.TrimSuffix(strings.Trim(strings.ToLower(h), "[]"), ".")
+}
+
+// shortHost is a request's host as the log and an error show it: the Host header is the client's to choose.
+func shortHost(h string) string {
+	if len(h) > 255 {
+		return h[:255] + "…"
+	}
+	return h
+}
+
+// hosts refuses a request addressed to a name that isn't Detective's, without auth. A web page can point a name of its
+// own at Detective's address after loading (DNS rebinding); its script then reads and writes Detective's API through
+// the browser of whoever opened it, as the same origin, but every request still names the page's host.
+func (s *Server) hosts(next http.Handler) http.Handler {
+	ours := hostCheck(s.cfg)
+	if ours == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ours(r.Host) {
+			s.refuse(r, "unknown host")
+			http.Error(w, fmt.Sprintf("Detective doesn't answer to the host %q: without server.auth, it answers only its own names, "+
+				"so a web page can't reach it through someone's browser. Add the name to server.allowed_hosts, or set server.auth", shortHost(r.Host)),
+				http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // secret reads a credential file, so rotating it needs no restart.

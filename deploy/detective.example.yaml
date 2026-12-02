@@ -18,6 +18,7 @@ server:
   # metrics_auth: false   # leave /metrics open for Prometheus while /api and the web UI need the credential
   # web_ui: true   # the web UI on every other path, with the same auth as /api; browsers can't send Bearer tokens (see the README)
   # external_url: https://detective.example.com   # where people reach the web UI, for links to findings in notifications and annotations
+  # allowed_hosts: [detective.example.org]   # without auth, more names it answers to; IPs, names without a dot, local domains and external_url's always
 
 log:
   level: info # trace, debug, info, notice, warn, error or critical; -log-level overrides it

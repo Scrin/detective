@@ -108,14 +108,7 @@ func webUI(s config.Server) *report.Section {
 // a connection.
 func push(s config.Server) *report.Section {
 	res := &report.Section{Name: "push", Uncounted: true}
-	how, ok := s.PushAccess()
-	it := report.Item{Name: "access", Status: report.OK, Detail: how}
-	if !ok {
-		it.Status = report.Warn
-		it.Hint = "set server.auth, which Prometheus sends with remote_write's authorization or basic_auth, or client certificates; " +
-			"or keep Detective's port on a network only the Prometheus servers that push can reach"
-	}
-	res.Add(it)
+	res.Add(report.Item{Name: "access", Status: report.OK, Detail: s.PushAccess()})
 	return res
 }
 

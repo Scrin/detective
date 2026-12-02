@@ -406,7 +406,14 @@ type Server struct {
 	// ExternalURL is where people reach the web UI, such as https://detective.example.com, for links to findings in
 	// notifications and Grafana annotations. It needs web_ui, and no path: the UI is served at the root of its host.
 	ExternalURL string `yaml:"external_url"`
+	// AllowedHosts are the names Detective answers to without auth, besides IP addresses, names without a dot or in
+	// local domains, and external_url's and listen's host; "*" answers every name. Other names are refused, against
+	// DNS rebinding.
+	AllowedHosts []string `yaml:"allowed_hosts"`
 }
+
+// hostNameRE is what an allowed host may be: a name, without a scheme or port.
+var hostNameRE = regexp.MustCompile(`^[a-zA-Z0-9_]([a-zA-Z0-9._-]*[a-zA-Z0-9_])?\.?$`)
 
 // ServerTLS is the server's certificate. The files are read again when they change, so renewal needs no restart.
 type ServerTLS struct {
@@ -442,23 +449,24 @@ func (s Server) WebUIAccess() (how string, ok bool) {
 	case certs:
 		return "client certificates, which browsers offer", true
 	}
-	return "no auth of its own: anyone who reaches it can read findings and give feedback, so keep it on a trusted network " +
-		"or behind a reverse proxy that authenticates people", true
+	return "no auth of its own: anyone who reaches it can read findings, give feedback and change log levels, so keep it on a " +
+		"trusted network or behind a reverse proxy that authenticates people", true
 }
 
 // PushAccess says how remote_write's pushes to /api/v1/write are protected, for the startup log and
-// `detective check`. ok is false when anyone who reaches Detective can push.
-func (s Server) PushAccess() (how string, ok bool) {
+// `detective check`.
+func (s Server) PushAccess() string {
 	certs := s.TLS != nil && s.TLS.ClientCAFile != ""
 	switch {
 	case s.Auth != nil && certs:
-		return "client certificates and server.auth's credential", true
+		return "client certificates and server.auth's credential"
 	case s.Auth != nil:
-		return "server.auth's credential, the same one that reads findings and gives feedback", true
+		return "server.auth's credential, the same one that reads findings and gives feedback"
 	case certs:
-		return "client certificates", true
+		return "client certificates"
 	}
-	return "no auth: anyone who reaches Detective can push series, which the learned models take and keep", false
+	return "no auth of its own: anyone who reaches it can push series, which the learned models take and keep, so keep it " +
+		"on a trusted network or behind a reverse proxy that authenticates Prometheus"
 }
 
 // AuthMetrics reports whether /metrics needs the credential.
@@ -486,6 +494,11 @@ func (s Server) validate() error {
 		}
 		if !s.WebUI {
 			return errors.New("external_url: links to the web UI need web_ui: true")
+		}
+	}
+	for _, h := range s.AllowedHosts {
+		if h != "*" && !hostNameRE.MatchString(h) {
+			return fmt.Errorf("allowed_hosts: %q: want a host name, such as detective.example.com, without a scheme or port; or * for every name", h)
 		}
 	}
 	return nil

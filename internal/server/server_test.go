@@ -218,6 +218,9 @@ func send(t *testing.T, c *http.Client, method, url, token, body string, header 
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
+	if h, ok := header["Host"]; ok {
+		req.Host = h
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -507,6 +510,70 @@ func TestLogLevels(t *testing.T) {
 	}
 	if api.levels.Level != "info" || api.via[len(api.via)-1] != "web UI" {
 		t.Errorf("after the reset: %+v via %v", api.levels, api.via)
+	}
+}
+
+// TestHosts: without auth, Detective answers only its own names: IP addresses, names without a dot or in local
+// domains, external_url's and allowed_hosts; another name, as a page that rebound its own name to Detective's address
+// sends, is refused and counted, with a WARN once a minute. With auth, or allowed_hosts "*", every name is answered.
+func TestHosts(t *testing.T) {
+	var buf bytes.Buffer
+	levels, _ := logging.ParseLevels("info", nil)
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: levels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Server{Listen: "127.0.0.1:0", ExternalURL: "https://detective.example.com", AllowedHosts: []string{"ops.example.org"}}
+	reg := prometheus.NewRegistry()
+	s, err := server.New(cfg, reg, func() error { return nil }, func() any { return nil }, &fakeAPI{}, nil, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	base := "http://" + s.Addr()
+	for _, host := range []string{
+		"", "127.0.0.1:8080", "[::1]:8080", "10.0.0.7", "localhost:8080", "detective:8080", "detective.", "app.localhost",
+		"detective.monitoring.svc", "detective.monitoring.svc.cluster.local", "detective.internal", "detective.home.arpa", "nas.lan",
+		"detective.example.com", "DETECTIVE.Example.com.:443", "ops.example.org:8443",
+	} {
+		if r := send(t, http.DefaultClient, "GET", base+"/api/status", "", "", map[string]string{"Host": host}); r.StatusCode != http.StatusOK {
+			t.Errorf("host %q: %d %s, want 200", host, r.StatusCode, r.Body)
+		}
+	}
+	for _, host := range []string{"rebound.example.net", "rebound.example.net.:8080", "example.com", "detective.example.com.evil.example"} {
+		if r := send(t, http.DefaultClient, "GET", base+"/api/findings", "", "", map[string]string{"Host": host}); r.StatusCode != http.StatusForbidden ||
+			!strings.Contains(r.Body, "server.allowed_hosts") {
+			t.Errorf("host %q: %d %s, want 403", host, r.StatusCode, r.Body)
+		}
+	}
+	if n := strings.Count(buf.String(), `"msg":"unknown hosts"`); n != 1 || !strings.Contains(buf.String(), `"last_host":"rebound.example.net"`) {
+		t.Errorf("%d WARNs, want 1 naming the host: %s", n, buf.String())
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() == "detective_auth_refused_total" {
+			for _, m := range mf.GetMetric() {
+				refused[m.GetLabel()[0].GetValue()] = m.GetCounter().GetValue()
+			}
+		}
+	}
+	if len(refused) != 1 || refused["unknown host"] != 4 {
+		t.Errorf("refused %v, want 4 unknown hosts", refused)
+	}
+
+	token := testutil.WriteFile(t, t.TempDir(), "token", []byte("s3cret\n"))
+	for _, cfg := range []config.Server{{Auth: &config.ServerAuth{BearerTokenFile: token}}, {AllowedHosts: []string{"*"}}} {
+		base := start(t, cfg, &fakeAPI{}, nil)
+		if r := send(t, http.DefaultClient, "GET", base+"/api/status", "s3cret", "", map[string]string{"Host": "rebound.example.net"}); r.StatusCode != http.StatusOK {
+			t.Errorf("%+v, another name: %d %s, want 200", cfg, r.StatusCode, r.Body)
+		}
 	}
 }
 
