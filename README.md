@@ -6,7 +6,7 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 
 **Getting started:** the [quickstart](docs/quickstart.md) sets it up with Docker Compose, and the [configuration reference](docs/configuration.md) describes every setting.
 
-> **Status:** early development. Detection and LLM triage work: metric, log and change detectors over seasonal baselines, correlated into candidates; log templates classified by the LLM; each candidate triaged with an evidence pack and read-only tools, verified, stored and shown as a Grafana annotation and in an optional web UI, where people review them. Alertmanager notifications are built and off by default (shadow mode) while findings are reviewed.
+> **Status:** early, before 1.0, and running against a real stack daily. Detection, LLM triage with tools, verification, notifications through Alertmanager (shadow mode by default) and Grafana annotations work, as do the web UI with feedback, suppression rules and comparing models (`detective eval`). The learned models of metric series (`metricml`) are experimental. Expect configuration and API changes before 1.0.
 
 ## Commands
 
@@ -249,6 +249,11 @@ npm run build                  # into internal/webui/dist, with the web UI's thi
 go run ./internal/tools/notices # the Go modules' notices, in front of the web UI's
 go build -tags embed ./cmd/detective
 ```
+
+## Contributing
+
+Issues and patches are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how, and [SECURITY.md](SECURITY.md) how to
+report a vulnerability privately and how to run Detective safely.
 
 ## Licence
 
