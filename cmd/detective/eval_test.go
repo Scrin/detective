@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,10 @@ import (
 type judgeLLM struct {
 	mu       sync.Mutex
 	evidence []string
+	// delay holds each answer back, so requests made at once overlap; inflight counts those being answered, and peak
+	// the most at once.
+	delay          time.Duration
+	inflight, peak int
 }
 
 func (j *judgeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +44,15 @@ func (j *judgeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user := req.Messages[1].Content
 	j.mu.Lock()
 	j.evidence = append(j.evidence, user)
+	j.inflight++
+	j.peak = max(j.peak, j.inflight)
 	j.mu.Unlock()
+	time.Sleep(j.delay)
+	defer func() {
+		j.mu.Lock()
+		j.inflight--
+		j.mu.Unlock()
+	}()
 	verdict, severity := "expected", "info"
 	if req.Model == "b" || strings.Contains(user, "disk") {
 		verdict, severity = "anomaly", "warning"
@@ -116,8 +129,27 @@ func TestEval(t *testing.T) {
 	if strings.Contains(got, "cpu anomaly") {
 		t.Errorf("an unlabelled finding was judged:\n%s", got)
 	}
+
 	if len(llm.evidence) != 8 || !strings.Contains(llm.evidence[0], "E1 [signal] disk use on web1") {
 		t.Errorf("%d requests; first evidence %q", len(llm.evidence), llm.evidence[0])
+	}
+
+	// With -parallel 2 the two variants judge at once, and the report is the same.
+	llm.mu.Lock()
+	llm.delay, llm.peak = 20*time.Millisecond, 0
+	llm.mu.Unlock()
+	var par bytes.Buffer
+	if err := runEval(ctx, []string{"-config", cfgPath, "-variants", variants, "-runs", "2", "-parallel", "2"}, &par); err != nil {
+		t.Fatal(err)
+	}
+	if gotPar := strings.Join(strings.Fields(par.String()), " "); gotPar != got {
+		t.Errorf("-parallel 2 reported\n%s\nwant the sequential report\n%s", gotPar, got)
+	}
+	if llm.peak != 2 {
+		t.Errorf("%d requests at once at most, want 2: one for each variant", llm.peak)
+	}
+	if err := runEval(ctx, []string{"-config", cfgPath, "-parallel", "0"}, io.Discard); err == nil || !strings.Contains(err.Error(), "-parallel must be 1 or more") {
+		t.Errorf("-parallel 0: %v", err)
 	}
 
 	// Naming a finding judges it, labelled or not.

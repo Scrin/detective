@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -72,11 +73,15 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	only := fs.String("cases", "", "comma-separated finding IDs to judge, labelled or not, with #n for a finding's n-th judgement when it was judged again (default: every labelled judgement)")
 	live := fs.Bool("live", false, "triage again with today's evidence and tools as of each case's time, which reads the stack as backtest does (default: judge the stored evidence again)")
 	outPath := fs.String("out", "", "also write every answer to this file, as JSON lines")
+	parallel := fs.Int("parallel", 1, "how many variants judge at once; each still takes its cases one at a time, at its own requests_per_minute, so more than the variants gains nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *runs < 1 {
 		return errors.New("-runs must be 1 or more")
+	}
+	if *parallel < 1 {
+		return errors.New("-parallel must be 1 or more")
 	}
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
@@ -131,31 +136,75 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(os.Stderr, "eval: %d %s × %d %s × %d %s, from %s\n", len(cases), plural(len(cases), "case", "cases"), len(set),
 		plural(len(set), "variant", "variants"), *runs, plural(*runs, "run", "runs"), mode)
-	var answers []evalAnswer
-	for run := 1; run <= *runs; run++ {
-		for i, c := range cases {
-			for _, v := range set {
-				a := judge(ctx, v, c, all, run, cfg.Notify.Alertmanager.MinSeverity)
-				answers = append(answers, a)
-				if out != nil {
-					line, _ := json.Marshal(a)
-					fmt.Fprintln(out, string(line))
-				}
-				result := a.Error
-				if a.Verdict != nil {
-					result = a.Verdict.Verdict + " " + a.Verdict.Severity
-					if a.Notify {
-						result += ", would notify"
+	answers, err := judgeAll(ctx, set, cases, all, *runs, *parallel, cfg.Notify.Alertmanager.MinSeverity, out)
+	if err != nil {
+		return err
+	}
+	return writeEval(stdout, cases, set, answers, *runs, mode, cfg.Notify.Alertmanager.MinSeverity)
+}
+
+// judgeAll has every variant judge every case, runs times, and returns the answers in order: run by run, case by
+// case, variant by variant. Up to parallel variants judge at once, each one case at a time, as a variant's triage
+// replays one case's time at a time. Each answer is reported, and written to out, as it comes.
+func judgeAll(ctx context.Context, set []evalVariant, cases []evalCase, all []correlate.Candidate, runs, parallel int,
+	minSeverity config.Severity, out io.Writer,
+) ([]evalAnswer, error) {
+	answers := make([]evalAnswer, runs*len(cases)*len(set))
+	var mu sync.Mutex
+	one := func(run, i, j int) {
+		v, c := set[j], cases[i]
+		a := judge(ctx, v, c, all, run, minSeverity)
+		mu.Lock()
+		defer mu.Unlock()
+		answers[((run-1)*len(cases)+i)*len(set)+j] = a
+		if out != nil {
+			line, _ := json.Marshal(a)
+			fmt.Fprintln(out, string(line))
+		}
+		result := a.Error
+		if a.Verdict != nil {
+			result = a.Verdict.Verdict + " " + a.Verdict.Severity
+			if a.Notify {
+				result += ", would notify"
+			}
+		}
+		fmt.Fprintf(os.Stderr, "  run %d, case %d of %d (%s), %s: %s\n", run, i+1, len(cases), a.Finding, v.Name, result)
+	}
+	if parallel == 1 || len(set) == 1 {
+		for run := 1; run <= runs; run++ {
+			for i := range cases {
+				for j := range set {
+					if one(run, i, j); ctx.Err() != nil {
+						return nil, ctx.Err()
 					}
-				}
-				fmt.Fprintf(os.Stderr, "  run %d, case %d of %d (%s), %s: %s\n", run, i+1, len(cases), a.Finding, v.Name, result)
-				if ctx.Err() != nil {
-					return ctx.Err()
 				}
 			}
 		}
+		return answers, nil
 	}
-	return writeEval(stdout, cases, set, answers, *runs, mode, cfg.Notify.Alertmanager.MinSeverity)
+	// A slot for each variant judging now: each variant's cases in turn, taking a slot for each.
+	slots := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for j := range set {
+		wg.Go(func() {
+			for run := 1; run <= runs; run++ {
+				for i := range cases {
+					select {
+					case slots <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
+					one(run, i, j)
+					<-slots
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return answers, nil
 }
 
 // evalCases are the findings to judge, oldest first: the labelled ones that started within since, or those named in
