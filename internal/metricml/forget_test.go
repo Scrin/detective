@@ -1,10 +1,12 @@
 package metricml
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -119,19 +121,24 @@ func TestForgetBreaks(t *testing.T) {
 		t.Errorf("let go of %d series after 25 hours of h1's data, want h2", n)
 	}
 
-	// One HA cluster sends nothing for 30 hours while the other sends: its series aren't silent.
+	// One HA cluster sends nothing while the other sends: its series aren't silent, until the cluster has sent nothing
+	// for as long as a series may: then it's gone, its series and its clock.
 	d = New(DefaultConfig(), compose(), nil)
 	d.clusterLabel = "zone"
 	a := map[string]string{"__name__": "queue_depth", "host": "h1", "job": "app", "zone": "z1"}
 	b := map[string]string{"__name__": "queue_depth", "host": "h2", "job": "app", "zone": "z2"}
-	feedAll(d, t0, end, until(a, "a", forever), until(b, "b", t0.Add(2*time.Hour)))
+	feedAll(d, t0, t0.Add(25*time.Hour), until(a, "a", forever), until(b, "b", t0.Add(2*time.Hour)))
 	if n := d.Forget(24 * time.Hour); n != 0 {
-		t.Errorf("let go of %d series of a cluster that sent nothing, want none", n)
+		t.Errorf("let go of %d series of a cluster that sent nothing for 23 hours of the other's data, want none", n)
+	}
+	saved, _ := d.Checkpoint(true)
+	feedAll(d, t0.Add(25*time.Hour), end, until(a, "a", forever))
+	if n := d.Forget(24 * time.Hour); n != 1 || d.series[key(a)] == nil || d.series[key(b)] != nil || d.clocks["z2"] != nil {
+		t.Errorf("let go of %d series after z2 sent nothing for 28 hours of z1's data, z2's clock %v; want h2, and the clock gone", n, d.clocks["z2"])
 	}
 
 	// A series a restart restored, which hasn't sent since, is let go once others have sent long enough after the
 	// start, not counting the time before it.
-	saved, _ := d.Checkpoint(true)
 	r := New(DefaultConfig(), compose(), nil)
 	if n := r.Restore(saved, nil, end); n != 2 {
 		t.Fatalf("restored %d, want 2", n)
@@ -143,6 +150,76 @@ func TestForgetBreaks(t *testing.T) {
 	feedAll(r, end.Add(48*time.Hour), end.Add(73*time.Hour), until(h9, "h9", forever))
 	if n := r.Forget(24 * time.Hour); n != 2 {
 		t.Errorf("let go of %d restored series after 25 hours of others' data, want both", n)
+	}
+}
+
+// TestMakeRoom: past the limit, the series quiet longest are let go, down to 95% of it, and only those quiet at least
+// 15 minutes; their keys are named for their saved states to be deleted.
+func TestMakeRoom(t *testing.T) {
+	d := New(DefaultConfig(), compose(), nil)
+	var ss []sender
+	for i := range 30 {
+		h := fmt.Sprintf("h%02d", i)
+		end := forever
+		if i >= 10 {
+			end = t0.Add(time.Duration(i) * 10 * time.Minute) // h10 stops at 100 minutes, h29 at 290
+		}
+		ss = append(ss, until(gauge(h), h, end))
+	}
+	feedAll(d, t0, t0.Add(5*time.Hour), ss...)
+	if n := d.MakeRoom(30); n != 0 {
+		t.Errorf("at the limit: let go of %d, want none", n)
+	}
+	if n := d.MakeRoom(20); n != 11 || len(d.series) != 19 {
+		t.Errorf("30 series, limit 20: let go of %d, %d left; want 11, 19 left", n, len(d.series))
+	}
+	gone := d.Forgotten()
+	for i := range 30 {
+		_, kept := d.series[key(gauge(fmt.Sprintf("h%02d", i)))]
+		if want := i < 10 || i >= 21; kept != want {
+			t.Errorf("h%02d kept %t, want %t: the senders and the 9 quiet least kept", i, kept, want)
+		}
+	}
+	if len(gone) != 11 {
+		t.Errorf("named %d to delete, want 11", len(gone))
+	}
+	// h29 last sent 10 minutes ago and stays, with the senders, over the limit; h21 to h28 are let go.
+	if n := d.MakeRoom(5); n != 8 || len(d.series) != 11 || d.series[key(gauge("h29"))] == nil {
+		t.Errorf("limit 5: let go of %d, %d left; want 8, the senders and h29, quiet under 15 minutes, left", n, len(d.series))
+	}
+}
+
+// TestLiveChurn: series that each send once and never again, a round of them every 16 minutes, are let go for room as
+// the Live steps, so the models hold about max_series, not every round of the last forget_after.
+func TestLiveChurn(t *testing.T) {
+	l, err := NewLive(LiveOptions{
+		Step: time.Minute, Config: DefaultConfig(), Mapping: compose(), Tiers: NewTiers(DefaultRollup(), DefaultRollup(), 10),
+		Push: PushOptions{MaxSeries: 100}, ForgetAfter: 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steady := []remotewrite.Label{{Name: "__name__", Value: "queue_depth"}, {Name: "host", Value: "steady"}, {Name: "job", Value: "app"}}
+	most, evicted := 0, 0
+	for m := range 20 * 16 {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		req := remotewrite.Request{Series: []remotewrite.Series{{Labels: steady, Samples: []remotewrite.Sample{{Value: 1, Timestamp: at.UnixMilli()}}}}}
+		if m%16 == 0 {
+			for i := range 100 {
+				req.Series = append(req.Series, remotewrite.Series{
+					Labels:  []remotewrite.Label{{Name: "__name__", Value: "queue_depth"}, {Name: "host", Value: fmt.Sprintf("r%d-%d", m/16, i)}, {Name: "job", Value: "app"}},
+					Samples: []remotewrite.Sample{{Value: 1, Timestamp: at.UnixMilli()}},
+				})
+			}
+		}
+		b, _ := l.Take(at, req)
+		l.Feed(b)
+		evicted += l.StepTo(at).Evicted
+		most = max(most, len(l.d.series))
+	}
+	if most > 101 || evicted < 19*90 {
+		t.Errorf("20 rounds of 100 new series, max_series 100: at most %d series after a step, %d let go for room; want about 100, the rest let go",
+			most, evicted)
 	}
 }
 

@@ -252,20 +252,20 @@ func TestMetricMLForgets(t *testing.T) {
 		}
 	}
 	evaluate(start.Add(25 * time.Hour))
-	if read(ml.m.forgotten) != 0 {
-		t.Fatalf("25 hours without any data: %v let go, want none", read(ml.m.forgotten))
+	if read(ml.m.forgotten.WithLabelValues("silent")) != 0 {
+		t.Fatalf("25 hours without any data: %v let go, want none", read(ml.m.forgotten.WithLabelValues("silent")))
 	}
 	back := start.Add(26 * time.Hour)
 	push(back, back.Add(23*time.Hour))
 	evaluate(back.Add(23 * time.Hour))
-	if read(ml.m.forgotten) != 0 {
-		t.Fatalf("silent for 23 hours of h2's data: %v let go, want none", read(ml.m.forgotten))
+	if read(ml.m.forgotten.WithLabelValues("silent")) != 0 {
+		t.Fatalf("silent for 23 hours of h2's data: %v let go, want none", read(ml.m.forgotten.WithLabelValues("silent")))
 	}
 	push(back.Add(23*time.Hour), back.Add(25*time.Hour))
 	evaluate(back.Add(25 * time.Hour))
 	key := "queue_depth,host=h1,job=app"
-	if read(ml.m.forgotten) != 1 || len(forgets) == 0 || !slices.Equal(forgets[len(forgets)-1], []string{key}) {
-		t.Fatalf("silent for 25 hours of h2's data: %v let go, deletes %v; want h1, its state deleted", read(ml.m.forgotten), forgets)
+	if read(ml.m.forgotten.WithLabelValues("silent")) != 1 || len(forgets) == 0 || !slices.Equal(forgets[len(forgets)-1], []string{key}) {
+		t.Fatalf("silent for 25 hours of h2's data: %v let go, deletes %v; want h1, its state deleted", read(ml.m.forgotten.WithLabelValues("silent")), forgets)
 	}
 	fail = false
 	n := len(forgets)

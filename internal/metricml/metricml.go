@@ -109,9 +109,11 @@ type Detector struct {
 	goneEnded []Ended
 	forgotten []string
 	// clocks are how long each source has been sending, by its HA cluster's value of clusterLabel, or "" for every
-	// series without one: a series' silence counts on its source's clock.
+	// series without one: a series' silence counts on its source's clock; all is the clock of all the data, a
+	// source's quiet counts on it.
 	clusterLabel string
 	clocks       map[string]*dataClock
+	all          dataClock
 }
 
 // New returns a detector. types are the metric families' types from the metrics store's metadata (counter, gauge,
@@ -208,7 +210,7 @@ func (d *Detector) prepare(batch []query.Series) [][]*feed {
 	for i := range batch {
 		raw := &batch[i]
 		if n := len(raw.Points); n > 0 {
-			d.clockOf(raw.Labels).saw(instantOf(raw.Points[n-1].T))
+			d.heard(raw.Labels, instantOf(raw.Points[n-1].T))
 		}
 		name := raw.Labels["__name__"]
 		ty := classify(name, d.types)

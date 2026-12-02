@@ -66,8 +66,9 @@ type mlState struct {
 	saveAll       bool
 	unsaved       []metricml.Ended
 	unforgotten   []string
-	// forgetAfter is metricml.forget_after, for the log line of the series let go.
+	// forgetAfter is metricml.forget_after and maxSeries metricml.push.max_series, for the log lines of the series let go.
 	forgetAfter time.Duration
+	maxSeries   int
 	// lastSave is when a checkpoint last went through, and savedSeries how many series' states they saved.
 	lastSave    time.Time
 	savedSeries int
@@ -159,7 +160,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	ml := &mlState{
 		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay,
 		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
-		forgetAfter: time.Duration(mc.ForgetAfter),
+		forgetAfter: time.Duration(mc.ForgetAfter), maxSeries: mc.Push.MaxSeries,
 	}
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
@@ -396,8 +397,12 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	}
 	ml.mu.Unlock()
 	if mr.Forgotten > 0 {
-		ml.m.forgotten.Add(float64(mr.Forgotten))
-		ml.log.InfoContext(ctx, "series forgotten", "series", mr.Forgotten, "silent_for", ml.forgetAfter)
+		ml.m.forgotten.WithLabelValues("silent").Add(float64(mr.Forgotten))
+		ml.log.InfoContext(ctx, "series forgotten", "series", mr.Forgotten, "reason", "silent", "silent_for", ml.forgetAfter)
+	}
+	if mr.Evicted > 0 {
+		ml.m.forgotten.WithLabelValues("full").Add(float64(mr.Evicted))
+		ml.log.InfoContext(ctx, "series forgotten", "series", mr.Evicted, "reason", "full", "max_series", ml.maxSeries)
 	}
 	ml.countPush(pc)
 	if ml.backfill != nil {
@@ -841,9 +846,9 @@ func (ml *mlState) Jury(display metricml.Display, pin metricml.Pin) (metricml.Ju
 type mlMetrics struct {
 	ready, evalSeconds, series, models, anomalous, restored, resumed prometheus.Gauge
 	backfillWaiting, backfillOldest, backfillRemaining               prometheus.Gauge
-	backfilled                                                       *prometheus.CounterVec
+	backfilled, forgotten                                            *prometheus.CounterVec
 	backfillPoints, backfillQueries                                  prometheus.Counter
-	samples, saved, forgotten                                        prometheus.Counter
+	samples, saved                                                   prometheus.Counter
 	bits, trainings, retyped, signals, candidates                    *prometheus.CounterVec
 	open                                                             *prometheus.GaugeVec
 	pushSamples, pushBytes                                           *prometheus.CounterVec
@@ -880,9 +885,10 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 		saved: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_saved_series_total", Help: "Series' states saved to the store, at the checkpoints and at a stop.",
 		}),
-		forgotten: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "detective_metricml_forgotten_series_total", Help: "Series let go after sending nothing for metricml.forget_after, their models and saved state dropped.",
-		}),
+		forgotten: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_metricml_forgotten_series_total",
+			Help: "Series let go, their models and saved state dropped, by reason: silent for metricml.forget_after, or full, for room under metricml.push.max_series.",
+		}, []string{"reason"}),
 		samples: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "detective_metricml_samples_scored_total", Help: "Samples the models scored.",
 		}),
@@ -932,6 +938,9 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 	}
 	for _, r := range []string{"found", "empty", "not_found", "failed"} {
 		m.backfilled.WithLabelValues(r)
+	}
+	for _, r := range []string{"silent", "full"} {
+		m.forgotten.WithLabelValues(r)
 	}
 	for _, role := range []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined} {
 		m.candidates.WithLabelValues(role)

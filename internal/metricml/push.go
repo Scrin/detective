@@ -23,10 +23,33 @@ const (
 	PushUnsupported  = "unsupported"   // native histograms and exemplars
 	PushUnpaired     = "unpaired"      // a _sum or _count whose other half of the step didn't come
 	PushOutOfBounds  = "out_of_bounds" // more than pushAhead after the request or pushBehind before it
+	PushLabelLimit   = "label_limit"   // a series with more labels than maxPushLabels, or longer than maxPushLabelBytes
 )
 
 // PushResults are every push result, for counters to start at 0.
-var PushResults = []string{PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired, PushOutOfBounds}
+var PushResults = []string{
+	PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired, PushOutOfBounds,
+	PushLabelLimit,
+}
+
+// maxPushLabels and maxPushLabelBytes bound a pushed series' labels, their names and values together: more than real
+// series carry, and few enough that the series the models hold can't take more memory in labels than in models.
+const (
+	maxPushLabels     = 64
+	maxPushLabelBytes = 4096
+)
+
+// overLabelLimit reports whether a series' labels are more than a pushed series' may be.
+func overLabelLimit(ls []remotewrite.Label) bool {
+	if len(ls) > maxPushLabels {
+		return true
+	}
+	n := 0
+	for _, l := range ls {
+		n += len(l.Name) + len(l.Value)
+	}
+	return n > maxPushLabelBytes
+}
 
 // pushAhead and pushBehind bound a pushed sample's time around the request's: Prometheus sends samples as it scrapes
 // them, or from its WAL after an outage, hours old at most. A time far outside, such as a clock gone wrong or
@@ -141,6 +164,10 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 	p.sweep(now)
 	c.add(PushUnsupported, req.Histograms+req.Exemplars)
 	for _, rs := range req.Series {
+		if overLabelLimit(rs.Labels) {
+			c.add(PushLabelLimit, len(rs.Samples))
+			continue
+		}
 		if !p.fromElected(now, rs.Labels, &c) {
 			c.add(PushOtherReplica, len(rs.Samples))
 			continue

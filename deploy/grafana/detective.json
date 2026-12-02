@@ -8067,7 +8067,7 @@
     {
       "type": "timeseries",
       "title": "Series' states saved per hour, and series let go",
-      "description": "Checkpoints every 10 minutes and at a stop save each series about once a training. Failed checkpoints are in the store's errors, op metricml. Let go: series silent for metricml.forget_after, their models and saved state dropped; a rise is series replaced, such as containers recreated.",
+      "description": "Checkpoints every 10 minutes and at a stop save each series about once a training. Failed checkpoints are in the store's errors, op metricml. Let go: series silent for metricml.forget_after, their models and saved state dropped, a rise being series replaced, such as containers recreated; full, the series silent longest, for room under metricml.push.max_series.",
       "id": 102,
       "datasource": {
         "type": "prometheus",
@@ -8109,8 +8109,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(detective_metricml_forgotten_series_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
-          "legendFormat": "let go",
+          "expr": "sum by (reason) (increase(detective_metricml_forgotten_series_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "let go: {{reason}}",
           "refId": "C",
           "range": true,
           "instant": false,

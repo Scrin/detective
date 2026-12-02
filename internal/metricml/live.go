@@ -23,9 +23,10 @@ type Live struct {
 	push *pusher
 	now  func() time.Time
 	// forgetAfter is how long a series may send nothing before it's let go, 0 for never; swept, when StepTo last
-	// looked.
+	// looked; maxSeries, the most series the models hold, as the push takes, 0 for no cap.
 	forgetAfter time.Duration
 	swept       time.Time
+	maxSeries   int
 }
 
 // LiveOptions are how a Live takes its samples and raises signals.
@@ -56,7 +57,7 @@ func NewLive(o LiveOptions) (*Live, error) {
 	}
 	l := &Live{
 		d: New(o.Config, o.Mapping, o.Types), step: o.Step, tiers: o.Tiers, push: newPusher(o.Push, o.Step, o.Types), now: o.Now,
-		forgetAfter: o.ForgetAfter,
+		forgetAfter: o.ForgetAfter, maxSeries: o.Push.MaxSeries,
 	}
 	if l.now == nil {
 		l.now = time.Now
@@ -93,13 +94,14 @@ func (l *Live) Feed(batch []query.Series) {
 // StepTo steps the tiers to to, a step at a time since the last, on the models as they stand: the samples are fed as
 // they come, and the evaluation only raises the signals. The first steps only to; after a long pause it steps at
 // most catchUp, the newest. Every forgetEvery, it lets go of the series silent for ForgetAfter while their source
-// sent.
+// sent; and each time, of the series quiet longest when the models hold more than the push's MaxSeries.
 func (l *Live) StepTo(to time.Time) Result {
 	var res Result
 	if l.forgetAfter > 0 && to.Sub(l.swept) >= forgetEvery {
 		l.swept = to
 		res.Forgotten = l.d.Forget(l.forgetAfter)
 	}
+	res.Evicted = l.d.MakeRoom(l.maxSeries)
 	end := to.Truncate(l.step)
 	if !end.After(l.read) {
 		return res
@@ -179,7 +181,9 @@ func (l *Live) FeedTo(ctx context.Context, src Ranger, selectors []string, to ti
 // Result is one evaluation's signals, and how many series it let go.
 type Result struct {
 	Opened, Closed []detect.Signal
-	Forgotten      int
+	// Forgotten are the series let go after sending nothing for ForgetAfter; Evicted, those let go for room under
+	// MaxSeries.
+	Forgotten, Evicted int
 }
 
 // Wall returns display's LED wall now: its frame, and its layout when version isn't the current one. Its signals are
