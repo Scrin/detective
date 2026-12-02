@@ -245,6 +245,21 @@ cd web && npm ci && npm run dev                     # the UI at http://localhost
 
 npm run check                  # eslint, prettier, tsc
 npm test                       # vitest, against the API's golden responses in internal/webapi/testdata
-npm run build                  # into internal/webui/dist
+npm run build                  # into internal/webui/dist, with the web UI's third-party notices
+go run ./internal/tools/notices # the Go modules' notices, in front of the web UI's
 go build -tags embed ./cmd/detective
 ```
+
+## Licence
+
+Detective is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version (SPDX: `GPL-3.0-or-later`). It is distributed in the hope that it will be useful, but without any warranty;
+without even the implied warranty of merchantability or fitness for a particular purpose. See [`LICENSE`](LICENSE)
+for the full text.
+
+It is built with Go, Go modules and, in its web UI, npm packages under their own permissive licences. Their licence and
+notice files are collected into `third-party-notices.txt`: the web UI serves it at
+`/third-party-notices.txt`, linked from its footer, and the image carries it in `/usr/share/doc/detective/` beside
+the licence. `npm run build` writes the web UI's part, and `go run ./internal/tools/notices` puts Go itself and the Go
+modules in front of it before `go build -tags embed`.

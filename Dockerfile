@@ -21,6 +21,10 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web /src/internal/webui/dist ./internal/webui/dist
+# The third-party notices: the Go modules built in, put in front of the web UI's packages, which its build listed.
+# The binary embeds them with the web UI; the image also carries them beside the licence.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go run ./internal/tools/notices
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags embed \
     -ldflags="-s -w -X github.com/Scrin/detective/internal/version.Version=${VERSION} -X github.com/Scrin/detective/internal/version.Revision=${REVISION}" \
@@ -28,6 +32,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 # Static, nonroot (UID 65532), no shell; it carries a CA bundle and tzdata.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99
+LABEL org.opencontainers.image.licenses="GPL-3.0-or-later"
+COPY LICENSE /usr/share/doc/detective/LICENSE
+COPY --from=build /src/internal/webui/dist/third-party-notices.txt /usr/share/doc/detective/third-party-notices.txt
 COPY --from=build /out/detective /usr/bin/detective
 USER 65532:65532
 WORKDIR /etc/detective

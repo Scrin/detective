@@ -50,6 +50,7 @@ CI (.github/workflows/ci.yml) runs the same commands, so passing them locally pr
 - `internal/clock`: real and manual clocks.
 - `internal/logging`: the log levels (TRACE to CRITICAL, with NOTICE), levels per component, and levels changed at runtime that revert.
 - `internal/tracing`: spans of Detective's own work: the tracer, trace context in and out, attribute names. `otlp` sets the SDK up and exports OTLP/HTTP through `internal/conn`, without gRPC; `tracingtest` records spans in tests.
+- `internal/tools/notices`: writes the third-party notices the binary and image carry: Go itself and the Go modules built in, in front of the web UI's packages that `web/scripts/notices.mjs` lists at `npm run build`.
 - `internal/testutil`: a throwaway PKI, guarded HTTPS test servers and fake backends; `pgtest` gives each test a PostgreSQL database of its own.
 
 ## Conventions

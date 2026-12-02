@@ -1,10 +1,11 @@
 {
   "name": "detective-web",
   "private": true,
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/notices.mjs",
     "check": "eslint . && prettier --check . && tsc -b",
     "format": "prettier --write .",
     "test": "vitest run"

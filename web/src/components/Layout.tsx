@@ -87,6 +87,25 @@ export default function Layout() {
       <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
         <Outlet />
       </main>
+      <footer className="mx-auto max-w-[1600px] px-4 pb-6 text-xs text-zinc-600 sm:px-6">
+        Detective is free software under the{' '}
+        <a
+          href="https://www.gnu.org/licenses/gpl-3.0.html"
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-zinc-400"
+        >
+          GNU General Public License, version 3 or later
+        </a>
+        {' · '}
+        <a href="https://github.com/Scrin/detective" target="_blank" rel="noreferrer" className="hover:text-zinc-400">
+          Source
+        </a>
+        {' · '}
+        <a href="/third-party-notices.txt" className="hover:text-zinc-400">
+          Third-party notices
+        </a>
+      </footer>
     </div>
   )
 }

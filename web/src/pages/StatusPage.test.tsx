@@ -8,6 +8,23 @@ describe('StatusPage', () => {
     vi.unstubAllGlobals()
   })
 
+  it('names the licence, and links the source and the third-party notices, in the footer', async () => {
+    mockApi()
+    renderAt('/status')
+    const footer = (await screen.findByText(/Detective is free software/)).closest('footer')!
+    expect(
+      within(footer).getByRole('link', { name: /GNU General Public License, version 3 or later/ }),
+    ).toHaveAttribute('href', 'https://www.gnu.org/licenses/gpl-3.0.html')
+    expect(within(footer).getByRole('link', { name: 'Source' })).toHaveAttribute(
+      'href',
+      'https://github.com/Scrin/detective',
+    )
+    expect(within(footer).getByRole('link', { name: 'Third-party notices' })).toHaveAttribute(
+      'href',
+      '/third-party-notices.txt',
+    )
+  })
+
   it('says nothing is wrong when there are no problems', async () => {
     mockApi()
     renderAt('/status')
