@@ -486,7 +486,10 @@ labels a series; a larger one gets a 413, which Prometheus doesn't send again: l
 `queue_config`. Two decode at once, and others wait, then get a 503, which Prometheus sends again; so does a request
 while Detective starts or stops. A sample more than 10 minutes after the request or a day before it is left out,
 counted as `out_of_bounds`: a clock gone wrong, or a sender writing times in another unit. A series with more than
-64 labels, or more than 4 KiB of label names and values, is left out, counted as `label_limit`. Pushes are trusted as
+64 labels, or more than 4 KiB of label names and values, is left out, counted as `label_limit`; one without a metric
+name, or with an empty name or one that isn't UTF-8, as `invalid_name`. Names that aren't plain Prometheus names, such
+as OpenTelemetry's with dots, are taken, and quoted in the queries Detective writes of them, as Prometheus 3 reads
+them. Pushes are trusted as
 they come: anyone who can push can send a real series' samples, or send as a replica of a cluster, and once the
 elected replica has been silent for `push.failover`, or after a start, the first replica heard is taken, so a sender
 that keeps pushing as one keeps the real replicas' samples out. Give push only to the Prometheus servers that send

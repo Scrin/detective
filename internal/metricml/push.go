@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
@@ -24,12 +25,13 @@ const (
 	PushUnpaired     = "unpaired"      // a _sum or _count whose other half of the step didn't come
 	PushOutOfBounds  = "out_of_bounds" // more than pushAhead after the request or pushBehind before it
 	PushLabelLimit   = "label_limit"   // a series with more labels than maxPushLabels, or longer than maxPushLabelBytes
+	PushInvalidName  = "invalid_name"  // a series without a metric name, or with an empty or non-UTF-8 name or label name
 )
 
 // PushResults are every push result, for counters to start at 0.
 var PushResults = []string{
 	PushAccepted, PushDuplicate, PushOutOfOrder, PushStale, PushOtherReplica, PushOverCap, PushUnsupported, PushUnpaired, PushOutOfBounds,
-	PushLabelLimit,
+	PushLabelLimit, PushInvalidName,
 }
 
 // maxPushLabels and maxPushLabelBytes bound a pushed series' labels, their names and values together: more than real
@@ -39,16 +41,33 @@ const (
 	maxPushLabelBytes = 4096
 )
 
-// overLabelLimit reports whether a series' labels are more than a pushed series' may be.
-func overLabelLimit(ls []remotewrite.Label) bool {
+// labelProblem says why a pushed series' labels can't be taken, or "": more than a series' may be (PushLabelLimit);
+// or no metric name, or a name or label name that's empty or not UTF-8, as Prometheus never sends (PushInvalidName).
+// Names that aren't plain Prometheus names are taken, as Prometheus 3 sends them, and quoted where queries use them.
+func labelProblem(ls []remotewrite.Label) string {
 	if len(ls) > maxPushLabels {
-		return true
+		return PushLabelLimit
 	}
-	n := 0
+	n, named := 0, false
 	for _, l := range ls {
 		n += len(l.Name) + len(l.Value)
+		if l.Name == "" || !utf8.ValidString(l.Name) {
+			return PushInvalidName
+		}
+		if l.Name == "__name__" {
+			if l.Value == "" || !utf8.ValidString(l.Value) {
+				return PushInvalidName
+			}
+			named = true
+		}
 	}
-	return n > maxPushLabelBytes
+	switch {
+	case n > maxPushLabelBytes:
+		return PushLabelLimit
+	case !named:
+		return PushInvalidName
+	}
+	return ""
 }
 
 // pushAhead and pushBehind bound a pushed sample's time around the request's: Prometheus sends samples as it scrapes
@@ -164,8 +183,8 @@ func (p *pusher) take(now time.Time, req remotewrite.Request) ([]query.Series, P
 	p.sweep(now)
 	c.add(PushUnsupported, req.Histograms+req.Exemplars)
 	for _, rs := range req.Series {
-		if overLabelLimit(rs.Labels) {
-			c.add(PushLabelLimit, len(rs.Samples))
+		if problem := labelProblem(rs.Labels); problem != "" {
+			c.add(problem, len(rs.Samples))
 			continue
 		}
 		if !p.fromElected(now, rs.Labels, &c) {

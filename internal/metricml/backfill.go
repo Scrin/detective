@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -372,7 +373,7 @@ func (l *Live) Adopt(ln *Learned) Adopted {
 func (s *series) historyQuery() string {
 	ms := []string{`__name__=` + strconv.Quote(s.family)}
 	if s.kind == KindMean {
-		ms[0] = `__name__=~` + strconv.Quote(s.family+"_sum|"+s.family+"_count")
+		ms[0] = `__name__=~` + strconv.Quote(regexp.QuoteMeta(s.family)+"_sum|"+regexp.QuoteMeta(s.family)+"_count")
 	}
 	for _, name := range []string{"job", "instance"} {
 		if v := s.labels.get(name); v != "" {

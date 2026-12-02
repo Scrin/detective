@@ -2,6 +2,7 @@ package metricml
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -394,7 +395,15 @@ func fourFigures(x float64) float64 {
 	return v
 }
 
-// promQL is a query for the series with labels as it's modelled: the value, its rate, its mean or its age.
+// plainMetricRE and plainLabelRE are the metric and label names PromQL takes bare; others, such as names with dots,
+// Prometheus 3 takes quoted.
+var (
+	plainMetricRE = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+	plainLabelRE  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+)
+
+// promQL is a query for the series with labels as it's modelled: the value, its rate, its mean or its age. The names
+// came from a push, so any that isn't a plain name is quoted: a name never ends the selector it's in.
 func promQL(labels map[string]string, kind Kind) string {
 	name := labels["__name__"]
 	sel := func(n string) string {
@@ -405,11 +414,18 @@ func promQL(labels map[string]string, kind Kind) string {
 			}
 		}
 		slices.Sort(keys)
-		parts := make([]string, 0, len(keys))
+		parts := make([]string, 0, len(keys)+1)
 		for _, k := range keys {
-			parts = append(parts, k+"="+strconv.Quote(labels[k]))
+			written := k
+			if !plainLabelRE.MatchString(k) {
+				written = strconv.Quote(k)
+			}
+			parts = append(parts, written+"="+strconv.Quote(labels[k]))
 		}
-		return n + "{" + strings.Join(parts, ", ") + "}"
+		if plainMetricRE.MatchString(n) {
+			return n + "{" + strings.Join(parts, ", ") + "}"
+		}
+		return "{" + strings.Join(append([]string{strconv.Quote(n)}, parts...), ", ") + "}"
 	}
 	switch kind {
 	case KindRate:
