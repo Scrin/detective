@@ -521,6 +521,33 @@ func TestNoScopeDoesNotBridge(t *testing.T) {
 	}
 }
 
+// TestResumeMergesNothing: after a crash, a host-level signal comes back with a start of its own, as the learned
+// models' do, within the host window of a container's problem that opened on its host since the restart. It returns
+// to its earlier self's candidate and merges nothing: the container's problem stays a candidate of its own, judged on
+// its own, rather than drawn into one that has been open for hours about something else.
+func TestResumeMergesNothing(t *testing.T) {
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}, Group: inventory.Ref{Label: "job", Value: "search"}}
+	stopped := t0.Add(5 * time.Hour)
+	index, _ := sig("index_reads", host, t0, 0)
+	c := correlate.New(time.UTC)
+	c.Resume([]correlate.Candidate{{ID: "index", Fingerprint: "index", Start: t0, LastActive: t0, Signals: []detect.Signal{index}}}, stopped, nil)
+	media, mediaEnds := sig("media_errors", ent("db1", "shop", "media"), stopped.Add(time.Minute), 30*time.Minute)
+	again, againEnds := sig("index_reads", host, stopped.Add(3*time.Minute), 40*time.Minute)
+	got := feed(c, stopped.Add(time.Minute), stopped.Add(2*time.Hour), []detect.Signal{media, again}, []detect.Signal{mediaEnds, againEnds}, nil)
+	byID := map[string]correlate.Candidate{}
+	for _, cand := range got {
+		byID[cand.ID] = cand
+	}
+	if len(got) != 2 || len(byID["index"].Signals) != 2 || byID["index"].Signals[1].Start != again.Start {
+		t.Fatalf("closed %+v: want the index candidate with its signal again, and the media errors apart", got)
+	}
+	for id, cand := range byID {
+		if id != "index" && (len(cand.Signals) != 1 || cand.Signals[0].ID != "media_errors") {
+			t.Errorf("%s: %+v, want the media errors alone", id, cand.Signals)
+		}
+	}
+}
+
 // TestSealed: a sealed candidate takes no new signals: one that links to it opens a candidate of its own, and the
 // refusal is reported, while a later occurrence of one of its own signals still joins it, merging nothing else it
 // links to. The seal shows in its snapshots, so it's saved, and comes back with Resume.

@@ -29,4 +29,6 @@ come back to it, such as after a restart.
 ## Restarts
 
 Open candidates are saved, and carry on after a restart with their findings and annotations; see
-[Operations](operations.md#restarts).
+[Operations](operations.md#restarts). A signal that comes back after a restart rejoins its own candidate and merges
+nothing into it, as a sealed candidate takes back its own signal: started anew, as after a crash, it would otherwise
+draw in whatever began on its host just then.

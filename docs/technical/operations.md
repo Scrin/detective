@@ -51,7 +51,8 @@ weeks of history from the metrics store and Loki and a day of log lines.
   looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with
   their findings and annotations.
 - A signal whose state wasn't saved, as after a crash, ends at the stop; when it opens again within 30 minutes, it
-  joins its candidate instead of starting another.
+  joins its candidate instead of starting another, and only that one: though it starts anew, near whatever else began
+  just after the restart, it draws nothing else into its candidate.
 - Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come
   back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 

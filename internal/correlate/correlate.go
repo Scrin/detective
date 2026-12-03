@@ -190,7 +190,7 @@ const (
 // linkReasons names what link says.
 var linkReasons = map[string]string{
 	"the same workload":                                            LinkSameWorkload,
-	"the same signal, after a restart":                             LinkAfterRestart,
+	afterRestart:                                                   LinkAfterRestart,
 	"a host-wide signal on the same scope":                         LinkHostWide,
 	"a related entity within the join window":                      LinkRelatedEntity,
 	"a signal on the same host within the host window":             LinkHostLevel,
@@ -468,10 +468,18 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 	}
 	// Merge every linked candidate into the oldest; a signal without a scope merges only candidates on its scopes,
 	// unless it has none yet. A sealed candidate takes back its own signal and merges nothing: what else the signal
-	// links to stays apart.
+	// links to stays apart. So does the candidate of a signal back after a restart: one that starts anew, as after a
+	// crash, also links to whatever started near it on its host, and would draw that into a problem it's no part of.
 	into := near[0]
 	if i := slices.IndexFunc(near, func(x *Candidate) bool { return x.Sealed }); i >= 0 {
 		into, near = near[i], near[i:i+1]
+	}
+	for i, x := range near {
+		if o, ok := c.earlierSelf(x, s); ok {
+			into, near = x, near[i:i+1]
+			why[x], reasons[x] = afterRestart+" as "+o.ID, LinkAfterRestart
+			break
+		}
 	}
 	for _, other := range near[1:] {
 		if s.Entity.Scope.Value == "" {
@@ -711,12 +719,25 @@ func live(o detect.Signal, t time.Time) bool {
 	return o.Active() || t.Sub(o.End) < Linger
 }
 
+// afterRestart is the link of a signal to its earlier self, which a restart ended.
+const afterRestart = "the same signal, after a restart"
+
 // link is the package's link, and also joins a signal to the same signal that a restart ended.
 func (c *Correlator) link(o, s detect.Signal) string {
 	if o.ID == s.ID && c.resumed[signalKey(o)] {
-		return "the same signal, after a restart"
+		return afterRestart
 	}
 	return link(o, s)
+}
+
+// earlierSelf returns cand's member that s is again after a restart, when it has one that can still draw signals.
+func (c *Correlator) earlierSelf(cand *Candidate, s detect.Signal) (detect.Signal, bool) {
+	for _, o := range cand.Signals {
+		if o.ID == s.ID && c.resumed[signalKey(o)] && live(o, s.Start) {
+			return o, true
+		}
+	}
+	return detect.Signal{}, false
 }
 
 // link says why signal s belongs with o, or "" when it doesn't. The same workload links for as long as the
