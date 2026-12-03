@@ -14,25 +14,160 @@ what replaced it.
 
 ## How it works
 
-- **Push:** Prometheus sends the series with `remote_write` as it scrapes them; every series it sends is modelled, up
-  to [`metricml.push.max_series`](configuration.md#metricml), so you choose them with `write_relabel_configs`. One
-  replica of each HA pair is taken. The configuration reference's
-  [Push with `remote_write`](configuration.md#push-with-remote_write) section has the details and limits.
+- **[Push](#push):** Prometheus sends the series with `remote_write` as it scrapes them; every series it sends is
+  modelled, up to `metricml.push.max_series`, so you choose them with `write_relabel_configs`.
 - **Models:** each series keeps a ring of small k-means models of its shape, one trained every three hours on the last
   six, and a check of its usual range. A sample is unusual in shape when every model finds it far from what it
   learned, and out of range when it's outside every model's range.
-- **History:** a series new to Detective has its history read from the metrics store once, in a paced queue, so it's
-  scored within minutes rather than learning for days.
-- **Signals:** an entity's anomalous series of one metric family make a `metricml` signal. It starts as one that only
-  joins other detectors' candidates, as evidence, and draws no other signal into them; it's promoted to open a
-  candidate of its own when its family also meets the `open` conditions, at most `max_candidates_per_day` signals a
-  day. Triage sees the series against the range its models saw ([Triage](triage.md#the-evidence-pack)).
-- **Restarts:** the models are saved in the store every 10 minutes and at a stop, and a start restores them, reading
-  no history.
-- **Forgetting:** a series that has sent nothing for `metricml.forget_after` while the rest of its data came is let
-  go; the models hold at most `max_series` series, letting go of those quiet longest when more come.
-- **Memory:** about 8 KB a series; the configuration reference's [Memory](configuration.md#memory) section has the
-  sizing.
+- **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
+  in a paced queue, so it's scored within minutes rather than learning for days.
+- **[Signals](#signals):** an entity's anomalous series of one metric family make a `metricml` signal, which joins
+  other detectors' candidates and, when it's broad or lasting enough, opens one of its own.
+- **[Restarts](#restarts):** the models are saved in the store, and a start restores them, reading no history.
+- **[Forgetting](#forgetting):** a series that has stopped sending is let go after `metricml.forget_after`, and the
+  models hold at most `max_series` series.
+- **Memory:** about 8 KB a series; [Operations](operations.md#memory) has the sizing.
+
+## Push
+
+Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history,
+and score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
+`remote_write` to the Prometheus servers that scrape the series, pointing at Detective's server with its credential.
+Every series it sends is modelled, up to [`metricml.push.max_series`](configuration.md#metricml), so choose them there,
+with `write_relabel_configs`; leave out histograms' buckets, which the models don't use:
+
+```yaml
+remote_write:
+  - url: https://detective.example.com/api/v1/write
+    authorization: { credentials_file: /etc/prometheus/detective_token }   # server.auth's token
+    write_relabel_configs:
+      - source_labels: [job]
+        regex: node-exporter|docker-stats
+        action: keep
+      - source_labels: [__name__]
+        regex: .+_bucket
+        action: drop
+```
+
+**Who may push.** Without `server.auth` or client certificates, anyone who reaches Detective's port can push: keep it
+on a trusted network, or behind a reverse proxy that authenticates Prometheus. `detective run` and `detective check`
+say how push is protected. Pushes are trusted as they come: anyone who can push can send a real series' samples, or
+send as a replica of a cluster, and once the elected replica has been silent for `push.failover`, or after a start,
+the first replica heard is taken, so a sender that keeps pushing as one keeps the real replicas' samples out. Give push
+only to the Prometheus servers that send it.
+
+**How samples are taken:**
+
+- Each sample is dated to the step at or after its scrape, as a range query reads it. Signals step once an evaluation,
+  at the newest step.
+- A histogram's or summary's `_sum` waits a few seconds for its `_count` of the same scrape, which Prometheus sends
+  separately, and the two become their mean.
+- **HA pairs:** with `push.cluster_label` and `push.replica_label`, one replica's samples of each cluster are taken,
+  and the replica label is left out of the series, as the metrics store's HA deduplication leaves it out. Once the
+  taken replica has been silent for longer than `push.failover`, the next replica to send is taken instead, and what
+  that one sent in the meantime is lost, as in the metrics store's HA deduplication. Without a replica label, every
+  replica's series are taken as series of their own.
+- **Failover:** make `push.failover` longer than a replica's longest silence between requests: with a scrape interval
+  of a minute, and only some series sent, that can be most of a minute. Shorter, the replicas take turns, and as they
+  scrape at different moments, a counter's rate jumps at each turn. The metrics store's own HA failover timeout, such
+  as Mimir's `ha_tracker_failover_timeout`, is a good value.
+- **The cap:** a series silent for 15 minutes leaves room under `push.max_series` for another; over it, new series are
+  counted (`detective_metricml_push_samples_total{result="over_cap"}`), not taken.
+- Native histograms and exemplars aren't used; metric metadata is read once at a start, to type the series.
+
+**Limits.** Requests are `remote_write` 1.0 (Prometheus's default), up to 10 MB as sent and 64 MB decoded, 100,000
+series with samples, 500,000 samples and 256 labels a series; a larger one gets a 413, which Prometheus doesn't send
+again: lower `max_samples_per_send` in its `queue_config`.
+
+- Eight bodies are read at once and two decode; others wait a few seconds, then get a 503, which Prometheus sends
+  again; so does a request while Detective starts or stops. A body that doesn't come whole within 30 seconds gets a
+  408. A request when the learned models are off gets a 404, which Prometheus doesn't send again.
+- A sample more than 10 minutes after the request or a day before it is left out, counted as `out_of_bounds`: a clock
+  gone wrong, or a sender writing times in another unit.
+- A series with more than 64 labels, or more than 4 KiB of label names and values, is left out, counted as
+  `label_limit`; one without a metric name, or with an empty name or one that isn't UTF-8, as `invalid_name`.
+- Names that aren't plain Prometheus names, such as OpenTelemetry's with dots, are taken, and quoted in the queries
+  Detective writes of them, as Prometheus 3 reads them.
+
+## History for new series
+
+A series new to Detective, one no start restored, such as one Prometheus has just been told to send, has its history
+read from the metrics store once, [`metricml.backfill`](configuration.md#metricml) of it (54 hours by default, which
+trains most of a ring of 18 models, one every 3 hours), through the `prometheus` backend's connection.
+
+- Its first pushed sample queues it, in the background, with a query for its metric family, `job` and `instance` that
+  its neighbours queued meanwhile share. A query reads up to a day of the group's history, less for a large group, so
+  a response holds at most some 500,000 points.
+- The queries go one at a time, paced to `metricml.backfill_rate` points and `metricml.backfill_query_rate` queries a
+  second, so a million new series at once are a steady trickle to the metrics store rather than a burst. 54 hours at a
+  minute's step is 3,241 points a series, so the default 100,000 points a second reads some 30 series a second: a
+  million new series take about 9 hours. A group of a few series is read in 3 queries, so the default 2 queries a
+  second reads some 40 small groups a minute. Lower either if the metrics store feels the reads.
+- The history trains models aside, as the pushes would have, and the series takes them, its training window and the
+  time it was first seen, so it's scored from its next sample.
+- Until then it learns from its pushes, as does a series the metrics store doesn't have, or has with nothing to learn
+  from, such as a summary's quantile that is NaN throughout: scored once it has models of its own, about 70 minutes
+  after its first sample, its ring full in two days. With `backfill: 0`, every new series learns this way.
+- Its first three models train on all it sent, as a young model finds much of what it hasn't seen yet unusual; from
+  then on, training leaves out the spans the models found anomalous.
+- Either way the series is saved, so a restart within two days restores it rather than reading it again. A read that
+  fails is tried again a minute later, then two, and up to half an hour apart. The reads count with Detective's others
+  (`detective_queries_total{backend="prometheus"}`), as triage sees them.
+
+## Signals
+
+An entity's anomalous series of one metric family make a `metricml` signal. It starts as one that only joins other
+detectors' candidates, as evidence, and draws no other signal into them; it's promoted to open a candidate of its own
+when its family also meets the `open` conditions. Triage sees the series against the range its models saw
+([Triage](triage.md#the-evidence-pack)).
+
+- **The conditions** (`metricml.join` and `metricml.open`): a share of the family's scored series on the entity
+  anomalous at once, and at least so many of them; or one series anomalous long enough, far enough beyond its models'
+  tolerance, and seen long enough (constant series never make a signal on their own); held for a while, so short flaps
+  make none. A signal ends once its family hasn't met the `join` conditions for `close_after`.
+- **The daily cap:** at most `metricml.max_candidates_per_day` signals are promoted to open candidates in 24 hours. It
+  counts signals, not candidates: one event that makes several families' signals on one entity at once, such as a
+  filesystem's free, available and size bytes, takes one each, though they end up in one candidate. Over it, they only
+  join others (`detective_metricml_signals_total{tier="capped"}`). A restart carries on where the cap stood, saved with
+  each checkpoint: the last day's promotions still count, a signal promoted before it is still promoted, and one the
+  cap held back still waits.
+- **Anomalous spans:** the spans each series was anomalous in stay in the store for `metricml.keep_intervals`, for its
+  page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a
+  day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a
+  series, 100 MB for 25,000 series.
+
+## Restarts
+
+The models are saved in the store every 10 minutes and at a stop, and a start restores them, reading no history. A
+stop also saves where each series stands, its last values and its state, and refuses pushes from then on, so
+Prometheus keeps them; the next start puts the series back where they stood, and Prometheus sends what it kept, so no
+series misses a beat. After a crash the series start their run again at their next sample, unscored for about 9
+minutes. The first training after a start learns from what came since the start, as the window of values it trains
+on isn't saved.
+
+## Forgetting
+
+A series that sends nothing for [`metricml.forget_after`](configuration.md#metricml), while the rest of its data comes,
+is let go, with its models, memory and saved state. Until then a series that comes back, such as a machine off
+overnight, scores again at once; after, it's a new series, and the backfill reads its history again.
+
+- **Only time data comes counts:** while Detective is stopped, nothing reaches it, or an HA cluster sends nothing for
+  15 minutes or more, no series grows more silent, so an outage doesn't let go of every series at once.
+- **A cluster that's gone:** one that sends nothing for a week, or `forget_after` if longer, while the rest send is
+  gone, as a cluster shut down is, and all its series with it. A shorter outage of one site keeps its models, which
+  matters most for series with no history in the metrics store, which can only learn again from their pushes.
+- **Churn:** where series are replaced, such as containers recreated, the models hold the last `forget_after` of them
+  besides those sending, up to `push.max_series` in all. When the models hold more, those that have sent nothing
+  longest, at least 15 minutes, are let go before `forget_after`, down to 95% of it
+  (`detective_metricml_forgotten_series_total{reason="full"}`), so a churn of series can't outgrow it.
+
+## Watching it
+
+The Status page has a card of the models' numbers. Its problems say when push has taken nothing for 5 minutes, when
+the models take more than half the evaluation interval, when the backfill's reads fail, and when a new series has
+waited for its history an hour longer than reading the queue at `metricml.backfill_rate` and `backfill_query_rate`
+takes. The shipped rules alert on the first three (`DetectiveMetricMLPushSilent`, `DetectiveMetricMLSlow`,
+`DetectiveMetricMLBackfillFailing`), and on signals held back by the daily cap (`DetectiveMetricMLCapHit`).
 
 ## The Metric ML page
 
@@ -53,6 +188,8 @@ after the series moves on.
 
 `/showcase` shows the learned models live, full screen for a TV or a spare tab; the Metric ML page's Displays tab has
 its wall and jury, with the same controls.
+
+![The showcase: the LED wall of 3,000 synthetic series grouped by job, a few lit, and the jury of one series' 18 models finding its newest sample unusual in shape](../images/showcase.png)
 
 **The LED wall** has a pixel for every modelled series, in groups, each a panel, then by job and family, calm pixels
 in their job's colour.

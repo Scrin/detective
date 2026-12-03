@@ -5,6 +5,8 @@ default; `server.web_ui: true` turns it on.
 
 ## The pages
 
+![A finding's page: its verdict, severity and confidence, the probable cause with the evidence it cites, a cause the verifier dropped, the timeline of its signals, its earlier judgement, and buttons for feedback](../images/finding.png)
+
 - **Findings:** a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier
   changed, the signals and the model's tool calls, and buttons for feedback. Keyboard shortcuts cover the whole
   review.
@@ -42,6 +44,9 @@ buffering off for it, and an event at least every 15 seconds keeps it inside ngi
 proxy that buffers responses otherwise needs buffering off for `/api/metricml/stream`; without that, the displays
 poll.
 
+A request's headers must come within 10 seconds and its body within 30; a connection idle for two minutes is closed.
+Responses have no time limit, so the live displays' streams can last.
+
 ## Links into Grafana
 
 With `sources.grafana` configured, each signal in a finding links to Grafana's Explore, from an hour before it to half
@@ -73,9 +78,18 @@ Anyone who reaches it can read findings, including the redacted evidence and the
 change log levels. Like Loki and Mimir, Detective expects you to put it behind authentication you choose when it's
 reachable beyond a trusted network.
 
-Without `server.auth`, it answers only requests addressed to its own names, so a web page someone on the network opens
-can't reach it through their browser by DNS rebinding; a name it doesn't know needs
-[`server.allowed_hosts`](configuration.md#server).
+**Without `server.auth`,** Detective trusts everyone who reaches its port: they can read findings, give feedback,
+change log levels and, with the learned models, push series. It answers only requests addressed to its own names, so a
+web page someone on that network opens can't reach it through their browser: a page can point a name of its own at
+Detective's address after it loads (DNS rebinding), but its requests still carry that name. A request to another name
+gets a 403 and counts as `unknown host`, with a WARN, `unknown hosts`, at most once a minute naming the last one. If
+people or Prometheus reach Detective by a name it doesn't know, add the name to
+[`server.allowed_hosts`](configuration.md#server). Anything reachable beyond a trusted network needs `server.auth` and
+TLS, or an authenticating reverse proxy.
+
+**Refusals:** `detective_auth_refused_total{reason}` counts the requests refused for their credential: `no
+credential`, `wrong credential` or `no client certificate`. While wrong credentials keep coming, a WARN, `wrong
+credentials`, says how many at most once a minute. Detective doesn't slow down guessing; a reverse proxy in front can.
 
 | `server` setting | The web UI |
 |---|---|
@@ -115,21 +129,5 @@ credentials to give feedback.
 
 ## The API
 
-The web UI is a client of Detective's HTTP API, which scripts can use too, with the same authentication. Responses are
-JSON. Until 1.0 the API may change in a minor release.
-
-| Endpoint | What it does |
-|---|---|
-| `GET /healthz` | Whether Detective is healthy; always open, for health checks |
-| `GET /metrics` | Detective's own metrics ([reference](metrics.md)) |
-| `GET /api/status` | What Detective is doing, and what's wrong with it now |
-| `GET /api/findings`, `GET /api/findings/{id}` | Findings, newest first, paged; one in full |
-| `POST /api/findings/{id}/feedback` | Feedback on a finding: `{"feedback": "useful" \| "noise" \| "wrong-cause", "note": "…"}` |
-| `GET /api/candidates`, `GET /api/candidates/{id}` | Candidates; one in full |
-| `GET /api/overview` | The overview's numbers for a period |
-| `GET /api/rules` | The suppression rules and the suggested ones |
-| `GET /api/settings` | What the web UI needs to know of the configuration: the version, time zone, whether there's triage, shadow mode and what notifies |
-| `GET /api/store` | What the store holds: the database's version and size, each table's size and rows, and what each signal took part in lately |
-| `GET`, `PUT`, `DELETE /api/log` | The log levels: read, change for a while, reset ([Logging](observability.md#logging)) |
-| `GET /api/metricml`, `/api/metricml/series`, `/wall`, `/pixel`, `/jury`, `/stream` | The learned models' pages and live displays (experimental) |
-| `POST /api/v1/write` | Prometheus's `remote_write`, for the learned models (experimental) |
+The web UI is a client of Detective's HTTP API, which scripts can use too, with the same authentication. The
+[API reference](api.md) lists every endpoint, its parameters and what it returns.

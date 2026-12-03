@@ -21,6 +21,30 @@ series is skipped, and checked again every 10 minutes; [`detect.disable`](config
 [`custom_signals`](configuration.md#custom_signals) adds your own, in PromQL or LogQL, or replaces a shipped one. The
 configuration reference lists [the shipped signals](configuration.md#the-shipped-signals).
 
+### The detectors
+
+The [configuration reference](configuration.md#custom_signals) lists the detectors a signal can use. The finer points:
+
+- **Deviation:** a value far outside its usual range at this time of day, that isn't a level the series has kept since
+  its last deviation began: a level reported once isn't reported again at every hour the usual range is narrower. One
+  that lasts six hours is taken as the series' new level, and reported again once twice as far past the usual range as
+  it went on average, such as a leak that keeps growing.
+- **Saturation:** the value is forecast to reach its `limit` within `detect.horizon`, by a line fitted over the last 6
+  or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught. Its signal stays open
+  while the value is at `limit` (within 1%), though no longer rising; a value already at `limit` and flat opens none,
+  as a volume kept full on purpose isn't filling. A forecast to full within `detect.critical_within` is critical on its
+  own evidence.
+- **Restart:** something restarted 3 times within 30 minutes, a crash loop; a single restart is recorded as a change.
+- **Version and reload** record changes rather than raising signals.
+
+### Custom signals
+
+A custom signal is a PromQL or LogQL query in the shipped catalogue's schema, with the detectors that watch it. Its
+`requires` names a metric that shows the signal applies: the one its query reads or, when that one appears only with
+its first event (a counter with labels, such as discards by reason), one the component always has, such as its
+`build_info`. The signal is skipped, and says why, while it has no series; Detective checks again every 10 minutes,
+and at each evaluation when the check itself failed. One with a shipped signal's name replaces it.
+
 ## Logs
 
 For the [log scopes](configuration.md#scopes) you list:

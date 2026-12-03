@@ -28,13 +28,40 @@ apply to all text the LLM sees too.
   scheme stay.
 - **Your own patterns:** `mask_patterns`, such as a customer ID.
 - **Labels' values:** `mask_labels`, such as a home automation entity's `friendly_name`, in the jobs you name or
-  every job's. A value is masked wherever its label's name is written beside it, as in a selector, JSON or a log line's
-  fields. Once Detective has seen the value in its series, it's masked anywhere in the text too, unless it's a single
-  plain word, which could be an ordinary one.
+  every job's ([below](#labels-values)).
 
 A placeholder is the same for the same value for as long as Detective runs, so triage can still see that two lines
 are about the same address, and it's keyed with a random key, so it can't be reversed by hashing guesses.
-`detective_redactions_total` counts what's masked, by mask.
+`detective_redactions_total` counts what's masked, by mask. `url` also hides the upstream addresses in proxy errors,
+which triage often needs to tell what failed, so `[ip, email]` suits most setups.
+
+## Labels' values
+
+[`redact.mask_labels`](configuration.md#redact) names labels whose values may name a person or a place, such as a
+home automation entity's `friendly_name`. Each value gets a placeholder named after its label, such as
+`friendly_name_3fa1`.
+
+**Beside the label's name,** a value is masked in these forms:
+
+- a selector or list of labels: `name="v"`, `name=v`, and the other matchers;
+- JSON and Python dicts: `"name": "v"`, `'name': 'v'`;
+- JSON inside a JSON string: `\"name\":\"v\"`;
+- after a colon: `name: v`.
+
+An unquoted value runs on over spaces until punctuation, an `@` or the next `label=`, as in a Home Assistant state's
+`friendly_name=Living Room Lamp, …`.
+
+**Anywhere,** as words of its own, once Detective knows the value. It learns them from the learned models' series as
+they come, and every hour from the label's values in the metrics store and Loki over the last day, in the jobs given
+(`detective_redact_known_values` counts them; up to 10,000 a label). A value that's a single word of letters, such as
+`Sun` or `Kitchen`, or shorter than three characters, is masked beside its label's name only, as elsewhere it could be
+an ordinary word, such as the day in a timestamp; a name with a space, a digit or punctuation, such as
+`Living Room Lamp` or `light.hall`, is masked anywhere.
+
+**Jobs:** with `jobs`, a label is masked only in those jobs' series. A value's job is the `job` label beside it, in the
+same braces or else on the same line, as in a signal's summary that ends with its entity; where the text gives none,
+as in a breakdown by the label or a log line's fields, the value is masked. Without `jobs`, a common label such as
+`name` is masked in every job's series, such as containers' names.
 
 ## Elsewhere
 

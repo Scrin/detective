@@ -39,8 +39,20 @@ routing uses, and `extra_labels` adds labels of your own, such as `source: detec
 Each candidate and its finding are written as an annotation in Grafana, tagged `detective`
 ([`notify.grafana_annotations`](configuration.md#notify)). They belong to the organisation, not to one dashboard, so a
 dashboard shows them once it has an annotation query for them: in the dashboard's settings, under Annotations, add
-one with the Grafana datasource, filtered by tags, with the tag `detective`. Annotations need a Grafana token that can
-write them.
+one with the Grafana datasource, filtered by tags, with the tag `detective`.
+
+- **Their life:** a candidate's annotation is created when it opens, updated as signals join it and when it's judged,
+  and given its end when it ends. Annotations of held-back candidates carry the tags `suppressed` and
+  `suppressed:<name>`.
+- **When Grafana refuses:** a write Grafana doesn't take is tried again each evaluation, as the candidate is then, for
+  up to an hour (`detective_annotations_unwritten`); a credential Grafana refuses turns annotations off until a
+  restart, with an ERROR that says so. The Status page says so in either case.
+- **The credential:** writing annotations needs an Editor token in Grafana OSS
+  ([`sources.grafana.annotations_http_config`](configuration.md#sourcesgrafana)). The Editor role can also change every
+  dashboard in the org, so give it a service account of its own; where Grafana's role-based access allows it
+  (Enterprise, Cloud), a role with only the annotation permissions is enough.
+- **A second Detective,** such as a test instance sharing the organisation, can leave annotations to the first with
+  `notify.grafana_annotations.disabled`, and still read them as changes.
 
 ## Feedback
 
@@ -55,10 +67,35 @@ Problems people have judged not worth their attention again can be held back by 
 ([`suppress`](configuration.md#suppress)): a log template, a signal, or every signal on the entities its labels pick,
 such as a sandbox host.
 
-- **Actions:** `quiet` (judged, never notifies) or `skip_triage` (not judged, so no LLM cost), each until a date.
-- **Whole candidates only:** a candidate is held back only when every signal in it matches a rule, so a real problem
-  next to known noise is triaged and notifies as usual; and never a critical one, unless the rule says so.
-- **Visible:** the web UI names the rule on what it held back, `detective_suppressed_total` counts it, and
-  `detective check` warns as a rule nears its end.
-- **Suggested from feedback:** two findings of a problem marked noise, and none useful, and the Rules page and
-  [`detective rules`](cli.md) offer the narrowest rules that hold its candidates back.
+- **Actions:** `quiet` (judged, never notifies, and the finding says which rule quieted it) or `skip_triage` (not
+  judged, so no LLM cost; stored and annotated as suppressed), each until a date. A month ahead is a good start; renew
+  a rule on purpose if the noise is still noise.
+- **Whole candidates only:** a candidate is held back only when every signal in it that can open a candidate matches a
+  rule, at least one of them a rule without `alongside`, so a real problem next to known noise is triaged and notifies
+  as usual; and never a critical one, unless the rule says so.
+- **`alongside`:** a rule for signals that joined a problem people judged noise matches them only next to a signal a
+  rule without `alongside` matches, in the same candidate: never alone, and never marked as known noise for triage,
+  since people judged the problem, not them.
+- **Known noise:** triage sees a rule's `reason` on a matching signal in a candidate that isn't held back.
+- **Later:** a candidate held back by `skip_triage` is triaged after all once a signal no rule matches joins it, or its
+  rule ends. Of several rules matching one candidate, `quiet` wins over `skip_triage`.
+- **Visible:** the web UI names the rule on what it held back, `detective_suppressed_total` counts it, and the
+  annotations carry the tags `suppressed` and `suppressed:<name>`. At start the log names each rule that has ended
+  (NOTICE `suppression rule ended`), and `detective check` lists each rule with what it covers in words, such as
+  "every signal on host=dev1", and warns about rules ending within a week and those that have ended.
+
+**Suggested from feedback.** The web UI's Rules page and [`detective rules`](cli.md) list each rule with what it held
+back in the last 30 days, and the rules the feedback of those days suggests:
+
+- a problem (the same signal on the same thing, whichever detector found it) with two findings marked noise, and none
+  useful or of the wrong cause, gets the narrowest rules that hold back its candidates marked noise, as YAML to add:
+  a rule for each log template on each entity, and one for the other signals on each entity, with their names;
+- as a candidate is held back only when every signal in it matches a rule, a signal that joined the problem's
+  candidates gets a rule too, unless a working rule matches it already: an `alongside` one, so it's held back only
+  next to the problem's own signal, and a real problem it turns up in is judged without a known-noise mark on it;
+- the rules are `skip_triage` when every finding of the problem was judged expected, otherwise `quiet`, until 30 days
+  ahead, and never `critical`: the suggestion says when some of the candidates were critical;
+- a problem with one noise label is listed as one more label away.
+
+`detective rules -suggest` prints only the suggested YAML. Nothing is added by itself: read the findings behind a
+suggestion before adding it.

@@ -43,6 +43,7 @@ For the people who run Detective and change it: how each part works, and the ref
 
 - [Configuration](technical/configuration.md): every setting
 - [Metrics](technical/metrics.md): every metric Detective exports
+- [API](technical/api.md): every endpoint, its parameters and what it returns
 
 **Changing it**
 

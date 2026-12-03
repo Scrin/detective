@@ -16,9 +16,27 @@ on `master`. Run a release or a release line; `edge` is for trying what's next.
 ## The store
 
 The store is a PostgreSQL database (15 or newer) of Detective's own: candidates, findings, feedback, log templates and
-the history saved for restarts. Detective creates and updates its tables at start, and waits for the database when it
-can't reach it. One `detective run` uses a database at a time: a second waits until the first stops. The
-[configuration reference](configuration.md#store) has the settings.
+the history saved for restarts. Detective itself keeps nothing on disk, so the container needs no volume; back up the
+database instead. The [configuration reference](configuration.md#store) has the settings.
+
+- **A database of its own:** give Detective a database and a role that owns it, reachable only by Detective. It
+  creates and updates its tables when it starts. The database holds evidence, LLM transcripts and people's notes,
+  and so do its backups.
+- **One runner per database:** `detective run` holds a lock on its database while it runs. A second `run` on the
+  same database waits, logging whose the lock is, and starts when the first stops, so a restart that briefly runs
+  the old and the new side by side needs nothing special. `serve`, `findings`, `feedback`, `eval` and `investigate`
+  use the database alongside a running Detective; `backtest` and `investigate` use it when `store.url` is set.
+- **Waiting for the database:** when the database can't be reached at start, `run` serves `/healthz` and
+  `/metrics`, logs why, and tries again until it can, instead of exiting.
+- **Checking it:** `detective check` connects as `run` would and reports TLS, the database, the server's version,
+  whether Detective's tables are there or can be created, and whether a Detective runs on it. It changes nothing.
+- **Passwords on the way:** a password that goes to a host beyond a private network without TLS that verifies the
+  server (`sslmode` `disable`, `allow`, `prefer` or `require`) gets a warning from `check` and `run`, and shows
+  under Problems now on the Status page.
+- **Connections:** every connection names itself `detective/<version> <command>` in `application_name`, so the
+  database's own views show which Detective is connected, and limits a statement to 30 seconds and a wait for a lock
+  to 10, so a stuck database fails a call instead of stalling an evaluation. A URL can set others, such as
+  `statement_timeout=60s`.
 
 ## Restarts
 
@@ -41,9 +59,32 @@ The learned models are saved and restored too ([Learned models](learned-models.m
 
 ## Memory
 
-Without the learned models Detective needs about 60–100 MB; each series the learned models take adds about 8 KB.
-Detective sets Go's soft memory limit from `GOMEMLIMIT`, the container's limit or the machine's memory, and says when
-the heap nears it. The configuration reference's [Memory](configuration.md#memory) section has the sizing.
+Detective sets Go's soft memory limit when it starts, so the collector runs harder as the heap nears it, rather than
+letting the heap grow to twice what's live: `GOMEMLIMIT` when it's set; otherwise 90% of the container's memory limit
+(cgroup v2's `memory.max`, or v1's `memory.limit_in_bytes`, the lowest of its control group's and its parents');
+otherwise 90% of the machine's memory. The other 10% is for memory Go doesn't count or hasn't returned yet. The
+`starting` log line and `detective_memory_limit_bytes` say which it took. The limit never refuses memory: below it
+nothing changes, near it the collector spends more CPU, and if what's live outgrows it, the heap passes it until the
+container or the machine stops Detective. On a machine shared with other services the machine's limit doesn't
+protect them: give Detective a container limit of its own, or set `GOMEMLIMIT`.
+
+So the limit doesn't size Detective; the memory it's given does. Without the learned models Detective needs about
+60–100 MB. Each series the learned models take adds about 8 KB until it has sent nothing for
+`metricml.forget_after`, a day by default: count the series replaced in a day, such as containers recreated, with
+those sending, up to `metricml.push.max_series` in all. Give Detective memory with room above that, and the limit
+holds it there. Measured on synthetic series shaped like a typical stack's; labels and
+scrape intervals move the numbers:
+
+| Series | Running | Container limit |
+|---|---|---|
+| 1,000 | ~70 MB | 256 MB |
+| 15,000 | ~180 MB | 512 MB |
+| 50,000 | ~450 MB | 1.25 GB |
+| 100,000 | ~0.85 GB | 2 GB |
+
+The Status page says when the heap left after a collection (`go_gc_heap_live_bytes`) passes 80% of the limit, and the
+shipped rule `DetectiveMemoryNearlyFull` alerts on it: send fewer series (Prometheus's `write_relabel_configs`, or
+`metricml.push.max_series`), or give Detective more memory.
 
 ## Upgrading
 

@@ -32,8 +32,11 @@ monitoring jargon.
 ## What you see
 
 A finding is an alert like any other in your Alertmanager routes, with a title, the causes and links to the evidence,
-and an annotation in Grafana, on the dashboards you show Detective's annotations on. The web UI lists findings and candidates for review and feedback, shows
-how well Detective has been judging, and says what's wrong with Detective itself, if anything.
+and an annotation in Grafana, on the dashboards you show Detective's annotations on. The web UI lists findings and
+candidates for review and feedback, shows how well Detective has been judging, and says what's wrong with Detective
+itself, if anything.
+
+![A finding in Detective's web UI: its verdict and severity, the probable cause with the evidence it cites, a cause the verifier dropped, a timeline of its signals, and buttons for feedback](docs/images/finding.png)
 
 ## Status
 
@@ -78,7 +81,8 @@ through a backtest and shadow mode, to notifications.
 - **Running it:** [operations](docs/technical/operations.md), [observability](docs/technical/observability.md),
   [tuning](docs/technical/tuning.md), [the web UI and API](docs/technical/web-ui.md),
   [commands](docs/technical/cli.md).
-- **References:** [configuration](docs/technical/configuration.md), [metrics](docs/technical/metrics.md).
+- **References:** [configuration](docs/technical/configuration.md), [metrics](docs/technical/metrics.md),
+  [API](docs/technical/api.md).
 
 ## Security and privacy
 
