@@ -263,7 +263,7 @@ func TestShippedRules(t *testing.T) {
 	if len(f.Groups) != 1 || len(f.Groups[0].Rules) < 3 {
 		t.Fatalf("groups = %+v", f.Groups)
 	}
-	ref, err := os.ReadFile("../../docs/metrics.md")
+	ref, err := os.ReadFile("../../docs/technical/metrics.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestShippedRules(t *testing.T) {
 		for _, m := range regexp.MustCompile(`detective_[a-z_]+`).FindAllString(r.Expr, -1) {
 			m = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(m, "_bucket"), "_sum"), "_count")
 			if !strings.Contains(string(ref), "| `"+m+"` |") {
-				t.Errorf("rule %s uses %s, which docs/metrics.md doesn't describe", r.Alert, m)
+				t.Errorf("rule %s uses %s, which docs/technical/metrics.md doesn't describe", r.Alert, m)
 			}
 		}
 	}

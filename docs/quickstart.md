@@ -4,7 +4,7 @@ This sets up Detective with Docker Compose against your own stack, in shadow mod
 shows them as Grafana annotations and in its web UI, and notifies nobody until you've seen enough of them to trust
 it. Setting up takes about half an hour; deciding when to turn notifications on takes a week or two of reviewing.
 
-Every key used here is described in the [configuration reference](configuration.md).
+Every key used here is described in the [configuration reference](technical/configuration.md).
 
 ## Try it on a demo stack first
 
@@ -51,8 +51,8 @@ Detective only reads, except for writing Grafana annotations and posting alerts.
 
 Put each secret in a file of its own under `secrets/`. Detective reads them from files, and reads them again when
 they change, so rotating one needs no restart. The image runs as UID 65532, so the files must be readable by it
-(`chmod 644`). For files only you may read, run the container as your own user instead: the README's
-[Running](../README.md#running) section shows how. `secrets/postgres_password` is a password of your choosing for the
+(`chmod 644`). For files only you may read, run the container as your own user instead:
+[Operations](technical/operations.md#the-image) shows how. `secrets/postgres_password` is a password of your choosing for the
 store's database, which PostgreSQL sets when it first creates it.
 
 To reach the backends through Grafana instead, with its Viewer token only, give each source a
@@ -228,13 +228,13 @@ server:
 ```
 
 Anyone who reaches the UI can read findings, evidence included, so protect it unless it's on a trusted network. The
-README's [Web UI](../README.md#web-ui) section has the options. With the credential set, publish the port beyond this
+[web UI's page](technical/web-ui.md#authentication) has the options. With the credential set, publish the port beyond this
 machine (`"8080:8080"`) for the people who review findings and for a Prometheus elsewhere that scrapes `/metrics`.
 
 Watch Detective itself: scrape `/metrics`, load
 [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import
 [`deploy/grafana/detective.json`](../deploy/grafana/detective.json) into Grafana. The
-[metrics reference](metrics.md) says what each metric means.
+[metrics reference](technical/metrics.md) says what each metric means.
 
 ## 9. Review the findings
 
@@ -268,7 +268,7 @@ short `finding` ID; route them as you route any alert.
 
 ## Next
 
-- The [configuration reference](configuration.md): every key, its default and what it does.
-- The [metrics reference](metrics.md): what Detective says about itself at `/metrics`.
-- [Comparing models and prompts](../README.md#comparing-models-and-prompts), with the findings you've labelled.
-- [Logging](../README.md#logging) and [tracing](../README.md#tracing), to see what Detective does.
+- The [configuration reference](technical/configuration.md): every key, its default and what it does.
+- The [metrics reference](technical/metrics.md): what Detective says about itself at `/metrics`.
+- [Comparing models and prompts](technical/tuning.md#comparing-models-and-prompts), with the findings you've labelled.
+- [Logging](technical/observability.md#logging) and [tracing](technical/observability.md#tracing), to see what Detective does.

@@ -1,5 +1,5 @@
-# Detective example configuration: the common keys, with comments; most are optional. docs/configuration.md has
-# every key, and docs/quickstart.md a minimal configuration to start from.
+# Detective example configuration: the common keys, with comments; most are optional. docs/technical/configuration.md
+# has every key, and docs/quickstart.md a minimal configuration to start from.
 # Relative file paths resolve against this file's directory.
 # Each http_config block is Prometheus's (https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config):
 # basic_auth, authorization, oauth2, tls_config, http_headers, proxy_url and so on, in any combination.

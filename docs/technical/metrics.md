@@ -1,8 +1,8 @@
 # Metrics reference
 
 `detective run` serves its own metrics at `/metrics`, in Prometheus's text format, or OpenMetrics with exemplars
-when tracing is on. Scrape them, load [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml)
-into your rules, and import [`deploy/grafana/detective.json`](../deploy/grafana/detective.json) into Grafana.
+when tracing is on. Scrape them, load [`deploy/prometheus/detective-rules.yaml`](../../deploy/prometheus/detective-rules.yaml)
+into your rules, and import [`deploy/grafana/detective.json`](../../deploy/grafana/detective.json) into Grafana.
 
 Every label has a fixed set of values, listed with it, or values your configuration bounds: signal names, scope
 names, entities in your scopes. Besides these, `/metrics` has the Go runtime's `go_*` and the process's `process_*`
@@ -167,6 +167,6 @@ With `metricml.enabled`. The models take their samples pushed, by `remote_write`
 | `detective_http_streams` | gauge | — | Event streams open now: the web UI's live displays of the learned models (`/api/metricml/stream`), one an open Metric ML page or showcase; at most 32, and a page refused one, with a 503, polls instead. A stream's request counts in `detective_http_requests_total` when it ends |
 | `detective_http_requests_total` | counter | `route`: the API's routes, such as `/api/findings/{id}`, `/healthz` and `/metrics`; `ui` for the web UI's pages; `unrouted` for a request no route matched; `code` | Requests the server answered |
 | `detective_auth_refused_total` | counter | `reason`: `no credential`, `wrong credential`, `no client certificate`, `unknown host` | Requests to the API, the web UI or `/metrics` refused for their credential, or, without `server.auth`, for a host that isn't one of Detective's names. `no credential` is how a browser learns to ask for a password; a stream of `wrong credential` is someone guessing, or a client with an old password; `unknown host` is a client using a name missing from `server.allowed_hosts`, or a web page trying to reach Detective through someone's browser |
-| `detective_logged_lines_total` | counter | `level`: `TRACE`, `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR`, `CRITICAL`; `component`: the [logging](../README.md#logging) components, `none` for lines without one | Lines Detective logged, counted from its metrics' start. Its log volume, and ERROR and CRITICAL lines to alert on |
+| `detective_logged_lines_total` | counter | `level`: `TRACE`, `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR`, `CRITICAL`; `component`: the [logging](observability.md#logging) components, `none` for lines without one | Lines Detective logged, counted from its metrics' start. Its log volume, and ERROR and CRITICAL lines to alert on |
 | `detective_spans_total` | counter | — | Spans recorded for export, when tracing is on |
 | `detective_spans_exported_total` | counter | `result`: `ok`, `error` | Spans sent to the tracing endpoint. What it lacks of `detective_spans_total`, the queue dropped |

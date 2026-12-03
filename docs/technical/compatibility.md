@@ -1,0 +1,32 @@
+# Compatibility
+
+What Detective reads and writes, which of it is optional, and what CI tests against. `detective check` tries every
+configured connection and probes the optional features, so it's the quickest way to see what works with your stack.
+It also reports Loki's patterns and Tempo's TraceQL metrics, which Detective doesn't need.
+
+Only the metrics store and PostgreSQL are required. Each of the others adds something: Loki the log signals, Tempo the
+trace tools, Grafana annotations and links, Alertmanager notifications, the LLM triage.
+
+| Part | What Detective needs | Optional |
+|---|---|---|
+| **Metrics store** | Prometheus's HTTP query API: Prometheus or Mimir, directly or through Grafana's datasource proxy, with about two weeks of history (`detect.baseline_days`) | Span metrics, for the request and error signals of traced services |
+| **Store** | PostgreSQL 15 or newer, a database of Detective's own | |
+| **LLM** | An OpenAI-compatible chat completions endpoint | The whole of it: without one, Detective detects without judging. Native tool calling and structured answers (`llm.features`; `detective probe` tells which the endpoint has) |
+| **Loki** | The query API, for the log scopes you list and triage's log tools | |
+| **Tempo** | The search and trace APIs, for triage's trace tools | |
+| **Grafana** | The HTTP API, for annotations, datasources and links into Explore | Annotations (a token that can write them); the datasource proxy |
+| **Alertmanager** | The v2 API, to send findings and to read the alerts firing | |
+| **Learned models** (experimental) | Prometheus's `remote_write` 1.0 (snappy-compressed protobuf) | |
+
+Every connection takes Prometheus's `http_config`: Basic auth, Bearer tokens, mTLS, headers and proxies
+([configuration](configuration.md#sources)).
+
+**Entities:** the presets cover Kubernetes, Docker Compose and plain Prometheus labels
+([`entities`](configuration.md#entities)); `detective discover` suggests a configuration from what's in your stack.
+
+**What CI tests:** every commit runs the unit tests against PostgreSQL 15 and 18, and integration tests against
+`grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one container), fed by `detective inject`'s synthetic shop,
+where the injected faults must be found. The image is built for amd64 and arm64.
+
+**Other stores:** other metrics stores with Prometheus's query API, and other OpenAI-compatible LLM servers, may work;
+they aren't tested.

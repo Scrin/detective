@@ -22,7 +22,7 @@ makes them reachable or worse.
 
 ## Running it safely
 
-What an operator decides, and the README and configuration reference describe:
+What an operator decides, and the [documentation](docs/README.md) describes:
 
 - **The API and the web UI** show findings, their redacted evidence and the LLM's transcripts, and take feedback,
   changes to log levels and, with the learned models, metrics pushed with `remote_write`. Without `server.auth`,

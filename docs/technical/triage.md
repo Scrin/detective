@@ -1,0 +1,69 @@
+# Triage
+
+Triage is where the LLM comes in: for each candidate, it reads an evidence pack that code built, may query the stack
+a few times, and gives a verdict. Code then [checks the verdict](verification.md) before anything is notified.
+Without an `llm` section there's no triage: Detective stores and annotates candidates, and the web UI lists them.
+
+## The evidence pack
+
+The LLM gets an evidence pack that code builds and [redacts](redaction.md):
+
+- the signals and their series;
+- what a signal's total is made of (split by a label its query adds up over, such as the host each request was for,
+  to tell a part that moved from a mix that changed);
+- log examples with the lines around the first one and counts of the values their fields take;
+- a learned model's signal's series against the range its models saw;
+- changes, recurrence, alerts, neighbouring problems;
+- earlier findings for the same problem (by any detector) with their feedback;
+- Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
+  mistaken for a problem.
+
+## Tools and the verdict
+
+It may make a few read-only queries (the metrics that exist and their labels, PromQL, a scope's logs as templates,
+traces, alerts), at most [`llm.max_tool_rounds`](configuration.md#llm) rounds of them, then gives a verdict:
+`anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, and next checks.
+
+The prompt has a version, such as `triage/10`; every finding records the one that judged it, the overview compares
+them, and [`detective eval`](tuning.md#comparing-models-and-prompts) tries a new one against the labelled findings
+before it goes live.
+
+## When
+
+A candidate is judged 3 minutes after it opens, later while signals keep joining it (3 minutes after the last, at
+most 15 minutes after it opened), and at once when it's critical.
+
+## Judged again
+
+When signals it didn't have join a candidate after its verdict, it's judged again, so a new problem next to a
+harmless one isn't lost in it.
+
+- The pack says which signals joined since and the feedback the earlier judgement got, but not its verdict, so the
+  new one stands on the evidence.
+- A candidate is judged again at most every 30 minutes, at once for a critical signal, and four times in all.
+- After the fourth, the candidate is sealed: a signal that would join it opens a candidate of its own, which is
+  judged, and only the candidate's own signals still come back to it, such as after a restart.
+- The finding keeps its ID; its earlier judgements, each with its own feedback, show on its page, and
+  `detective_rejudgements_total` counts them.
+
+## Classifying log templates
+
+Each log template the [template miner](detection.md#logs) finds is classified once, in batches, as `error`,
+`warning`, `info` or `debug`, so the template detectors know which ones are errors. The class is stored with the
+template, with the prompt's version (`classify/1`). [`llm.classify_model`](configuration.md#llm) can name a smaller
+model for it.
+
+## What it costs
+
+Every LLM request is counted in `detective_llm_requests_total` and its tokens in `detective_llm_tokens_total`
+([metrics](metrics.md)); the dashboard shows them a day.
+
+- **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default).
+- **A candidate** is judged once, and again up to four times when new signals join it.
+- **Classification** is one request for each batch of new templates; there are many in the first days, few after.
+- **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.
+
+On a small stack (about 30 signals and four log scopes), triage took about half a million prompt tokens and about
+twenty thousand completion tokens a day, with the model's thinking off; a reasoning model's thinking adds to the
+completion tokens. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the provider's limit, and
+`detective probe -burst N` measures that limit.

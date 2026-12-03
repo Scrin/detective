@@ -11,7 +11,7 @@ Thanks for wanting to help. Bug reports, findings that were wrong or missed, and
 
 ## Making a change
 
-The README's [Development](README.md#development) section sets up the tools. CI runs the same checks, so if these
+[Development](docs/technical/development.md) sets up the tools. CI runs the same checks, so if these
 pass locally, CI should too:
 
 ```sh
@@ -38,7 +38,7 @@ often missed:
 - **Text for the LLM** goes through `internal/redact` first.
 - **Detection, prompt and verifier changes** are checked against the scenarios and, before they're kept, a backtest
   over real history; a changed prompt gets a new version.
-- **A decision gets a counter**, and every metric a row in `docs/metrics.md`; an API change updates its golden file,
+- **A decision gets a counter**, and every metric a row in `docs/technical/metrics.md`; an API change updates its golden file,
   `web/src/api/types.ts` and the views that show it.
 - **British spelling** in comments and user-facing text, and error text that says what failed and what to change.
 

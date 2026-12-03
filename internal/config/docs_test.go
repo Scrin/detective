@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
@@ -16,7 +18,7 @@ import (
 // TestReferenceDocumentsEverything fails when the configuration reference misses a key the file accepts, or a
 // shipped signal, so the two can't drift apart.
 func TestReferenceDocumentsEverything(t *testing.T) {
-	b, err := os.ReadFile("../../docs/configuration.md")
+	b, err := os.ReadFile("../../docs/technical/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,12 +29,12 @@ func TestReferenceDocumentsEverything(t *testing.T) {
 			key = strings.Replace(key, "sources."+b+".", "sources.<backend>.", 1)
 		}
 		if !strings.Contains(doc, "`"+key+"`") {
-			t.Errorf("docs/configuration.md doesn't describe `%s`", key)
+			t.Errorf("docs/technical/configuration.md doesn't describe `%s`", key)
 		}
 	}
 	for _, s := range detect.Catalogue() {
 		if !strings.Contains(doc, "| `"+s.Name+"` |") {
-			t.Errorf("docs/configuration.md doesn't list the shipped signal %s", s.Name)
+			t.Errorf("docs/technical/configuration.md doesn't list the shipped signal %s", s.Name)
 		}
 	}
 }
@@ -72,10 +74,10 @@ var (
 	labelsRE = regexp.MustCompile(`\[\]string\{([^}]*)\}`)
 )
 
-// TestMetricsDocumented fails when docs/metrics.md misses a metric Detective defines, or one of its labels, so the
+// TestMetricsDocumented fails when docs/technical/metrics.md misses a metric Detective defines, or one of its labels, so the
 // reference can't fall behind the code. It reads the definitions from the source of internal and cmd.
 func TestMetricsDocumented(t *testing.T) {
-	b, err := os.ReadFile("../../docs/metrics.md")
+	b, err := os.ReadFile("../../docs/technical/metrics.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestMetricsDocumented(t *testing.T) {
 			found++
 			row, ok := rows[name]
 			if !ok {
-				t.Errorf("docs/metrics.md doesn't describe %s, defined in %s", name, path)
+				t.Errorf("docs/technical/metrics.md doesn't describe %s, defined in %s", name, path)
 				continue
 			}
 			// The labels are the first []string{…} before the next metric's name.
@@ -112,7 +114,7 @@ func TestMetricsDocumented(t *testing.T) {
 				for _, label := range strings.Split(l[1], ",") {
 					label = strings.Trim(strings.TrimSpace(label), `"`)
 					if label != "" && !strings.Contains(row, "`"+label+"`") {
-						t.Errorf("docs/metrics.md doesn't name %s's label %s", name, label)
+						t.Errorf("docs/technical/metrics.md doesn't name %s's label %s", name, label)
 					}
 				}
 			}
@@ -127,4 +129,123 @@ func TestMetricsDocumented(t *testing.T) {
 	if found < 40 {
 		t.Errorf("found %d metric definitions; the scan must have missed some", found)
 	}
+}
+
+// Markdown, as the link check reads it: a link's target; a fenced code block's fence; inline code; a heading.
+var (
+	mdLinkRE    = regexp.MustCompile(`\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+	mdFenceRE   = regexp.MustCompile("^\\s*(```|~~~)")
+	mdCodeRE    = regexp.MustCompile("`[^`]*`")
+	mdHeadingRE = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*#*\s*$`)
+)
+
+// TestDocsLinks fails when a relative link in the repository's markdown leads to no file, or to no heading in it as
+// GitHub makes a heading's anchor, so moving or renaming a page or a section can't leave links dangling.
+func TestDocsLinks(t *testing.T) {
+	const root = "../.."
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".scratch", "node_modules", "dist", "testdata":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".md") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors := map[string]map[string]bool{}
+	anchorsOf := func(path string) map[string]bool {
+		if a, ok := anchors[path]; ok {
+			return a
+		}
+		a := map[string]bool{}
+		seen := map[string]int{}
+		for _, line := range proseLines(t, path) {
+			if m := mdHeadingRE.FindStringSubmatch(line); m != nil {
+				s := slug(m[1])
+				if n := seen[s]; n > 0 {
+					a[s+"-"+strconv.Itoa(n)] = true
+				} else {
+					a[s] = true
+				}
+				seen[s]++
+			}
+		}
+		anchors[path] = a
+		return a
+	}
+	checked := 0
+	for _, file := range files {
+		for _, line := range proseLines(t, file) {
+			for _, m := range mdLinkRE.FindAllStringSubmatch(mdCodeRE.ReplaceAllString(line, ""), -1) {
+				link := m[1]
+				if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
+					continue
+				}
+				checked++
+				target, anchor, _ := strings.Cut(link, "#")
+				path := file
+				if target != "" {
+					path = filepath.Join(filepath.Dir(file), target)
+				}
+				rel, _ := filepath.Rel(root, file)
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("%s: the link %s leads to no file", rel, link)
+					continue
+				}
+				if anchor != "" && strings.HasSuffix(path, ".md") && !anchorsOf(path)[anchor] {
+					t.Errorf("%s: the link %s leads to no heading", rel, link)
+				}
+			}
+		}
+	}
+	if checked < 100 {
+		t.Errorf("checked %d links: the walk missed the docs", checked)
+	}
+}
+
+// proseLines returns a markdown file's lines outside fenced code blocks.
+func proseLines(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	inFence := false
+	for _, line := range strings.Split(string(b), "\n") {
+		if mdFenceRE.MatchString(line) {
+			inFence = !inFence
+			continue
+		}
+		if !inFence {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// slug is a heading's anchor as GitHub makes it: lower case, spaces as hyphens, and every other character but
+// letters, digits, hyphens and underscores left out.
+func slug(heading string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(heading) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
 }

@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/Scrin/detective/security/advisories/new
     about: Privately, as SECURITY.md says, not in a public issue.
+  - name: Ask a question
+    url: https://github.com/Scrin/detective/discussions
+    about: Questions and ideas go to Discussions; issues are for bugs and feature requests.

@@ -1,0 +1,135 @@
+# The web UI and the API
+
+Detective can serve a web UI for reviewing findings, over the same HTTP API that scripts can use. It's off by
+default; `server.web_ui: true` turns it on.
+
+## The pages
+
+- **Findings:** a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier
+  changed, the signals and the model's tool calls, and buttons for feedback. Keyboard shortcuts cover the whole
+  review.
+- **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
+  triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
+- **Overview:** what Detective found over a period and how well it judged it:
+  - a funnel from signals to notifications;
+  - findings and signals a day;
+  - the feedback by verdict and severity, and how each triage prompt version did;
+  - the signals, entities and problems that make the most noise, and how triage went;
+  - with `metricml`, the candidates the learned models opened alone, led or joined, with their findings' feedback
+    against the candidates without them.
+
+  In shadow mode it's how to decide when to turn notifications on: how many findings a day would notify, and how many
+  of those were useful.
+- **Rules:** the suppression rules, what each held back, and the rules noise feedback suggests
+  ([Notifications](notifications.md#suppression-rules)).
+- **Status:** leads with what's wrong with Detective now, if anything: evaluations stalled, store writes or reads
+  failing, the LLM failing or triage falling behind, notifications unsent, annotations refused, classification
+  behind, a signal skipped that shouldn't be, a credential over plain HTTP, and with `metricml` the learned models
+  taking no pushes or too slow. Each says what to do and which metric to graph. Log levels can be changed here too
+  ([Logging](observability.md#logging)).
+- **Metric ML** and **`/showcase`:** with `metricml.enabled`, the learned models and their live displays
+  ([Learned models](learned-models.md#the-metric-ml-page)).
+
+## Serving it
+
+`server.web_ui: true` turns it on, at the root of Detective's address: `/metrics` stays the metrics, `/api/` the API,
+`/healthz` the health check, and every other path is the UI. Serve it at the root of its own host, such as
+`https://detective.example.com/`; a path prefix isn't supported. A reverse proxy needs no special configuration for
+it: pass everything to Detective.
+
+The live displays' stream needs the proxy not to buffer it: Detective's `X-Accel-Buffering: no` turns nginx's
+buffering off for it, and an event at least every 15 seconds keeps it inside nginx's default 60-second read timeout. A
+proxy that buffers responses otherwise needs buffering off for `/api/metricml/stream`; without that, the displays
+poll.
+
+## Links into Grafana
+
+With `sources.grafana` configured, each signal in a finding links to Grafana's Explore, from an hour before it to half
+an hour after it ended: its query narrowed to the signal's own series, and for a log signal its entity's log streams.
+The finding's trace ID links to the `tempo` datasource, when Detective's tracing is on; if Detective sends its traces
+to another Tempo than `sources.tempo`, name that one's datasource in `links.datasource_uids.tempo`. Links open where
+`sources.grafana.links` says, by default the Grafana and org that Detective's API token uses:
+
+```yaml
+sources:
+  grafana:
+    url: http://grafana:3000             # where Detective reaches Grafana's API
+    links:
+      url: https://grafana.example.com   # where browsers reach it; default: url
+      org_id: 2                          # the org links open in; default: org_id
+      datasource_uids: { prometheus: prom-uid, loki: loki-uid, tempo: tempo-uid }
+```
+
+Each source's datasource comes from `links.datasource_uids`. When links open in the API's org, it can also come from
+`datasource_uids`, from the datasource the source is proxied through, or from the datasource whose URL is the
+source's. The token can't see another org's datasources, so links into another org need `links.datasource_uids`.
+Detective looks them up at start and logs what it found, and `detective check` reports each one. A source without a
+datasource gets no links.
+
+## Authentication
+
+The UI has no users, sessions or login of its own: it uses the same `server.auth` and client certificates as the API.
+Anyone who reaches it can read findings, including the redacted evidence and the LLM's transcripts, give feedback and
+change log levels. Like Loki and Mimir, Detective expects you to put it behind authentication you choose when it's
+reachable beyond a trusted network.
+
+Without `server.auth`, it answers only requests addressed to its own names, so a web page someone on the network opens
+can't reach it through their browser by DNS rebinding; a name it doesn't know needs
+[`server.allowed_hosts`](configuration.md#server).
+
+| `server` setting | The web UI |
+|---|---|
+| No `auth` | Open to anyone who reaches its port, by its own names. Fine on a trusted network; otherwise, put an authenticating reverse proxy in front |
+| `auth.basic_auth` | Works: the browser prompts for the password |
+| `tls.client_ca_file` | Works with a client certificate installed in the browser |
+| `auth.bearer_token_file` | Doesn't work in a browser by itself, because browsers can't prompt for a Bearer token. It works only behind a reverse proxy that authenticates people and adds the token. `detective check` warns about this |
+| Behind a reverse proxy with its own auth (Basic, an OAuth proxy, single sign-on) | The recommended way to publish the UI |
+
+`metrics_auth: false` still leaves `/metrics` open for scraping. At startup Detective logs how the UI is protected.
+
+A minimal nginx site with Basic auth:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name detective.example.com;
+    # ssl_certificate and ssl_certificate_key as usual
+
+    location / {
+        auth_basic "Detective";
+        auth_basic_user_file /etc/nginx/detective.htpasswd;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+To leave `/metrics` to your scraper without the password, add a `location = /metrics` without `auth_basic`,
+restricted to the scraper's address.
+
+The UI sends a strict Content Security Policy. Feedback is accepted only as JSON, which a page from another origin
+can't send without a CORS preflight that Detective never answers, so no other site can use a browser's stored
+credentials to give feedback.
+
+## The API
+
+The web UI is a client of Detective's HTTP API, which scripts can use too, with the same authentication. Responses are
+JSON. Until 1.0 the API may change in a minor release.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /healthz` | Whether Detective is healthy; always open, for health checks |
+| `GET /metrics` | Detective's own metrics ([reference](metrics.md)) |
+| `GET /api/status` | What Detective is doing, and what's wrong with it now |
+| `GET /api/findings`, `GET /api/findings/{id}` | Findings, newest first, paged; one in full |
+| `POST /api/findings/{id}/feedback` | Feedback on a finding: `{"feedback": "useful" \| "noise" \| "wrong-cause", "note": "…"}` |
+| `GET /api/candidates`, `GET /api/candidates/{id}` | Candidates; one in full |
+| `GET /api/overview` | The overview's numbers for a period |
+| `GET /api/rules` | The suppression rules and the suggested ones |
+| `GET /api/settings` | What the web UI needs to know of the configuration: the version, time zone, whether there's triage, shadow mode and what notifies |
+| `GET /api/store` | What the store holds: the database's version and size, each table's size and rows, and what each signal took part in lately |
+| `GET`, `PUT`, `DELETE /api/log` | The log levels: read, change for a while, reset ([Logging](observability.md#logging)) |
+| `GET /api/metricml`, `/api/metricml/series`, `/wall`, `/pixel`, `/jury`, `/stream` | The learned models' pages and live displays (experimental) |
+| `POST /api/v1/write` | Prometheus's `remote_write`, for the learned models (experimental) |

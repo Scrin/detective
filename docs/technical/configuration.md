@@ -2,8 +2,8 @@
 
 Detective reads one YAML file: `detective.yaml` in the working directory, or the file `-config` names. In the image
 it's `/etc/detective/detective.yaml`. Only `store.url` and `sources.prometheus` are required to run; the
-[quickstart](quickstart.md) starts from a minimal configuration, and
-[`deploy/detective.example.yaml`](../deploy/detective.example.yaml) shows the common sections with comments. This
+[quickstart](../quickstart.md) starts from a minimal configuration, and
+[`deploy/detective.example.yaml`](../../deploy/detective.example.yaml) shows the common sections with comments. This
 page describes every key.
 
 - **Strict:** an unknown key is an error, and so is a value out of range. The error names the key and says what's
@@ -78,7 +78,7 @@ for two minutes is closed. Responses have no time limit, so the live displays' s
 | `server.auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
 | `server.auth.bearer_token_file` | none | Require this Bearer token instead of Basic auth. Browsers can't send one, so the web UI then needs a reverse proxy that adds it. |
 | `server.metrics_auth` | `true` with `auth` | `false` leaves `/metrics` open for scraping while the rest needs the credential. |
-| `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See the README's [Web UI](../README.md#web-ui) section. |
+| `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See [the web UI's authentication](web-ui.md#authentication). |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
 | `server.allowed_hosts` | none | Without `auth`, the names Detective answers to besides IP addresses, names without a dot, names under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.svc`, and `external_url`'s and `listen`'s host. A request to another name gets a 403 (see below). `*` answers every name. |
 
@@ -98,7 +98,7 @@ beyond a trusted network needs `auth` and TLS, or an authenticating reverse prox
 
 | Key | Default | What it does |
 |---|---|---|
-| `log.level` | `info` | `trace`, `debug`, `info`, `notice`, `warn`, `error` or `critical`. The README's [Logging](../README.md#logging) section says what each level logs. `-log-level` overrides it. |
+| `log.level` | `info` | `trace`, `debug`, `info`, `notice`, `warn`, `error` or `critical`. [Logging](observability.md#logging) says what each level logs. `-log-level` overrides it. |
 | `log.format` | `json` | `json` or `text`, for `run` and `serve`. The other commands write text to stderr. |
 | `log.components` | none | Levels for single components, such as `{ llm: debug, query: trace }`, over `level`. |
 | `log.summary_every` | `1h` | How often an INFO line sums up what happened in the period. `0` turns it off. |
@@ -106,7 +106,7 @@ beyond a trusted network needs `auth` and TLS, or an authenticating reverse prox
 ## `tracing`
 
 Detective's own traces, sent as OTLP over HTTP. Without this section, tracing is off, unless the standard `OTEL_*`
-variables turn it on. The README's [Tracing](../README.md#tracing) section describes the spans.
+variables turn it on. [Tracing](observability.md#tracing) describes the spans.
 
 | Key | Default | What it does |
 |---|---|---|
@@ -201,7 +201,7 @@ The presets:
 ### The shipped signals
 
 Detective ships a catalogue of PromQL signals for common exporters, in
-[`internal/detect/catalogue.yaml`](../internal/detect/catalogue.yaml). A signal whose metric has no series is skipped
+[`internal/detect/catalogue.yaml`](../../internal/detect/catalogue.yaml). A signal whose metric has no series is skipped
 at start; the log (INFO `signal skipped`) and the web UI's Status page say which. Skipped signals are checked again
 every 10 minutes, or at each evaluation when the check failed, as when the metrics store was restarting; one whose
 metric has series by then is watched from then on (INFO `signal watched`), its history read whole. A custom signal with a shipped signal's name replaces it.
