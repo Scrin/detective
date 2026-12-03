@@ -28,11 +28,15 @@ type window struct {
 	count int
 }
 
-// push adds the value x at t, later than any before it, and drops the values before from.
-func (w *window) push(t time.Time, x float64, from time.Time) {
+// push adds the value x at t and drops the values before from. It reports whether it took x: a value at or before the
+// newest is left out, as its slot is taken or behind, such as a sample the backfill already put in from history.
+func (w *window) push(t time.Time, x float64, from time.Time) bool {
 	t = t.Truncate(time.Second)
 	span := t.Sub(from)
 	if w.used > 0 {
+		if !t.After(w.first.Add(time.Duration(w.used-1) * w.step)) {
+			return false
+		}
 		if gap := t.Sub(w.first); w.step == 0 || gap%w.step != 0 {
 			// Times are whole seconds, so a step under one means a gap that isn't, as only a time past what a
 			// Duration holds gives: start the ring again at t rather than lay it out at a step no window could hold.
@@ -44,6 +48,7 @@ func (w *window) push(t time.Time, x float64, from time.Time) {
 		}
 	}
 	w.add(t, x)
+	return true
 }
 
 // gcd is the greatest common divisor of a and b, 0 counting as none.
@@ -348,7 +353,9 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 	if !ok || math.IsNaN(x) || math.IsInf(x, 0) {
 		return
 	}
-	s.win.push(t, x, t.Add(-d.cfg.TrainWindow))
+	if !s.win.push(t, x, t.Add(-d.cfg.TrainWindow)) {
+		return // the window has a value this late already, from the series' history
+	}
 	if len(s.recent) == history {
 		copy(s.recent, s.recent[1:])
 		s.recent = s.recent[:history-1]

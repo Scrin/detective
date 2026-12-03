@@ -3,6 +3,7 @@ package metricml
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,5 +73,45 @@ func TestWindowOverflow(t *testing.T) {
 	}
 	if math.IsNaN(w.xs[w.head]) {
 		t.Error("the value isn't in the ring")
+	}
+}
+
+// TestWindowOutOfOrder: a value at or before the newest is left out, whether the window has a step yet or not. One
+// value and another at its second, as a sample the backfill already put in from history, made a step of 0 that
+// laying the ring out divided by, and crashed a run.
+func TestWindowOutOfOrder(t *testing.T) {
+	values := func(w *window) (ts []time.Time, xs []float64) {
+		for at, x := range w.all() {
+			ts, xs = append(ts, at), append(xs, x)
+		}
+		return ts, xs
+	}
+	at := time.Date(2026, 12, 1, 15, 35, 0, 0, time.UTC)
+	from := at.Add(-6 * time.Hour)
+
+	var one window
+	one.push(at, 1, from)
+	if one.push(at.Add(500*time.Millisecond), 2, from) || one.push(at.Add(-time.Minute), 3, from) {
+		t.Error("took a value at the one value's second, or before it")
+	}
+	if ts, xs := values(&one); !slices.Equal(xs, []float64{1}) || !ts[0].Equal(at) {
+		t.Fatalf("one value, then two not later: %v at %v; want the first alone", xs, ts)
+	}
+	if !one.push(at.Add(time.Minute), 4, from) || one.step != time.Minute {
+		t.Errorf("a minute later: step %s, want the value taken at a minute's step", one.step)
+	}
+
+	var w window
+	for m := range 3 {
+		w.push(at.Add(time.Duration(m)*time.Minute), float64(m), from)
+	}
+	for _, m := range []time.Duration{2, 1, 0} {
+		if w.push(at.Add(m*time.Minute), 9, from) {
+			t.Errorf("took a value at minute %d, not after the newest", m)
+		}
+	}
+	w.push(at.Add(3*time.Minute), 3, from)
+	if ts, xs := values(&w); !slices.Equal(xs, []float64{0, 1, 2, 3}) || !ts[3].Equal(at.Add(3*time.Minute)) {
+		t.Errorf("values %v at %v: want 0 to 3 at their minutes, the ones out of order left out", xs, ts)
 	}
 }
