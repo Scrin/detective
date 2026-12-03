@@ -1047,14 +1047,14 @@ func TestRestore(t *testing.T) {
 		}
 		return daily("h1", at)
 	}, nil)
-	saved, ended := a.Checkpoint(false)
+	saved, ended := a.Checkpoint(false, t0)
 	if len(saved) != 1 || len(ended) == 0 || ended[0].Key != labelKey(labels, "queue_depth") {
 		t.Fatalf("checkpoint: %d saved, intervals %+v; want the series and its fault", len(saved), ended)
 	}
-	if again, ivs := a.Checkpoint(false); len(again) != 0 || len(ivs) != 0 {
+	if again, ivs := a.Checkpoint(false, t0); len(again) != 0 || len(ivs) != 0 {
 		t.Errorf("a second checkpoint with nothing new: %d saved, %d intervals", len(again), len(ivs))
 	}
-	if all, _ := a.Checkpoint(true); len(all) != 1 {
+	if all, _ := a.Checkpoint(true, t0); len(all) != 1 {
 		t.Errorf("a full checkpoint: %d saved, want 1", len(all))
 	}
 
@@ -1108,7 +1108,7 @@ func TestRestoreRecordsOnce(t *testing.T) {
 	}
 	a := New(cfg, compose(), nil)
 	run(a, labels, t0, stop, fault(t0.Add(57*time.Hour)), nil)
-	saved, ended := a.Checkpoint(false)
+	saved, ended := a.Checkpoint(false, t0)
 	if last := ended[len(ended)-1]; last.From.Before(t0.Add(57 * time.Hour)) {
 		t.Fatalf("intervals %+v: want the fault's last", ended)
 	}
@@ -1125,7 +1125,7 @@ func TestRestoreRecordsOnce(t *testing.T) {
 		return daily("h2", at)
 	}, nil)
 	key := labelKey(labels, "queue_depth")
-	_, again := b.Checkpoint(false)
+	_, again := b.Checkpoint(false, t0)
 	for _, iv := range again {
 		if iv.Key == key {
 			t.Errorf("h1's fault, read again, recorded twice: %+v", iv)
@@ -1135,7 +1135,7 @@ func TestRestoreRecordsOnce(t *testing.T) {
 		t.Errorf("after the history: %+v to save, h1 with %d in memory; want h2's fault, and h1's one restored", again, len(b.series[key].intervals))
 	}
 	run(b, labels, stop, stop.Add(time.Hour), fault(stop.Add(10*time.Minute)), nil)
-	if _, ivs := b.Checkpoint(false); len(ivs) != 1 || !ivs[0].From.After(stop) {
+	if _, ivs := b.Checkpoint(false, t0); len(ivs) != 1 || !ivs[0].From.After(stop) {
 		t.Errorf("a fault after the restart: %+v, want it recorded", ivs)
 	}
 }
@@ -1338,7 +1338,7 @@ func TestPositions(t *testing.T) {
 		}
 		end = end.Add(time.Hour)
 	}
-	saved, ended := d.Checkpoint(true)
+	saved, ended := d.Checkpoint(true, t0)
 	ps := d.Positions()
 	restore := func(positions []Position) (*Detector, int) {
 		r := New(cfg, compose(), nil)

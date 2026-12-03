@@ -19,10 +19,11 @@ import (
 // and the series learns again.
 const stateFormat = 2
 
-// Saved is one series' saved state: its key and the state's encoding.
+// Saved is one series' saved state: its key and the state's encoding; and, for Restore, when the store saved it.
 type Saved struct {
 	Key  string
 	Data []byte
+	At   time.Time
 }
 
 // Ended is a span a series was anomalous in.
@@ -33,15 +34,19 @@ type Ended struct {
 
 // Checkpoint returns the states of the series that changed since the last checkpoint, or of every series when all
 // is set, and the anomaly intervals that ended since, those of the series let go included; and forgets both, as
-// saved.
-func (d *Detector) Checkpoint(all bool) ([]Saved, []Ended) {
+// saved at now. A state saved resaveAfter before now is saved again, though unchanged, as a start restores only the
+// states saved within a ring (Store.MetricML): a series that doesn't train, such as an idle mean, would otherwise
+// lose its state at the first restart two days into a run.
+func (d *Detector) Checkpoint(all bool, now time.Time) ([]Saved, []Ended) {
 	var saved []Saved
 	ended := d.goneEnded
 	d.goneEnded = nil
+	at := secondsOf(now)
+	again := min(2*d.cfg.TrainEvery, time.Duration(d.cfg.Models)*d.cfg.TrainEvery/2)
 	for _, s := range d.series {
-		if s.dirty || all {
+		if s.dirty || all || s.saved != 0 && at > s.saved && time.Duration(at-s.saved)*time.Second >= again {
 			saved = append(saved, Saved{Key: s.key, Data: s.encode()})
-			s.dirty = false
+			s.dirty, s.saved = false, at
 		}
 		for _, iv := range s.ended {
 			ended = append(ended, Ended{Key: s.key, From: iv.from.asTime(), To: iv.to.asTime()})
@@ -66,7 +71,7 @@ func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int 
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(s.key))
 		s.seed = h.Sum64()
-		s.recorded = instantOf(through)
+		s.recorded, s.saved = instantOf(through), secondsOf(sv.At)
 		d.series[s.key] = s
 		d.shards[s.shard] = append(d.shards[s.shard], s)
 		d.generation++
@@ -78,6 +83,15 @@ func (d *Detector) Restore(saved []Saved, ended []Ended, through time.Time) int 
 		}
 	}
 	return n
+}
+
+// secondsOf is t in whole seconds since the epoch, as a series keeps when it was saved: 0 for the zero time, or one
+// before 1970 or after 2106, which a uint32 doesn't hold; such a series is saved again only when it changes.
+func secondsOf(t time.Time) uint32 {
+	if u := t.Unix(); u > 0 && u <= math.MaxUint32 {
+		return uint32(u)
+	}
+	return 0
 }
 
 func (s *series) encode() []byte {

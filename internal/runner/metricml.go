@@ -331,7 +331,7 @@ func (r *Runner) restoreMetricML(ctx context.Context, ml *mlState, cfg metricml.
 		ss := make([]metricml.Saved, len(saved))
 		newest := time.Time{}
 		for i, s := range saved {
-			ss[i] = metricml.Saved{Key: s.Key, Data: s.Data}
+			ss[i] = metricml.Saved{Key: s.Key, Data: s.Data, At: s.SavedAt}
 			newest = later(newest, s.SavedAt)
 		}
 		es := make([]metricml.Ended, len(ended))
@@ -391,7 +391,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	through := ml.live.Through()
 	due := to.Sub(ml.savedAt) >= checkpointEvery
 	if due {
-		saved, ended = ml.live.Checkpoint(ml.saveAll)
+		saved, ended = ml.live.Checkpoint(ml.saveAll, ml.now())
 		forgotten = ml.live.Forgotten()
 		tiers = ml.live.TierState()
 	}
@@ -581,7 +581,7 @@ func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	}
 	ml.mu.Lock()
 	ml.stopping = true
-	saved, ended := ml.live.Checkpoint(ml.saveAll)
+	saved, ended := ml.live.Checkpoint(ml.saveAll, ml.now())
 	forgotten := ml.live.Forgotten()
 	tiers := ml.live.TierState()
 	through := ml.live.Through()

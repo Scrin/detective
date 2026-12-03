@@ -58,7 +58,7 @@ func TestForget(t *testing.T) {
 	if s := d.series[key(gauge("h3"))]; s == nil || !s.state.anomalous {
 		t.Fatal("h3 isn't anomalous when it goes silent")
 	}
-	_, _ = d.Checkpoint(true)
+	_, _ = d.Checkpoint(true, t0)
 	before := d.Totals()
 	wall := d.Wall(end, Display{}, -1, nil)
 
@@ -80,7 +80,7 @@ func TestForget(t *testing.T) {
 	if after.Series != 1 || after.Scored != before.Scored || after.Trained != before.Trained || after.KMeans != before.KMeans {
 		t.Errorf("totals after %+v, before %+v: want one series, and what the others counted still counted", after, before)
 	}
-	_, ended := d.Checkpoint(false)
+	_, ended := d.Checkpoint(false, t0)
 	if len(ended) != 1 || ended[0].Key != key(gauge("h3")) || !ended[0].To.Equal(gone.Add(-time.Minute)) {
 		t.Errorf("spans ended %+v: want h3's, ending at its last sample, %s", ended, gone.Add(-time.Minute))
 	}
@@ -132,7 +132,7 @@ func TestForgetBreaks(t *testing.T) {
 	if n := d.Forget(24 * time.Hour); n != 0 {
 		t.Errorf("let go of %d series of a cluster that sent nothing for 28 hours of the other's data, want none", n)
 	}
-	saved, _ := d.Checkpoint(true)
+	saved, _ := d.Checkpoint(true, t0)
 	week := t0.Add(2*time.Hour + clusterGoneAfter)
 	feedAll(d, end, week.Add(-time.Hour), until(a, "a", forever))
 	if n := d.Forget(24 * time.Hour); n != 0 {

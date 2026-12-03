@@ -229,9 +229,11 @@ func (l *Live) RestoreTiers(s TierState, now time.Time) { l.tiers.Restore(s, now
 // Active returns the signals open now.
 func (l *Live) Active() []detect.Signal { return l.tiers.Active() }
 
-// Checkpoint returns what changed since the last checkpoint, or everything when all is set: see
-// Detector.Checkpoint.
-func (l *Live) Checkpoint(all bool) ([]Saved, []Ended) { return l.d.Checkpoint(all) }
+// Checkpoint returns what changed since the last checkpoint, or everything when all is set, and what's been saved
+// unchanged for long, to save at now: see Detector.Checkpoint.
+func (l *Live) Checkpoint(all bool, now time.Time) ([]Saved, []Ended) {
+	return l.d.Checkpoint(all, now)
+}
 
 // Restore puts back saved states before anything is fed: see Detector.Restore.
 func (l *Live) Restore(saved []Saved, ended []Ended, through time.Time) int {

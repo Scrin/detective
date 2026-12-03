@@ -110,7 +110,7 @@ trains most of a ring of 18 models, one every 3 hours), through the `prometheus`
   after its first sample, its ring full in two days. With `backfill: 0`, every new series learns this way.
 - Its first three models train on all it sent, as a young model finds much of what it hasn't seen yet unusual; from
   then on, training leaves out the spans the models found anomalous.
-- Either way the series is saved, so a restart within two days restores it rather than reading it again. A read that
+- Either way the series is saved, so a restart restores it rather than reading it again. A read that
   fails is tried again a minute later, then two, and up to half an hour apart. The reads count with Detective's others
   (`detective_queries_total{backend="prometheus"}`), as triage sees them.
 
@@ -144,6 +144,11 @@ Prometheus keeps them; the next start puts the series back where they stood, and
 series misses a beat. After a crash the series start their run again at their next sample, unscored for about 9
 minutes. The first training after a start learns from what came since the start, as the window of values it trains
 on isn't saved.
+
+A start restores the states saved within the last 54 hours, the span of a ring of models, and deletes older ones. A
+series is saved whenever it trains, and one that doesn't, such as an idle endpoint's mean or a quantile that's NaN, is
+saved again every 6 hours, so a start after a stop of up to two days restores every series. After a longer stop, the
+backfill reads their history again, as it does for a new series.
 
 ## Forgetting
 

@@ -233,9 +233,11 @@ type series struct {
 	// taped, how many of them there are, up to 64.
 	tapeKM, tapeLV uint64
 	taped          int
-	// dirty is set when what's saved of the series changed since the last checkpoint; ended holds the anomaly
-	// intervals that ended since it.
+	// dirty is set when what's saved of the series changed since the last checkpoint; saved is when its state was last
+	// saved, by the store's clock, in seconds since the epoch, in the padding after dirty, 0 for never; ended holds the
+	// anomaly intervals that ended since the last checkpoint.
 	dirty bool
+	saved uint32
 	ended []interval
 }
 

@@ -178,8 +178,48 @@ func TestBackfillNotFound(t *testing.T) {
 			t.Errorf("%s: %d models, to save %v: want none, saved", s.key, len(s.models), s.dirty)
 		}
 	}
-	if saved, _ := l.Checkpoint(false); len(saved) != 2 {
+	if saved, _ := l.Checkpoint(false, t0); len(saved) != 2 {
 		t.Errorf("checkpoint saved %d, want both", len(saved))
+	}
+}
+
+// TestCheckpointSavesAgain: a series that doesn't train, such as a quantile NaN throughout, is saved again, unchanged,
+// 6 hours after its last save, as a start restores only the states saved within the ring: without, a restart two days
+// into a run lost it. A series never saved, with nothing to save, isn't; a restored one counts from when the store
+// saved it.
+func TestCheckpointSavesAgain(t *testing.T) {
+	at := t0.Add(60 * time.Hour)
+	l, b, _, _, _ := newBackfill(t, at, nil)
+	nan := map[string]string{"__name__": "request_seconds", "host": "h1", "job": "app", "quantile": "0.99"}
+	pushAt(l, at, nan)
+	b.Add(l.TakeNew())
+	for b.Step(t.Context(), l.Adopt) {
+	}
+	pushAt(l, at, map[string]string{"__name__": "queue_depth", "host": "h9", "job": "web"})
+	l.TakeNew() // new, not read from history yet: nothing to save
+	if saved, _ := l.Checkpoint(false, at); len(saved) != 1 || saved[0].Key != labelKey(nan, "request_seconds") {
+		t.Fatalf("first checkpoint saved %d, want the quantile alone", len(saved))
+	}
+	for _, c := range []struct {
+		after time.Duration
+		want  int
+	}{{5 * time.Hour, 0}, {6 * time.Hour, 1}, {6*time.Hour + 10*time.Minute, 0}, {11 * time.Hour, 0}, {12 * time.Hour, 1}} {
+		if saved, _ := l.Checkpoint(false, at.Add(c.after)); len(saved) != c.want {
+			t.Errorf("%s after the first: saved %d, want %d", c.after, len(saved), c.want)
+		}
+	}
+
+	saved, _ := l.Checkpoint(true, at)
+	if len(saved) != 2 {
+		t.Fatalf("a full checkpoint saved %d, want 2", len(saved))
+	}
+	saved[0].At, saved[1].At = at.Add(-time.Hour), at.Add(-6*time.Hour)
+	d := New(DefaultConfig(), compose(), nil)
+	if n := d.Restore(saved, nil, at); n != 2 {
+		t.Fatalf("restored %d, want 2", n)
+	}
+	if again, _ := d.Checkpoint(false, at); len(again) != 1 || again[0].Key != saved[1].Key {
+		t.Errorf("after the restore: saved %d, want the one the store saved 6 hours before", len(again))
 	}
 }
 

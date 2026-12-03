@@ -77,7 +77,7 @@ func TestOnSeries(t *testing.T) {
 	if len(told) != 1 || told[0]["host"] != "h1" || told[0]["job"] != "app" {
 		t.Fatalf("told %v, want h1's labels once", told)
 	}
-	saved, _ := d.Checkpoint(true)
+	saved, _ := d.Checkpoint(true, t0)
 	r := New(DefaultConfig(), compose(), nil)
 	r.onSeries = d.onSeries
 	r.Restore(saved, nil, t0.Add(3*time.Minute))
