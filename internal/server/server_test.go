@@ -565,8 +565,8 @@ func TestHosts(t *testing.T) {
 			}
 		}
 	}
-	if len(refused) != 1 || refused["unknown host"] != 4 {
-		t.Errorf("refused %v, want 4 unknown hosts", refused)
+	if len(refused) != 4 || refused["unknown host"] != 4 || refused["no credential"]+refused["wrong credential"]+refused["no client certificate"] != 0 {
+		t.Errorf("refused %v, want 4 unknown hosts, and every reason's series there from the start", refused)
 	}
 
 	token := testutil.WriteFile(t, t.TempDir(), "token", []byte("s3cret\n"))

@@ -3,19 +3,26 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	dto "github.com/prometheus/client_model/go"
 
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
@@ -124,5 +131,108 @@ func TestDecisionsCounted(t *testing.T) {
 		if got := series(c.c); !maps.Equal(got, c.want) {
 			t.Errorf("%s = %v, want %v", desc(c.c), got, c.want)
 		}
+	}
+}
+
+// TestCountersStartAtZero: the series the shipped alert rules count are there at 0 from the start, as a series made
+// at its first event starts at 1, which increase() doesn't see: after a restart, a single ERROR logged, store failure
+// or cap reached wouldn't alert. And every value set at 0 that the code fixes is one the metrics reference lists for
+// that metric, so the lists here keep to what the reference says the code counts.
+func TestCountersStartAtZero(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newMetrics(reg)
+	m.zero(&config.Config{
+		Scopes:        []config.Scope{{Name: "app"}},
+		Suppress:      []config.Suppress{{Name: "noise", Action: config.SuppressQuiet}},
+		Alertmanagers: make([]config.Alertmanager, 2),
+	})
+	m.zeroTriage("triage/1", []llm.Tool{{Function: llm.ToolFunction{Name: "query_metrics"}}})
+	newMLMetrics(reg)
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	series := map[string][]map[string]string{}
+	for _, mf := range mfs {
+		for _, s := range mf.GetMetric() {
+			ls := map[string]string{}
+			for _, l := range s.GetLabel() {
+				ls[l.GetName()] = l.GetValue()
+			}
+			series[mf.GetName()] = append(series[mf.GetName()], ls)
+		}
+	}
+	if got := series["detective_judgements_total"]; len(got) == 0 {
+		t.Fatal("no judgements' series at the start")
+	}
+
+	rules, err := os.ReadFile("../../deploy/prometheus/detective-rules.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server's own, which its tests check.
+	elsewhere := map[string]bool{"detective_auth_refused_total": true}
+	selector := regexp.MustCompile(`(detective_\w+_total)(\{[^}]*\})?\[`)
+	matcher := regexp.MustCompile(`(\w+)=(~?)"([^"]*)"`)
+	for _, sel := range selector.FindAllStringSubmatch(string(rules), -1) {
+		name := sel[1]
+		if elsewhere[name] {
+			continue
+		}
+		if len(series[name]) == 0 {
+			t.Errorf("%s: no series at the start", name)
+			continue
+		}
+		for _, mt := range matcher.FindAllStringSubmatch(sel[2], -1) {
+			values := []string{mt[3]}
+			if mt[2] == "~" {
+				values = strings.Split(mt[3], "|")
+			}
+			for _, v := range values {
+				if !slices.ContainsFunc(series[name], func(ls map[string]string) bool { return ls[mt[1]] == v }) {
+					t.Errorf("%s{%s=%q}: no series at the start, which an alert rule counts", name, mt[1], v)
+				}
+			}
+		}
+	}
+
+	doc, err := os.ReadFile("../../docs/technical/metrics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Labels whose values come from the configuration, the prompt or the tools, which the reference names but doesn't
+	// list.
+	configured := map[string]bool{"scope": true, "rule": true, "alertmanager": true, "component": true, "prompt": true, "tool": true}
+	rows := slices.Collect(strings.Lines(string(doc)))
+	// listed reports whether the metric's row lists value, or, where the row only names the label, as
+	// detective_llm_retries_total's purpose, a row that lists the label's values does.
+	listed := func(name, label, value string) bool {
+		for _, row := range rows {
+			if strings.HasPrefix(row, "| `"+name+"` |") && strings.Contains(row, "`"+value+"`") {
+				return true
+			}
+		}
+		for _, row := range rows {
+			if strings.Contains(row, "`"+label+"`: ") && strings.Contains(row, "`"+value+"`") {
+				return true
+			}
+		}
+		return false
+	}
+	missing := map[string]bool{}
+	for _, mf := range mfs {
+		if mf.GetType() != dto.MetricType_COUNTER || !strings.HasPrefix(mf.GetName(), "detective_") {
+			continue
+		}
+		for _, s := range mf.GetMetric() {
+			for _, l := range s.GetLabel() {
+				if !configured[l.GetName()] && !listed(mf.GetName(), l.GetName(), l.GetValue()) {
+					missing[fmt.Sprintf("%s{%s=%q}", mf.GetName(), l.GetName(), l.GetValue())] = true
+				}
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(missing)) {
+		t.Errorf("%s is set at 0, but the metrics reference doesn't list it", k)
 	}
 }

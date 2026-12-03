@@ -322,6 +322,11 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		Help: "Requests refused for their credential, by reason: no credential, wrong credential or no client certificate; or, without auth, unknown host, for a name not Detective's.",
 	}, []string{"reason"})}
 	reg.MustRegister(s.refused)
+	// At 0 from the start: a series made at its first refusal starts at 1, which increase() doesn't see, and a single
+	// unknown host is what DetectiveUnknownHost alerts on.
+	for _, reason := range []string{"no credential", "wrong credential", "no client certificate", "unknown host"} {
+		s.refused.WithLabelValues(reason)
+	}
 	// Defined before the requests' counter, which has labels, as the metrics reference's test reads a metric's labels
 	// as the first list after its name.
 	s.streams = prometheus.NewGauge(prometheus.GaugeOpts{

@@ -325,6 +325,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	}()
 
 	r.m = newMetrics(r.reg)
+	r.m.zero(cfg)
 	st.Observe(r.m.observeStore)
 	r.m.shadow.Set(flag(cfg.Notify.Shadow))
 	r.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "detective_healthy", Help: "1 while /healthz answers healthy."},

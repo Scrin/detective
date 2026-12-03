@@ -61,6 +61,9 @@ func newExporter(s *Settings, log *slog.Logger, reg prometheus.Registerer) (*exp
 	if reg != nil {
 		reg.MustRegister(e.exported)
 	}
+	for _, result := range []string{"ok", "error"} {
+		e.exported.WithLabelValues(result) // at 0 from the start, so the first of either is an increase
+	}
 	return e, nil
 }
 

@@ -275,9 +275,13 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 		Seconds: total(ms["detective_last_evaluation_duration_seconds"]), OK: evals["ok"], Failed: evals["error"],
 		ReadErrors: int(total(ms["detective_evaluation_errors_total"])), Queries: []BackendStats{},
 	}
+	// A backend or purpose that made no request yet isn't listed, though its counters are there at 0 from the start,
+	// as one that isn't configured never makes any.
 	for _, b := range slices.Sorted(maps.Keys(sumBy(ms["detective_queries_total"], "backend", nil))) {
 		res := sumBy(ms["detective_queries_total"], "result", map[string]string{"backend": b})
-		st.Evaluation.Queries = append(st.Evaluation.Queries, BackendStats{Backend: b, OK: res["ok"], Errors: res["error"]})
+		if res["ok"]+res["error"] > 0 {
+			st.Evaluation.Queries = append(st.Evaluation.Queries, BackendStats{Backend: b, OK: res["ok"], Errors: res["error"]})
+		}
 	}
 
 	active := map[string]int{}
@@ -338,6 +342,9 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 	st.LLM = LLMStats{Purposes: []PurposeStats{}, Errors: sumBy(ms["detective_llm_errors_total"], "class", nil)}
 	for _, p := range slices.Sorted(maps.Keys(sumBy(requests, "purpose", nil))) {
 		res := sumBy(requests, "result", map[string]string{"purpose": p})
+		if res["ok"]+res["error"] == 0 {
+			continue
+		}
 		st.LLM.Purposes = append(st.LLM.Purposes, PurposeStats{
 			Purpose: p, OK: res["ok"], Errors: res["error"],
 			Retries: sumBy(ms["detective_llm_retries_total"], "purpose", nil)[p],

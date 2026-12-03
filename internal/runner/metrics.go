@@ -3,7 +3,9 @@ package runner
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -11,11 +13,15 @@ import (
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
+	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/memlimit"
+	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/tracing"
@@ -396,6 +402,132 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 
 // ToolCall counts a tool call in triage. With Ended and Verified, metrics are triage's agent.Observer.
 func (m *metrics) ToolCall(tool, outcome string) { m.toolCalls.WithLabelValues(tool, outcome).Inc() }
+
+// zeroCounters creates the series of v at 0 for every combination of values, a list for each of its labels in order.
+// A counter's series made at its first event starts at 1, and increase() and rate() see no increase in it: after a
+// restart, the shipped alerts that fire on a single event, such as an ERROR logged, wouldn't.
+func zeroCounters(v *prometheus.CounterVec, values ...[]string) {
+	var each func(lv []string)
+	each = func(lv []string) {
+		if len(lv) == len(values) {
+			v.WithLabelValues(lv...)
+			return
+		}
+		for _, x := range values[len(lv)] {
+			each(append(lv[:len(lv):len(lv)], x))
+		}
+	}
+	each(nil)
+}
+
+// zero creates at 0 the series of the counters whose label values a start knows: those fixed in the code and those
+// the configuration names, such as its scopes and suppression rules. Those found only as Detective runs, such as the
+// entities in detective_log_events_total, appear at their first event. Triage's, which depend on its prompt and
+// tools, are made by zeroTriage.
+func (m *metrics) zero(cfg *config.Config) {
+	result := []string{"ok", "error"}
+	zeroCounters(m.evaluations, result)
+	detectors := []string{
+		"deviation", "shift", "saturation", "health", "absence", "restart", "version", "reload",
+		detect.DetectorTemplate, detect.DetectorSignature, metricml.DetectorName,
+	}
+	zeroCounters(m.signalsOpened, detectors)
+	zeroCounters(m.signalsClosed, detectors)
+	zeroCounters(m.heldBack, []string{"deviation"}, []string{detect.HeldSettled, detect.HeldLasting, detect.HeldTooSmall})
+	zeroCounters(m.heldBack, []string{"shift"}, []string{detect.HeldTooSmall, detect.HeldUsualPattern, detect.HeldInconsistent})
+	zeroCounters(m.seriesEvents, []string{detect.SeriesAppeared, detect.SeriesGone, detect.SeriesRearmed, detect.SeriesSettled, detect.SeriesGrown})
+	zeroCounters(m.changes, []string{"restart", "version", "reload", "annotation"})
+	zeroCounters(m.queries, []string{"prometheus", "loki"}, result)
+	zeroCounters(m.lokiHalved, []string{"chunk", "page"})
+	scopes := make([]string, len(cfg.Scopes))
+	for i, s := range cfg.Scopes {
+		scopes[i] = s.Name
+	}
+	zeroCounters(m.logLines, scopes)
+	zeroCounters(m.logReads, scopes, result)
+	zeroCounters(m.logTruncated, scopes)
+	zeroCounters(m.templatesCreated, scopes)
+	zeroCounters(m.classified, []string{"error", "warning", "info", "debug", "unanswered"})
+	signatures := make([]string, len(logmine.Signatures))
+	for i, s := range logmine.Signatures {
+		signatures[i] = s.Name
+	}
+	zeroCounters(m.signatures, signatures)
+
+	zeroCounters(m.candidates, []string{"true", "false"})
+	zeroCounters(m.links, []string{
+		correlate.LinkSameWorkload, correlate.LinkAfterRestart, correlate.LinkHostWide,
+		correlate.LinkRelatedEntity, correlate.LinkHostLevel, correlate.LinkWave,
+	})
+	zeroCounters(m.linksRefused, []string{correlate.RefusedJoinOnly, correlate.RefusedNoScope, correlate.RefusedSealed})
+	for _, s := range cfg.Suppress {
+		zeroCounters(m.suppressed, []string{s.Name}, []string{s.Action})
+	}
+
+	purposes := []string{"triage", "rejudge", "classify"}
+	zeroCounters(m.llmRequests, purposes, result)
+	zeroCounters(m.llmRetries, purposes)
+	zeroCounters(m.llmTokens, purposes, []string{"prompt", "completion"})
+	zeroCounters(m.llmErrors, purposes, []string{
+		llm.ErrorTimeout, llm.ErrorCanceled, llm.ErrorRateLimited, llm.ErrorServer,
+		llm.ErrorClient, llm.ErrorResponse, llm.ErrorTransport,
+	})
+	zeroCounters(m.evidenceItems, []string{
+		"signal", "series", "learned", "context", "fields", "breakdown", "self", "changes",
+		"alerts", "neighbours", "recurrence", "past", "again", "note",
+	})
+	zeroCounters(m.evidenceMissing, []string{"series", "context", "fields", "breakdown", "alerts", "silences", "past"})
+	zeroCounters(m.redactions, []string{"secret", "ip", "email", "url"})
+	zeroCounters(m.triageEndings, []string{agent.EndingAnswered, agent.EndingForcedFinal, agent.EndingRepaired, agent.EndingFailed})
+	zeroCounters(m.verifierCauses, []string{"kept", "dropped"})
+	zeroCounters(m.verifierDrops, []string{agent.DropCitation, agent.DropNoEvidence, agent.DropQuote, agent.DropNumber})
+	zeroCounters(m.verifierAdded, []string{"quote", "time", "number"})
+	zeroCounters(m.verifierLowered, []string{agent.LoweredNotAnomaly, agent.LoweredNotDeterministic, agent.LoweredLLMCap, agent.LoweredUntrusted})
+
+	// The verdicts and severities a finding can have: an expected or inconclusive one is info, an untriaged one
+	// critical; and only an anomaly can notify.
+	zeroCounters(m.findings, []string{"anomaly"}, []string{string(config.SeverityCritical), string(config.SeverityWarning), string(config.SeverityInfo)})
+	zeroCounters(m.findings, []string{"expected", "inconclusive"}, []string{string(config.SeverityInfo)})
+	zeroCounters(m.findings, []string{finding.VerdictUntriaged}, []string{string(config.SeverityCritical)})
+	zeroCounters(m.judgements, []string{"untriaged"}, []string{"none"}, []string{finding.VerdictUntriaged}, []string{"true", "false"})
+	zeroCounters(m.rejudgements, []string{"done", "failed", "capped"})
+	zeroCounters(m.rejudgeChanges, []string{"notify", "quiet"}, []string{"notify", "quiet"})
+	zeroCounters(m.notifyDecisions, []string{
+		"notify", "changed", "shadow", "daily_cap", finding.NotAnomaly, finding.LowConfidence,
+		finding.BelowMinSeverity, finding.Suppressed,
+	})
+	zeroCounters(m.notifications, result)
+	ams := make([]string, len(cfg.Alertmanagers))
+	for i := range ams {
+		ams[i] = conn.AlertmanagerName(i)
+	}
+	zeroCounters(m.amPosts, ams, result)
+	zeroCounters(m.feedback, []string{"useful", "noise", "wrong-cause"})
+	zeroCounters(m.annotations, []string{"created", "updated", "deleted"})
+	zeroCounters(m.storeErrors, []string{
+		store.OpCandidate, store.OpFinding, store.OpCursor, store.OpTemplates, store.OpBaselines,
+		store.OpClassifications, store.OpMetricML, store.OpRead,
+	})
+	levels := make([]string, len(logging.Names))
+	for i, n := range logging.Names {
+		levels[i] = strings.ToUpper(n)
+	}
+	zeroCounters(m.loggedLines, levels, append(slices.Clone(logging.Components), "none"))
+}
+
+// zeroTriage creates at 0 the series of triage's counters, for the prompt it judges with and the tools it has: see
+// zero.
+func (m *metrics) zeroTriage(prompt string, tools []llm.Tool) {
+	for _, kind := range []string{"first", "again"} {
+		zeroCounters(m.judgements, []string{kind}, []string{prompt}, []string{"anomaly"}, []string{"true", "false"})
+		zeroCounters(m.judgements, []string{kind}, []string{prompt}, []string{"expected", "inconclusive"}, []string{"false"})
+	}
+	names := make([]string, len(tools))
+	for i, t := range tools {
+		names[i] = t.Function.Name
+	}
+	zeroCounters(m.toolCalls, names, []string{"ok", "empty", "cut", "error", "refused"})
+}
 
 // Ended counts how a triage's conversation ended.
 func (m *metrics) Ended(ending string) { m.triageEndings.WithLabelValues(ending).Inc() }

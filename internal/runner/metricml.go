@@ -930,21 +930,16 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest, m.backfillRemaining,
 		m.backfilled, m.backfillPoints, m.backfillQueries, m.samples, m.saved, m.forgotten, m.bits,
 		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
-	for _, r := range metricml.PushResults {
-		m.pushSamples.WithLabelValues(r)
-	}
-	for _, s := range []string{"compressed", "decoded"} {
-		m.pushBytes.WithLabelValues(s)
-	}
-	for _, r := range []string{"found", "empty", "not_found", "failed"} {
-		m.backfilled.WithLabelValues(r)
-	}
-	for _, r := range []string{"silent", "full"} {
-		m.forgotten.WithLabelValues(r)
-	}
-	for _, role := range []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined} {
-		m.candidates.WithLabelValues(role)
-	}
+	// At 0 from the start, as the runner's are (zeroCounters).
+	zeroCounters(m.pushSamples, metricml.PushResults)
+	zeroCounters(m.pushBytes, []string{"compressed", "decoded"})
+	zeroCounters(m.backfilled, []string{"found", "empty", "not_found", "failed"})
+	zeroCounters(m.forgotten, []string{"silent", "full"})
+	zeroCounters(m.candidates, []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined})
+	zeroCounters(m.signals, []string{"join", "open", "capped"})
+	zeroCounters(m.bits, []string{"kmeans", "level"})
+	zeroCounters(m.trainings, []string{"trained", "absorbed", "kept_old", "too_few"})
+	zeroCounters(m.retyped, []string{"rate", "gauge"})
 	return m
 }
 

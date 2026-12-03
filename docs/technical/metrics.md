@@ -5,7 +5,10 @@ when tracing is on. Scrape them, load [`deploy/prometheus/detective-rules.yaml`]
 into your rules, and import [`deploy/grafana/detective.json`](../../deploy/grafana/detective.json) into Grafana.
 
 Every label has a fixed set of values, listed with it, or values your configuration bounds: signal names, scope
-names, entities in your scopes. Besides these, `/metrics` has the Go runtime's `go_*` and the process's `process_*`
+names, entities in your scopes. A counter's series are there at 0 from the start for every value Detective knows
+then, so `increase()` and `rate()` count its first event after a restart, which a series made at that event, at 1,
+wouldn't show; only those found as it runs, such as the entities in `detective_log_events_total` and the routes and
+codes of `detective_http_requests_total`, appear with their first event. Besides these, `/metrics` has the Go runtime's `go_*` and the process's `process_*`
 metrics, `go_gc_heap_live_bytes` among them: the heap left after the last collection, which `DetectiveMemoryNearlyFull`
 compares with `detective_memory_limit_bytes`.
 

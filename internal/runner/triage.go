@@ -107,6 +107,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	w.triager.Log = r.logs.triage
 	w.triager.Observer = r.m
 	r.m.llmInfo.WithLabelValues(cfg.LLM.Model, cfg.LLM.ClassifyModel, w.triager.PromptName()).Set(1)
+	r.m.zeroTriage(w.triager.PromptName(), tools.Definitions())
 	r.setupInfo.Prompt = w.triager.PromptName()
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
