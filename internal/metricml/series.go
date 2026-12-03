@@ -526,7 +526,7 @@ func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 }
 
 // due reports whether the series should get a new model: its first as soon as it has the values for one, then one
-// every TrainEvery.
+// at each of its slots (nextSlot), every TrainEvery.
 func (s *series) due(d *Detector, t time.Time) bool {
 	ti := instantOf(t)
 	if ti < s.nextTry {
@@ -535,7 +535,22 @@ func (s *series) due(d *Detector, t time.Time) bool {
 	if len(s.models) == 0 {
 		return s.win.len() >= d.cfg.MinTrainVectors+history
 	}
-	return time.Duration(ti-s.lastTrain) >= d.cfg.TrainEvery
+	return ti >= s.nextSlot(s.lastTrain, d.cfg.TrainEvery)
+}
+
+// nextSlot is the first of the series' slots at least half of every after after: when a series with models trains
+// next. The slots are every apart, at a phase of the series' own from its key's hash, so the series train spread over
+// the cycle, and a checkpoint saves a share of them, rather than all at once. Without the slots, a restart lines them
+// up: every window refills, and each series due meanwhile retries on the same grid and trains with the others,
+// keeping that phase for good. In step, a series trains every every; one out of step moves to its slot once.
+func (s *series) nextSlot(after instant, every time.Duration) instant {
+	if every <= 0 {
+		return after
+	}
+	e := instant(every)
+	off := instant(s.seed%uint64(every/time.Second)) * instant(time.Second) //nolint:gosec // less than every, an int64
+	t := after + e/2 - off
+	return (t+e-1)/e*e + off
 }
 
 // train fits a new model on the training window, leaving out the spans the series was anomalous in once it has
@@ -598,8 +613,12 @@ func (s *series) train(d *Detector, t time.Time) {
 		return
 	}
 	if len(vs) < cfg.MinTrainVectors {
-		// Too few values in unbroken runs, after gaps or masking: try again a while later.
+		// Too few values in unbroken runs, after gaps or masking: try again a while later; a series with models at its
+		// next slot, so that a restart, which leaves every window to fill again, doesn't line the series up.
 		s.nextTry = instantOf(t.Add(cfg.TrainEvery / 6))
+		if len(s.models) > 0 {
+			s.nextTry = s.nextSlot(instantOf(t), cfg.TrainEvery)
+		}
 		s.trainings.tooFew++
 		return
 	}

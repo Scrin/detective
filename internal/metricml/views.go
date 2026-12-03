@@ -887,8 +887,8 @@ func (d *Detector) SeriesDetail(key string) (SeriesDetailView, bool) {
 	if s.state.anomalous {
 		v.Since = s.state.since.asTime()
 	}
-	if s.lastTrain != 0 {
-		v.NextTrain = s.lastTrain.asTime().Add(d.cfg.TrainEvery)
+	if len(s.models) > 0 {
+		v.NextTrain = max(s.nextSlot(s.lastTrain, d.cfg.TrainEvery), s.nextTry).asTime()
 	}
 	for at, x := range s.win.all() {
 		v.Values = append(v.Values, JuryPoint{T: at, X: x})

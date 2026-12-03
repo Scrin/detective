@@ -17,7 +17,7 @@ what replaced it.
 - **[Push](#push):** Prometheus sends the series with `remote_write` as it scrapes them; every series it sends is
   modelled, up to `metricml.push.max_series`, so you choose them with `write_relabel_configs`.
 - **Models:** each series keeps a ring of small k-means models of its shape, one trained every three hours on the last
-  six, and a check of its usual range. A sample is unusual in shape when every model finds it far from what it
+  six, at a time of its own in the three hours so the series don't all train at once, and a check of its usual range. A sample is unusual in shape when every model finds it far from what it
   learned, and out of range when it's outside every model's range.
 - **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
   in a paced queue, so it's scored within minutes rather than learning for days.
@@ -142,8 +142,9 @@ The models are saved in the store every 10 minutes and at a stop, and a start re
 stop also saves where each series stands, its last values and its state, and refuses pushes from then on, so
 Prometheus keeps them; the next start puts the series back where they stood, and Prometheus sends what it kept, so no
 series misses a beat. After a crash the series start their run again at their next sample, unscored for about 9
-minutes. The first training after a start learns from what came since the start, as the window of values it trains
-on isn't saved.
+minutes. The window of values a series trains on isn't saved, so after a start it learns from what came since: a
+series whose turn to train comes before its window holds an hour's values again keeps its models and waits for its
+next turn, three hours on.
 
 A start restores the states saved within the last 54 hours, the span of a ring of models, and deletes older ones. A
 series is saved whenever it trains, and one that doesn't, such as an idle endpoint's mean or a quantile that's NaN, is

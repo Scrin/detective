@@ -56,7 +56,7 @@
     "signals": [],
     "ticker": {
       "series": 5,
-      "models": 87,
+      "models": 89,
       "lit": 1,
       "anomalous": 1,
       "scored": 16478

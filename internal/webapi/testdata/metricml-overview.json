@@ -4,17 +4,17 @@
     "series": 5,
     "skipped": 0,
     "scored": 16478,
-    "kmeans": 1038,
+    "kmeans": 579,
     "level": 5,
     "anomalous": 1,
     "lit": 1,
     "retyped": 0,
     "reverted": 0,
-    "trained": 91,
-    "kept_old": 4,
+    "trained": 92,
+    "kept_old": 2,
     "too_few": 0,
     "absorbed": 0,
-    "models": 87
+    "models": 89
   },
   "states": {
     "both": 1,
@@ -36,7 +36,7 @@
       "recent_kmeans": 5,
       "recent_level": 5,
       "samples": 9888,
-      "kmeans": 961,
+      "kmeans": 529,
       "level": 5
     },
     {
@@ -50,7 +50,7 @@
       "recent_kmeans": 0,
       "recent_level": 0,
       "samples": 6590,
-      "kmeans": 77,
+      "kmeans": 50,
       "level": 0
     }
   ],
@@ -75,11 +75,11 @@
       },
       "shape": true,
       "level": true,
-      "ratio": 116.42328566828272,
+      "ratio": 115.80157363558467,
       "since": "2026-11-04T08:00:00Z",
       "value": 318.64334601404227,
-      "lo": 106.01411599008543,
-      "hi": 121.99923846128343,
+      "lo": 97.38947615559894,
+      "hi": 121.72571203074463,
       "values": [
         119.20099708771858,
         120.17639469736388,

@@ -1391,3 +1391,50 @@ func TestPositions(t *testing.T) {
 		t.Errorf("put back %d odd positions, want none", n)
 	}
 }
+
+// TestTrainingSlots: series that start together, as after a restart, when every window fills again at once, train
+// their first models together, then each at a slot of its own in the cycle, every TrainEvery from then on: so their
+// trainings, and the states a checkpoint saves, spread over the cycle rather than coming all at once every TrainEvery.
+// A series with models whose window holds too few values waits for its next slot, not half an hour.
+func TestTrainingSlots(t *testing.T) {
+	cfg := DefaultConfig()
+	d := New(cfg, compose(), nil)
+	end := t0.Add(20 * time.Hour)
+	var hosts []string
+	for i := range 24 {
+		h := "h" + strconv.Itoa(i)
+		hosts = append(hosts, h)
+		run(d, gauge(h), t0, end, func(at time.Time) float64 { return daily(h, at) }, nil)
+	}
+	every := int64(cfg.TrainEvery / time.Second)
+	buckets := map[int64]bool{}
+	for _, h := range hosts {
+		s := d.series[labelKey(gauge(h), "queue_depth")]
+		if len(s.models) < 4 {
+			t.Fatalf("%s: %d models in 20 hours", h, len(s.models))
+		}
+		first := s.models[0].to
+		for i, m := range s.models[1:] {
+			if i > 0 && m.to-s.models[i].to != every {
+				t.Errorf("%s: models %d and %d trained %s apart, want %s", h, i, i+1, time.Duration(m.to-s.models[i].to)*time.Second, cfg.TrainEvery)
+			}
+		}
+		if gap := s.models[1].to - first; gap < every/2 || gap > every*3/2 {
+			t.Errorf("%s: its second model %s after its first, want between half a cycle and one and a half", h, time.Duration(gap)*time.Second)
+		}
+		buckets[(s.models[len(s.models)-1].to%every)/600] = true
+	}
+	// 24 series over 18 ten-minute buckets: a hash spreads them over about 13.
+	if len(buckets) < 9 {
+		t.Errorf("the series' trainings fall in %d of the cycle's 18 ten-minute buckets: want them spread", len(buckets))
+	}
+
+	// After a restart, a series with models whose window holds too few values at its slot waits for the next one.
+	s := d.series[labelKey(gauge("h0"), "queue_depth")]
+	s.win.reset()
+	at := s.nextSlot(s.lastTrain, cfg.TrainEvery).asTime()
+	s.train(d, at)
+	if want := s.nextSlot(instantOf(at), cfg.TrainEvery); s.nextTry != want || time.Duration(want-instantOf(at)) != cfg.TrainEvery {
+		t.Errorf("after too few values at its slot: next try %v, want the next slot %v, a cycle on", s.nextTry.asTime(), want.asTime())
+	}
+}
