@@ -1,0 +1,22 @@
+name: Feature request
+description: Something Detective should do, or do differently.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: For a larger change you'd like to make yourself, open this first to talk about the approach, as [CONTRIBUTING.md](https://github.com/Scrin/detective/blob/master/CONTRIBUTING.md) says.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The problem, in your stack's terms, rather than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like Detective to do
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today instead

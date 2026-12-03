@@ -1,8 +1,10 @@
 # Configuration reference
 
 Detective reads one YAML file: `detective.yaml` in the working directory, or the file `-config` names. In the image
-it's `/etc/detective/detective.yaml`. [`deploy/detective.example.yaml`](../deploy/detective.example.yaml) shows every
-section with comments; this page describes every key.
+it's `/etc/detective/detective.yaml`. Only `store.url` and `sources.prometheus` are required to run; the
+[quickstart](quickstart.md) starts from a minimal configuration, and
+[`deploy/detective.example.yaml`](../deploy/detective.example.yaml) shows the common sections with comments. This
+page describes every key.
 
 - **Strict:** an unknown key is an error, and so is a value out of range. The error names the key and says what's
   wrong. `detective check` reads the file as `run` does, and then tries every connection.
@@ -20,8 +22,7 @@ section with comments; this page describes every key.
   `detective/<version> <command>`, such as `detective/v1.2.3 backtest`, so the backends' logs tell a backtest's
   reads from the live loop's.
 
-Only `store.url` and `sources.prometheus` are required to run. Everything else adds something, and the defaults are
-what this page lists.
+Everything but `store.url` and `sources.prometheus` adds something, and the defaults are what this page lists.
 
 ## Top level
 
@@ -378,7 +379,7 @@ suppress:
     template: 2150                       # a log template's ID, as its signal names it: template/rate/2150
     entity: { container_name: media-repo }
     action: skip_triage
-    until: '2026-12-31'
+    until: '2026-12-31'                  # a month or so ahead: rules end, and detective check warns a week before
     reason: harmless failures to fetch remote media
   - name: dev-box                        # every signal on the dev boxes: catalogue, learned models, logs
     entity: { host: "=~dev\\..+" }

@@ -18,7 +18,8 @@ This runs `grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one contai
 logs, metrics and traces with a fault every half hour, and Detective watching it. Grafana is at
 <http://localhost:3000> (admin/admin) and Detective's web UI at <http://localhost:8080>. Without an LLM, Detective
 shows what it detects as candidates; to see triage too, uncomment the `llm` block in
-[`deploy/dev/detective.yaml`](../deploy/dev/detective.yaml) and point it at an endpoint.
+[`deploy/dev/detective.yaml`](../deploy/dev/detective.yaml), point it at an endpoint, put its key in
+`deploy/dev/llm_api_key`, and uncomment that file's line in [`deploy/dev/compose.yaml`](../deploy/dev/compose.yaml).
 
 ## 1. What you need
 
@@ -80,7 +81,7 @@ sources:
 ```yaml
 services:
   detective:
-    image: ghcr.io/scrin/detective:edge # pin a release (v1.2.3) or a build (sha-…) in production
+    image: ghcr.io/scrin/detective:0.2 # a release line; 0.x minor releases may change the configuration: read the release notes first
     restart: unless-stopped
     read_only: true # Detective writes nothing to disk: its state is in the database
     cap_drop: [ALL]
@@ -89,7 +90,7 @@ services:
       - ./detective.yaml:/etc/detective/detective.yaml:ro
       - ./secrets:/run/secrets:ro
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # this machine only, until server.auth protects it (step 8)
 
   postgres:
     image: postgres:18.7
@@ -200,7 +201,7 @@ Before running live, replay the last week:
 
 ```sh
 docker compose run --rm detective backtest
-docker compose run --rm detective backtest -from 2026-11-01 -to 2026-11-08 -triage 5
+docker compose run --rm detective backtest -triage 5
 ```
 
 It runs the detectors over history and lists the candidates they would have raised, per day; `-triage 5` also judges
@@ -227,7 +228,8 @@ server:
 ```
 
 Anyone who reaches the UI can read findings, evidence included, so protect it unless it's on a trusted network. The
-README's [Web UI](../README.md#web-ui) section has the options.
+README's [Web UI](../README.md#web-ui) section has the options. With the credential set, publish the port beyond this
+machine (`"8080:8080"`) for the people who review findings and for a Prometheus elsewhere that scrapes `/metrics`.
 
 Watch Detective itself: scrape `/metrics`, load
 [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import

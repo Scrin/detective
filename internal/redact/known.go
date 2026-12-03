@@ -13,7 +13,7 @@ import (
 // automation entity's friendly name turns up in log lines as free text, in JSON inside JSON, after a colon, in forms
 // no list of forms covers. Detective learns the values from the series it sees (Learn, LearnLabels), and String
 // replaces each where it stands as words of its own, the longest where several start at one place. A value that's a
-// single plain word, such as Sun or Infra, is masked beside its label's name only: anywhere, it would mask the
+// single plain word, such as Sun or Backup, is masked beside its label's name only: anywhere, it would mask the
 // ordinary word in every other service's logs, as the day in a timestamp.
 
 const (

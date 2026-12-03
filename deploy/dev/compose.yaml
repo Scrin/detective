@@ -43,6 +43,7 @@ services:
     read_only: true
     volumes:
       - ./detective.yaml:/etc/detective/detective.yaml:ro
+      # - ./llm_api_key:/etc/detective/llm_api_key:ro   # with the llm block in detective.yaml
     depends_on:
       inject: { condition: service_started }
       postgres: { condition: service_started }

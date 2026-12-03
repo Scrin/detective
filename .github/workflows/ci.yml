@@ -165,7 +165,7 @@ jobs:
             jq -r '.signals_found[] | "\(.detector) \(.name): \(.summary)"' backtest.json | head -50
           fi
 
-  # Images are built only for master and tags, to save Actions minutes while the repo is private.
+  # Images are built only for master and tags.
   image:
     if: github.event_name == 'push'
     needs: [lint, test, web, integration]

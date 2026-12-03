@@ -6,7 +6,7 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 
 **Getting started:** the [quickstart](docs/quickstart.md) sets it up with Docker Compose, and the [configuration reference](docs/configuration.md) describes every setting.
 
-> **Status:** early, before 1.0, and running against a real stack daily. Detection, LLM triage with tools, verification, notifications through Alertmanager (shadow mode by default) and Grafana annotations work, as do the web UI with feedback, suppression rules and comparing models (`detective eval`). The learned models of metric series (`metricml`) are experimental. Expect configuration and API changes before 1.0.
+> **Status:** early, before 1.0, and running against a real stack daily. Detection, LLM triage with tools, verification, notifications through Alertmanager (shadow mode by default) and Grafana annotations work, as do the web UI with feedback, suppression rules and comparing models (`detective eval`). The learned models of metric series (`metricml`) are experimental. Until 1.0, a minor release (0.x) may change the configuration or the API: read its release notes before upgrading.
 
 ## Commands
 
@@ -28,11 +28,11 @@ It is self-hosted: one static binary in a slim multi-arch image, one YAML file, 
 | `detective inject` | Pushes a synthetic shop's logs, metrics and traces, with faults, to an OTLP endpoint: for demos and integration tests. |
 | `detective version` | Prints the version. |
 
-Every command takes `-config` (default `detective.yaml`) and `-log-level`; `-h` lists the rest.
+The commands that read the configuration take `-config` (default `detective.yaml`) and `-log-level`; `-h` lists each command's flags.
 
 ## Configuration
 
-Every key is in the [configuration reference](docs/configuration.md). Start from [`deploy/detective.example.yaml`](deploy/detective.example.yaml).
+Every key is in the [configuration reference](docs/configuration.md). Start from the [quickstart](docs/quickstart.md)'s minimal configuration; [`deploy/detective.example.yaml`](deploy/detective.example.yaml) shows the common keys with comments.
 
 ## How detection works
 
@@ -97,7 +97,7 @@ log:
   summary_every: 1h        # 0 turns the summary off
 ```
 
-The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`, `annotate`, `server`, `store` and `tracing`. `-log-level` overrides `log.level`.
+The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`, `annotate`, `server`, `store`, `tracing` and `metricml`. `-log-level` overrides `log.level`.
 
 Levels can change while Detective runs, without a restart: on the web UI's Status page, or with `PUT /api/log`, which needs the same auth as the rest of `/api`. A change reverts to the configured levels by itself, after an hour unless the request says otherwise and after a day at most, so a forgotten TRACE can't fill the disk:
 
@@ -237,7 +237,7 @@ go tool govulncheck ./...
 go tool actionlint
 ```
 
-The web UI is a Vite, React, TypeScript and Tailwind project in [`web/`](web/), built to static files that `go build -tags embed` puts into the binary; the image always has it. A plain `go build` has no UI and needs no Node. To work on the UI, run the API over a store and Vite's dev server, which proxies `/api` to it and reloads as you edit:
+The web UI is a Vite, React, TypeScript and Tailwind project in [`web/`](web/), built to static files that `go build -tags embed` puts into the binary; the image always has it. A plain `go build` has no UI and needs no Node; the UI needs the Node version in [`web/.nvmrc`](web/.nvmrc). To work on the UI, run the API over a store and Vite's dev server, which proxies `/api` to it and reloads as you edit:
 
 ```sh
 go run ./cmd/detective serve -store postgres://…   # the API over a store, on server.listen, by default :8080
