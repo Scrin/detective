@@ -484,6 +484,7 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 		decide(why)
 	case r.cfg.Notify.Shadow:
 		decide("shadow")
+		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would
 	case f.Notified:
 		decide("changed")
 		r.realert(ctx, f, now)
@@ -503,9 +504,11 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 	}
 }
 
-// notified records that f's alert went out.
+// notified records that f's alert went out, and that its candidate isn't to be folded into another, which would end
+// the alert.
 func (r *Runner) notified(ctx context.Context, f *finding.Finding, now time.Time) {
 	f.Notified = true
+	r.corr.MarkNotified(f.ID)
 	if f.Judgements() > 1 {
 		v := f.Verdict
 		f.Alerted = &v

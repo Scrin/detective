@@ -548,6 +548,52 @@ func TestResumeMergesNothing(t *testing.T) {
 	}
 }
 
+// TestNotifiedSurvivesMerge: a signal links an older candidate with a newer one whose finding notified. The older is
+// folded into the notified one, not the other way, so the alert carries on rather than resolving while the older,
+// judged again, notifies the same problem afresh. When both notified, they stay apart, each with its alert, and the
+// link that would have folded them is refused.
+func TestNotifiedSurvivesMerge(t *testing.T) {
+	api, _ := sig("api_errors", ent("web1", "shop", "api"), t0, 0)
+	worker, _ := sig("worker_errors", ent("web1", "shop", "worker"), t0.Add(40*time.Minute), 0)
+	// The worker's queue, read with a lag, starts within the join window of the api's errors, and is the worker's own.
+	queue, _ := sig("worker_queue", ent("web1", "shop", "worker"), t0.Add(20*time.Minute), 0)
+
+	setup := func(notified ...string) (*correlate.Correlator, map[string]string) {
+		c := correlate.New(time.UTC)
+		c.Update(detect.Result{Opened: []detect.Signal{api}}, t0)
+		c.Update(detect.Result{Opened: []detect.Signal{worker}}, worker.Start)
+		ids := map[string]string{}
+		for _, cand := range c.Open() {
+			ids[cand.Signals[0].ID] = cand.ID
+		}
+		if len(ids) != 2 {
+			t.Fatalf("open %+v: want the api's and the worker's errors apart", c.Open())
+		}
+		for _, n := range notified {
+			if !c.MarkNotified(ids[n]) || c.MarkNotified(ids[n]) {
+				t.Fatalf("MarkNotified %s: want true once, then false", n)
+			}
+		}
+		return c, ids
+	}
+
+	c, ids := setup("worker_errors")
+	_, _, merged := c.Update(detect.Result{Opened: []detect.Signal{queue}}, t0.Add(45*time.Minute))
+	open := c.Open()
+	if len(merged) != 1 || merged[0].ID != ids["api_errors"] || merged[0].Into != ids["worker_errors"] ||
+		len(open) != 1 || open[0].ID != ids["worker_errors"] || len(open[0].Signals) != 3 || !open[0].Notified {
+		t.Errorf("merged %+v, open %+v: want the api's candidate folded into the notified worker's", merged, open)
+	}
+
+	c, ids = setup("worker_errors", "api_errors")
+	_, _, merged = c.Update(detect.Result{Opened: []detect.Signal{queue}}, t0.Add(45*time.Minute))
+	refused := c.Refused()
+	if len(merged) != 0 || len(c.Open()) != 2 || len(refused) != 1 || refused[0].Reason != correlate.RefusedNotified ||
+		refused[0].Candidate != ids["worker_errors"] {
+		t.Errorf("merged %+v, open %d, refused %+v: want both kept, the link to the worker's refused as notified", merged, len(c.Open()), refused)
+	}
+}
+
 // TestSealed: a sealed candidate takes no new signals: one that links to it opens a candidate of its own, and the
 // refusal is reported, while a later occurrence of one of its own signals still joins it, merging nothing else it
 // links to. The seal shows in its snapshots, so it's saved, and comes back with Resume.

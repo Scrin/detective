@@ -67,6 +67,10 @@ type Candidate struct {
 	// joined would never be judged: anything that links to it opens a candidate of its own or joins another. Later
 	// occurrences of its own signals still join, such as one that flaps or comes back after a restart. Seal sets it.
 	Sealed bool `json:"sealed,omitempty"`
+	// Notified means the candidate's finding has notified, or would have in shadow mode: it's never folded into
+	// another candidate, which would end its alert while the other was judged again and notified the same problem
+	// afresh. Candidates a signal links it with are folded into it instead. MarkNotified sets it.
+	Notified bool `json:"notified,omitempty"`
 }
 
 // Suppression is a suppression rule holding a candidate back: its name, its action (quiet or skip_triage) and its
@@ -213,6 +217,9 @@ const (
 	RefusedNoScope = "no_scope"
 	// RefusedSealed: the candidate is sealed, and the signal isn't one of its own.
 	RefusedSealed = "sealed"
+	// RefusedNotified: the candidate's finding has notified, as has the one the signal joined, so the two aren't
+	// folded together: each keeps its alert.
+	RefusedNotified = "notified"
 )
 
 // Attach says that a change was attached to a candidate, for the log.
@@ -387,6 +394,18 @@ func (c *Correlator) Seal(id string) bool {
 	return false
 }
 
+// MarkNotified records that the open candidate id's finding has notified, or would have in shadow mode; see
+// Candidate.Notified. It reports whether the candidate was open and not marked already.
+func (c *Correlator) MarkNotified(id string) bool {
+	for _, cand := range c.open {
+		if cand.ID == id && !cand.Notified {
+			cand.Notified = true
+			return true
+		}
+	}
+	return false
+}
+
 // Open returns snapshots of the open candidates.
 func (c *Correlator) Open() []Candidate {
 	out := make([]Candidate, 0, len(c.open))
@@ -481,7 +500,17 @@ func (c *Correlator) add(s detect.Signal) *Candidate {
 			break
 		}
 	}
+	// A candidate whose finding notified isn't folded into another, which would end its alert while the other, judged
+	// again, notified the same problem under its own ID: the others are folded into it, and another that notified
+	// too stays apart.
+	if i := slices.IndexFunc(near, func(x *Candidate) bool { return x.Notified }); i > 0 {
+		into, near = near[i], append([]*Candidate{near[i]}, slices.Delete(slices.Clone(near), i, i+1)...)
+	}
 	for _, other := range near[1:] {
+		if other.Notified {
+			c.refused = append(c.refused, Refusal{Signal: s.ID, Candidate: other.ID, Through: via[other], Reason: RefusedNotified})
+			continue
+		}
 		if s.Entity.Scope.Value == "" {
 			if in, more := into.scopes(), other.scopes(); len(in) > 0 && !subset(more, in) {
 				c.refused = append(c.refused, Refusal{Signal: s.ID, Candidate: other.ID, Through: via[other], Reason: RefusedNoScope})

@@ -82,7 +82,41 @@ func notifyRunner(t *testing.T, sink http.Handler, t0 time.Time) *Runner {
 		work: newWorker(), notifier: finding.NewNotifier([]*alertmanager.Client{alertmanager.New(ep)}, cfg.Notify.Alertmanager),
 		pending: map[string]*pendingTriage{}, findings: map[string]*finding.Finding{}, lastSeen: map[string]correlate.Candidate{},
 		annIDs: map[string]int64{}, annotated: map[string]annotated{}, capped: map[string]int{}, failing: map[string]readFailure{},
-		unsent: map[string]bool{},
+		unsent: map[string]bool{}, corr: correlate.New(time.UTC),
+	}
+}
+
+// TestNotifyMarksCandidate: a finding that notifies marks its candidate, as does one that would in shadow mode, so the
+// correlator never folds it into another; one that doesn't qualify leaves its candidate unmarked.
+func TestNotifyMarksCandidate(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	r := notifyRunner(t, &alertSink{}, t0)
+	var signals []detect.Signal
+	for i, host := range []string{"db1", "db2", "db3"} {
+		signals = append(signals, detect.Signal{
+			ID: "disk_" + host, Detector: "saturation", Start: t0.Add(time.Duration(i) * time.Minute),
+			Entity: inventory.Entity{Scope: inventory.Ref{Label: "host", Value: host}},
+		})
+	}
+	r.corr.Update(detect.Result{Opened: signals}, t0.Add(3*time.Minute))
+	ids := map[string]string{}
+	for _, c := range r.corr.Open() {
+		ids[c.Signals[0].ID] = c.ID
+	}
+	f := func(signal, verdict string) *finding.Finding {
+		return &finding.Finding{ID: ids[signal], Start: t0, Verdict: agent.Verdict{Verdict: verdict, Severity: "warning", Confidence: "high", Title: signal}}
+	}
+	r.notify(ctx, f("disk_db1", "anomaly"), t0.Add(4*time.Minute))
+	r.cfg.Notify.Shadow = true
+	r.notify(ctx, f("disk_db2", "anomaly"), t0.Add(4*time.Minute))
+	r.notify(ctx, f("disk_db3", "expected"), t0.Add(4*time.Minute))
+	marked := map[string]bool{}
+	for _, c := range r.corr.Open() {
+		marked[c.Signals[0].ID] = c.Notified
+	}
+	if want := map[string]bool{"disk_db1": true, "disk_db2": true, "disk_db3": false}; !maps.Equal(marked, want) {
+		t.Errorf("marked %v, want %v: the sent one and the shadowed one", marked, want)
 	}
 }
 

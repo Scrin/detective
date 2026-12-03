@@ -459,7 +459,7 @@ func (m *metrics) zero(cfg *config.Config) {
 		correlate.LinkSameWorkload, correlate.LinkAfterRestart, correlate.LinkHostWide,
 		correlate.LinkRelatedEntity, correlate.LinkHostLevel, correlate.LinkWave,
 	})
-	zeroCounters(m.linksRefused, []string{correlate.RefusedJoinOnly, correlate.RefusedNoScope, correlate.RefusedSealed})
+	zeroCounters(m.linksRefused, []string{correlate.RefusedJoinOnly, correlate.RefusedNoScope, correlate.RefusedSealed, correlate.RefusedNotified})
 	for _, s := range cfg.Suppress {
 		zeroCounters(m.suppressed, []string{s.Name}, []string{s.Action})
 	}

@@ -141,6 +141,9 @@ export interface Candidate {
   /** Set when its finding has had all the judgements it gets: from then on only its own signals join it, and
    * anything else that links to it opens a candidate of its own. */
   sealed?: boolean
+  /** Set when its finding has notified, or would have in shadow mode: it's never folded into another candidate, which
+   * would end its alert; candidates linked with it are folded into it instead. */
+  notified?: boolean
 }
 
 export interface Evidence {

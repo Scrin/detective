@@ -18,6 +18,10 @@ workload, a scope and a group; `detective discover` suggests it.
   within half an hour of each other.
 - **Changes,** such as a restart or a deploy just before, are attached to the candidate they precede
   ([Detection](detection.md#changes)).
+- **One signal can link two open candidates,** which are then one problem: they're folded into the oldest, unless
+  another has a finding that notified, or would have in shadow mode. Then they're folded into that one, so its alert
+  carries on instead of resolving while the other is judged again and notifies the same problem under another name;
+  two that both notified stay apart, each with its alert.
 
 ## Judged again, and sealed
 
