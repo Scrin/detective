@@ -171,7 +171,12 @@
       "Requests": 2,
       "Retries": 0,
       "PromptTokens": 9120,
-      "CompletionTokens": 640
+      "CompletionTokens": 640,
+      "CachedTokens": 5400,
+      "ReasoningTokens": 410,
+      "Cost": 0.000763,
+      "Currency": "EUR",
+      "CostFrom": "prices"
     }
   },
   "candidate": {

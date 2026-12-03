@@ -15,7 +15,7 @@
 | `detective serve` | Serves the API and, with `-web-ui`, the web UI over a store, without watching anything: for browsing a copy of a store, and for developing the UI. |
 | `detective check` | Connects to the store and every configured backend and reports each step: DNS, TCP, TLS, client certificate, authentication, API path; for the store, its version and whether Detective's tables are there or can be. Then probes optional features (Loki patterns, span metrics, TraceQL metrics), history depth, scrape interval, Grafana datasources and permissions, and which Alertmanager receiver each severity would reach. Exits non-zero on any failure. |
 | `detective discover` | Lists the entities in Loki, the metrics store and Tempo, suggests an `entities` configuration, and flags entities labelled differently across sources. |
-| `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off, `response_format`, and native tool calling. Suggests `llm.features`. `-burst N` measures the real rate limit. |
+| `detective probe` | Tests the LLM endpoint: plain answers, thinking and how to turn it off (`chat_template_kwargs`), what `reasoning_effort`'s low and high take, `response_format`, native tool calling, and what it reports of a request's usage (cached and reasoning tokens, a cost). Suggests `llm.features`. `-burst N` measures the real rate limit. |
 | `detective healthcheck` | Asks a running Detective whether it's healthy; the image's `HEALTHCHECK` uses it, as there's no curl. |
 | `detective inject` | Pushes a synthetic shop's logs, metrics and traces, with faults, to an OTLP endpoint: for demos and integration tests. |
 | `detective version` | Prints the version. |

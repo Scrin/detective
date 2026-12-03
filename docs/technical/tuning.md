@@ -37,7 +37,9 @@ configuration, with an end date and a reason.
 `detective eval` takes the findings people gave feedback on and asks each variant to judge them again. Useful findings
 should notify; noise and wrong-cause ones shouldn't. For each variant it reports how many useful findings would
 notify, how many of the others would, the useful share (of the answers that would notify, how many are on useful
-findings), and the tokens and time it took; then every case's answers side by side.
+findings), the tokens, cost and time it took; then every case's answers side by side. The cost is at
+[`llm.prices`](configuration.md#llm) or as the provider reported it, so on OpenRouter variants compare by what they
+actually cost.
 
 - **Variants** come from a file given with `-variants`, such as
   [`deploy/eval-variants.example.yaml`](../../deploy/eval-variants.example.yaml): the config's model, another model on

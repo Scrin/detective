@@ -106,8 +106,12 @@ compares with `detective_memory_limit_bytes`.
 | `detective_llm_requests_total` | counter | `purpose`: `triage`, `rejudge`, `classify`; `result`: `ok`, `error` (once retries ran out) | LLM requests |
 | `detective_llm_retries_total` | counter | `purpose` | Requests repeated after a 429 or a server error |
 | `detective_llm_tokens_total` | counter | `purpose`; `kind`: `prompt`, `completion` | Tokens, for cost |
+| `detective_llm_cached_tokens_total` | counter | `purpose` | Prompt tokens the provider served from its cache, part of `detective_llm_tokens_total{kind="prompt"}`. Each round of a triage sends its conversation again, so most of a triage's prompt can be; a provider that prices cached input lower charges less for it. 0 when the provider doesn't say |
+| `detective_llm_reasoning_tokens_total` | counter | `purpose` | Completion tokens the model spent reasoning, part of `detective_llm_tokens_total{kind="completion"}` and billed as output. 0 when the provider doesn't say |
+| `detective_llm_cost_total` | counter | `purpose`; `currency`: [`llm.currency`](configuration.md#llm) | What the requests cost: at the model's price in `llm.prices`, or, for a model without one, as the provider reported, as OpenRouter does. Its increase a day is the day's spend |
+| `detective_llm_unpriced_requests_total` | counter | `purpose` | Requests with no cost: their model has no price in `llm.prices`, and the provider reported none. Above 0: give the model a price |
 | `detective_llm_request_duration_seconds` | histogram | `purpose`, `result` | How long LLM requests took, retries and waiting for `requests_per_minute` included, with the trace as exemplar |
-| `detective_llm_errors_total` | counter | `purpose`; `class`: `timeout`, `canceled` (Detective stopped waiting, as when it stops), `rate_limited` (429), `server` (5xx), `client` (another 4xx: the request or its credential), `response` (an answer that wasn't one), `transport` (no answer) | Failed LLM requests, once retries ran out, by whose end the failure is |
+| `detective_llm_errors_total` | counter | `purpose`; `class`: `timeout`, `canceled` (Detective stopped waiting, as when it stops), `rate_limited` (429), `quota` (the provider's spending limit or credit is spent: a 402, or a 429 that says so; not retried, and LLM requests pause for 15 minutes before one tries again), `server` (5xx), `client` (another 4xx: the request or its credential), `response` (an answer that wasn't one), `transport` (no answer) | Failed LLM requests, once retries ran out, by whose end the failure is |
 | `detective_llm_pacing_wait_seconds` | histogram | `purpose` | How long each attempt waited for `requests_per_minute`. Long waits: the limit, not the model, makes triage slow |
 
 ## Delivery

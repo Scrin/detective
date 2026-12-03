@@ -27,6 +27,11 @@ describe('OverviewPage', () => {
     // The problem found twice links to its latest finding, its title shown as text.
     const problem = screen.getByRole('link', { name: 'checkout p95 at about 1 s since the 1.42.0 deploy' })
     expect(problem).toHaveAttribute('href', '/findings/868c954e')
+    // What triage cost: a triage's, and this month's with where it's heading.
+    expect(screen.getByText('Cost a triage').nextElementSibling).toHaveTextContent('0.00076 EUR median')
+    expect(screen.getByText('Triage this month').nextElementSibling).toHaveTextContent(
+      "0.00076 EUR so far; 0.02 EUR for the month at the last week's rate",
+    )
     // Nothing that only fits one team's targets.
     expect(screen.queryByText(/D5|M3|shadow run|not met/)).not.toBeInTheDocument()
   })

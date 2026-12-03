@@ -140,15 +140,24 @@ type LLMStats struct {
 	// PacingWait is the mean wait for requests_per_minute, in seconds, over Paced attempts.
 	PacingWait float64 `json:"pacing_wait"`
 	Paced      int     `json:"paced"`
+	// Currency is llm.currency, the unit of the purposes' Cost. Priced says whether llm.prices has any price.
+	Currency string `json:"currency,omitempty"`
+	Priced   bool   `json:"priced"`
+	// Unpriced names the models whose requests since the start had no cost: no price in llm.prices, and none reported.
+	Unpriced []string `json:"unpriced"`
 }
 
-// PurposeStats counts the LLM requests for one purpose: triage, rejudge or classify.
+// PurposeStats counts the LLM requests for one purpose: triage, rejudge or classify. Tokens are prompt and
+// completion; CachedTokens, the prompt's from the provider's cache; Cost, what they cost, in LLMStats.Currency.
 type PurposeStats struct {
-	Purpose string `json:"purpose"`
-	OK      int    `json:"ok"`
-	Errors  int    `json:"errors"`
-	Retries int    `json:"retries"`
-	Tokens  int    `json:"tokens"`
+	Purpose      string  `json:"purpose"`
+	OK           int     `json:"ok"`
+	Errors       int     `json:"errors"`
+	Retries      int     `json:"retries"`
+	Tokens       int     `json:"tokens"`
+	PromptTokens int     `json:"prompt_tokens"`
+	CachedTokens int     `json:"cached_tokens"`
+	Cost         float64 `json:"cost"`
 }
 
 // DeliveryStats is what Detective sent since the start, and what waits.
@@ -339,7 +348,26 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 	}
 
 	requests := ms["detective_llm_requests_total"]
-	st.LLM = LLMStats{Purposes: []PurposeStats{}, Errors: sumBy(ms["detective_llm_errors_total"], "class", nil)}
+	st.LLM = LLMStats{Purposes: []PurposeStats{}, Errors: sumBy(ms["detective_llm_errors_total"], "class", nil), Unpriced: []string{}}
+	if l := r.cfg.LLM; l != nil {
+		st.LLM.Currency, st.LLM.Priced = l.Currency, len(l.Prices) > 0
+		unpriced := sumBy(ms["detective_llm_unpriced_requests_total"], "purpose", nil)
+		for _, m := range l.Models() {
+			n := 0
+			for _, p := range []string{"triage", "rejudge", "classify"} {
+				if purposeModel(l, p) == m {
+					n += unpriced[p]
+				}
+			}
+			if n > 0 {
+				st.LLM.Unpriced = append(st.LLM.Unpriced, m)
+			}
+		}
+	}
+	costs := map[string]float64{}
+	for _, m := range ms["detective_llm_cost_total"] {
+		costs[labelOf(m, "purpose")] += m.GetCounter().GetValue()
+	}
 	for _, p := range slices.Sorted(maps.Keys(sumBy(requests, "purpose", nil))) {
 		res := sumBy(requests, "result", map[string]string{"purpose": p})
 		if res["ok"]+res["error"] == 0 {
@@ -347,8 +375,11 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 		}
 		st.LLM.Purposes = append(st.LLM.Purposes, PurposeStats{
 			Purpose: p, OK: res["ok"], Errors: res["error"],
-			Retries: sumBy(ms["detective_llm_retries_total"], "purpose", nil)[p],
-			Tokens:  sumBy(ms["detective_llm_tokens_total"], "purpose", nil)[p],
+			Retries:      sumBy(ms["detective_llm_retries_total"], "purpose", nil)[p],
+			Tokens:       sumBy(ms["detective_llm_tokens_total"], "purpose", nil)[p],
+			PromptTokens: sumBy(ms["detective_llm_tokens_total"], "purpose", map[string]string{"kind": "prompt"})[p],
+			CachedTokens: sumBy(ms["detective_llm_cached_tokens_total"], "purpose", nil)[p],
+			Cost:         costs[p],
 		})
 	}
 	var waited float64
@@ -391,4 +422,12 @@ func (r *Runner) annotationsState() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.status.Annotations
+}
+
+// purposeModel is the model purpose's requests go to: classify_model for classify, when it's set; model otherwise.
+func purposeModel(l *config.LLM, purpose string) string {
+	if purpose == "classify" && l.ClassifyModel != "" {
+		return l.ClassifyModel
+	}
+	return l.Model
 }

@@ -1,6 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { RunnerStats } from '../api/types'
 import { fixtures, mockApi, renderAt } from '../test/render'
 
 describe('StatusPage', () => {
@@ -67,10 +68,37 @@ describe('StatusPage', () => {
     const triage = screen.getByText('Triage and the LLM').closest('section')!
     expect(within(triage).getByRole('link', { name: 'anomaly, warning' })).toHaveAttribute('href', '/findings/868c954e')
     expect(within(triage).getByText('rate_limited 1')).toBeInTheDocument()
+    expect(within(triage).getByText('0.0004 EUR')).toBeInTheDocument()
+    expect(within(triage).getAllByText('0.01 EUR')).toHaveLength(2)
+    expect(within(triage).getByText('60%')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Detective dashboard in Grafana/ })).toHaveAttribute(
       'href',
       'https://grafana.example.com/d/detective/detective?orgId=1',
     )
+  })
+
+  it('says how to count what the LLM costs when nothing gives a cost', async () => {
+    const st: RunnerStats = structuredClone(fixtures.status.stats!)
+    st.llm = {
+      ...st.llm,
+      priced: false,
+      currency: undefined,
+      purposes: st.llm.purposes.map((p) => ({ ...p, cost: 0 })),
+    }
+    mockApi({ status: { ...fixtures.status, stats: st } })
+    renderAt('/status')
+    const triage = (await screen.findByText('Triage and the LLM')).closest('section')!
+    expect(within(triage).getByText(/not counted: give the models prices in llm.prices/)).toBeInTheDocument()
+    expect(within(triage).queryByText('Cost')).toBeNull()
+  })
+
+  it('names the models whose requests have no cost', async () => {
+    const st: RunnerStats = structuredClone(fixtures.status.stats!)
+    st.llm = { ...st.llm, unpriced: ['example-model'] }
+    mockApi({ status: { ...fixtures.status, stats: st } })
+    renderAt('/status')
+    const triage = (await screen.findByText('Triage and the LLM')).closest('section')!
+    expect(within(triage).getByText(/none for example-model: give it a price in llm.prices/)).toBeInTheDocument()
   })
 
   it('shows the learned models, with a link to their page, when metricml is on', async () => {

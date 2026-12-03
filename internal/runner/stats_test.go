@@ -22,6 +22,10 @@ import (
 func TestStats(t *testing.T) {
 	t0 := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	cfg := config.Default()
+	cfg.LLM = &config.LLM{
+		Model: "example-model", ClassifyModel: "example-small-model", Currency: "EUR",
+		Prices: map[string]config.LLMPrice{"example-model": {Input: 1, Output: 2}},
+	}
 	reg := prometheus.NewRegistry()
 	sigs := []config.Signal{
 		{Name: "node_cpu", PromQL: "x", Detectors: []string{config.DetectorDeviation, config.DetectorShift}},
@@ -46,8 +50,11 @@ func TestStats(t *testing.T) {
 	r.m.evaluations.WithLabelValues("error").Add(2)
 	r.m.queries.WithLabelValues("prometheus", "ok").Add(100)
 	r.m.queries.WithLabelValues("loki", "error").Add(3)
-	r.m.llmUsage("triage", agent.Usage{Requests: 4, Retries: 1, PromptTokens: 11000, CompletionTokens: 1000}, nil)
-	r.m.llmUsage("classify", agent.Usage{Requests: 1, PromptTokens: 900}, errors.New("refused"))
+	r.m.llmUsage("triage", agent.Usage{
+		Requests: 4, Retries: 1, PromptTokens: 11000, CompletionTokens: 1000, CachedTokens: 6600,
+		Cost: 0.013, Currency: "EUR", CostFrom: "prices",
+	}, nil)
+	r.m.llmUsage("classify", agent.Usage{Requests: 1, PromptTokens: 900, Unpriced: 1}, errors.New("refused"))
 	r.m.observeLLM(t.Context(), "classify", time.Second, &conn.HTTPError{StatusCode: 503})
 	r.m.paced("triage", 2*time.Second)
 	r.m.paced("triage", 4*time.Second)
@@ -69,8 +76,10 @@ func TestStats(t *testing.T) {
 	if tr := st.Triage; tr.Waiting != 2 || tr.Judging != 1 || !tr.Oldest.Equal(t0.Add(-20*time.Minute)) || tr.Last == nil || tr.Last.ShortID != "1234abcd" {
 		t.Errorf("triage = %+v", tr)
 	}
-	if l := st.LLM; len(l.Purposes) != 2 || l.Purposes[0] != (PurposeStats{Purpose: "classify", Errors: 1, Tokens: 900}) ||
-		l.Purposes[1] != (PurposeStats{Purpose: "triage", OK: 4, Retries: 1, Tokens: 12000}) || l.Errors["server"] != 1 || l.Paced != 2 || l.PacingWait != 3 {
+	// The classify model had no price, and its provider reported no cost: it's named.
+	if l := st.LLM; len(l.Purposes) != 2 || l.Purposes[0] != (PurposeStats{Purpose: "classify", Errors: 1, Tokens: 900, PromptTokens: 900}) ||
+		l.Purposes[1] != (PurposeStats{Purpose: "triage", OK: 4, Retries: 1, Tokens: 12000, PromptTokens: 11000, CachedTokens: 6600, Cost: 0.013}) ||
+		l.Errors["server"] != 1 || l.Paced != 2 || l.PacingWait != 3 || l.Currency != "EUR" || !l.Priced || !slices.Equal(l.Unpriced, []string{"example-small-model"}) {
 		t.Errorf("llm = %+v", l)
 	}
 	if d := st.Delivery; d.Unsent != 1 || d.LastDay != 1 || d.Annotations != "on" || len(d.Alertmanagers) != 1 ||

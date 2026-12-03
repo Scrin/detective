@@ -32,6 +32,14 @@ groups:
           summary: Detective's LLM requests are all failing
           description: "{{ $labels.instance }} had {{ $value | humanize }} failed LLM requests in the last hour and none succeeded. Candidates wait for triage and expire untriaged after 6 hours. Check the endpoint with `detective probe`."
 
+      - alert: DetectiveLLMSpendLimit
+        expr: sum by (job, instance) (increase(detective_llm_errors_total{class="quota"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Detective's LLM provider says its spending limit or credit is spent
+          description: "{{ $labels.instance }}'s LLM requests are refused for the account's spending limit or credit. Raise the limit, or add credit, with the provider; Detective tries again every 15 minutes, and meanwhile candidates wait for triage."
+
       - alert: DetectiveTriageBehind
         expr: max by (job, instance) (detective_triage_oldest_pending_seconds) > 1800
         for: 10m

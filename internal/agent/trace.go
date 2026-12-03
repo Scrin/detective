@@ -33,6 +33,9 @@ func EndTriage(span trace.Span, cs *Case, err error) {
 		span.SetAttributes(tracing.GenAIInTokens.Int(cs.Usage.PromptTokens), tracing.GenAIOutTokens.Int(cs.Usage.CompletionTokens),
 			attribute.Int("detective.llm.requests", cs.Usage.Requests), attribute.Int("detective.tool_calls", cs.ToolCalls),
 			tracing.Problems.Int(len(cs.Problems)))
+		if cs.Usage.CostFrom != "" {
+			span.SetAttributes(attribute.Float64("detective.llm.cost", cs.Usage.Cost))
+		}
 		if cs.Pack != nil {
 			span.SetAttributes(tracing.Evidence.Int(len(cs.Pack.Items)))
 		}

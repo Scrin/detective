@@ -55,6 +55,10 @@ type metrics struct {
 	llmRequests      *prometheus.CounterVec
 	llmRetries       *prometheus.CounterVec
 	llmTokens        *prometheus.CounterVec
+	llmCached        *prometheus.CounterVec
+	llmReasoning     *prometheus.CounterVec
+	llmCost          *prometheus.CounterVec
+	llmUnpriced      *prometheus.CounterVec
 	logEvents        *prometheus.CounterVec
 	unclassified     prometheus.Gauge
 	findings         *prometheus.CounterVec
@@ -149,11 +153,23 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_annotations_given_up_total",
 			Help: "Annotation writes given up after an hour of failures: the annotation stays as Grafana last took it.",
 		}),
-		skipped:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
-		queries:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
-		llmRequests:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_requests_total", Help: "LLM requests by purpose and result: ok, or error once retries ran out."}, []string{"purpose", "result"}),
-		llmRetries:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_retries_total", Help: "LLM requests repeated after a 429 or a server error, by purpose."}, []string{"purpose"}),
-		llmTokens:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_tokens_total", Help: "LLM tokens by purpose and kind: prompt or completion."}, []string{"purpose", "kind"}),
+		skipped:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_skipped", Help: "1 for each catalogue signal skipped because its metric has no series."}, []string{"signal"}),
+		queries:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_queries_total", Help: "Requests sent to the metrics store and Loki, by backend and result: ok or error."}, []string{"backend", "result"}),
+		llmRequests: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_requests_total", Help: "LLM requests by purpose and result: ok, or error once retries ran out."}, []string{"purpose", "result"}),
+		llmRetries:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_retries_total", Help: "LLM requests repeated after a 429 or a server error, by purpose."}, []string{"purpose"}),
+		llmTokens:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_llm_tokens_total", Help: "LLM tokens by purpose and kind: prompt or completion."}, []string{"purpose", "kind"}),
+		llmCached: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_llm_cached_tokens_total", Help: "Prompt tokens the provider served from its cache, by purpose: part of the prompt's.",
+		}, []string{"purpose"}),
+		llmReasoning: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_llm_reasoning_tokens_total", Help: "Completion tokens the model spent reasoning, by purpose: part of the completion's.",
+		}, []string{"purpose"}),
+		llmCost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_llm_cost_total", Help: "What LLM requests cost, by purpose and llm.currency: at llm.prices, or as the provider reported.",
+		}, []string{"purpose", "currency"}),
+		llmUnpriced: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_llm_unpriced_requests_total", Help: "LLM requests with no cost, by purpose: their model has no price in llm.prices, and the provider reported none.",
+		}, []string{"purpose"}),
 		logEvents:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_log_events_total", Help: "Log lines read from the scopes, by entity group, workload and class: error, warning, info, debug, or unknown while unclassified."}, []string{"group", "workload", "class"}),
 		unclassified:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
 		findings:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
@@ -352,6 +368,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.rejudgements)
 	f(m.storeErrors)
 	f(m.llmTokens)
+	f(m.llmCached)
+	f(m.llmReasoning)
+	f(m.llmCost)
+	f(m.llmUnpriced)
 	f(m.logEvents)
 	f(m.unclassified)
 	f(m.findings)
@@ -468,8 +488,14 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.llmRequests, purposes, result)
 	zeroCounters(m.llmRetries, purposes)
 	zeroCounters(m.llmTokens, purposes, []string{"prompt", "completion"})
+	zeroCounters(m.llmCached, purposes)
+	zeroCounters(m.llmReasoning, purposes)
+	zeroCounters(m.llmUnpriced, purposes)
+	if cfg.LLM != nil {
+		zeroCounters(m.llmCost, purposes, []string{cfg.LLM.Currency})
+	}
 	zeroCounters(m.llmErrors, purposes, []string{
-		llm.ErrorTimeout, llm.ErrorCanceled, llm.ErrorRateLimited, llm.ErrorServer,
+		llm.ErrorTimeout, llm.ErrorCanceled, llm.ErrorRateLimited, llm.ErrorQuota, llm.ErrorServer,
 		llm.ErrorClient, llm.ErrorResponse, llm.ErrorTransport,
 	})
 	zeroCounters(m.evidenceItems, []string{
@@ -574,6 +600,12 @@ func (m *metrics) llmUsage(purpose string, u agent.Usage, err error) {
 	m.llmRetries.WithLabelValues(purpose).Add(float64(u.Retries))
 	m.llmTokens.WithLabelValues(purpose, "prompt").Add(float64(u.PromptTokens))
 	m.llmTokens.WithLabelValues(purpose, "completion").Add(float64(u.CompletionTokens))
+	m.llmCached.WithLabelValues(purpose).Add(float64(u.CachedTokens))
+	m.llmReasoning.WithLabelValues(purpose).Add(float64(u.ReasoningTokens))
+	m.llmUnpriced.WithLabelValues(purpose).Add(float64(u.Unpriced))
+	if u.CostFrom != "" {
+		m.llmCost.WithLabelValues(purpose, u.Currency).Add(u.Cost)
+	}
 }
 
 // observeQuery is the query layer's Observer. A traced query's duration carries its trace as an exemplar.

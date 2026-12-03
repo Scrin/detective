@@ -242,14 +242,13 @@ func asOf(c correlate.Candidate, t time.Time) correlate.Candidate {
 // writeReplay reports what triage made of the candidates.
 func writeReplay(w io.Writer, rs []replayed, loc *time.Location) error {
 	verdicts := map[string]int{}
-	notify, failed, calls, requests, prompt, completion := 0, 0, 0, 0, 0, 0
+	notify, failed, calls := 0, 0, 0
+	var usage agent.Usage
 	var took []time.Duration
 	for _, r := range rs {
 		if r.Case != nil {
 			calls += r.Case.ToolCalls
-			requests += r.Case.Usage.Requests
-			prompt += r.Case.Usage.PromptTokens
-			completion += r.Case.Usage.CompletionTokens
+			usage.Add(r.Case.Usage)
 		}
 		took = append(took, r.Took)
 		if r.Finding == nil {
@@ -273,8 +272,8 @@ func writeReplay(w io.Writer, rs []replayed, loc *time.Location) error {
 	}
 	if len(rs) > 0 {
 		fmt.Fprintf(w, "  would notify          %d of %d (%.0f%%)\n", notify, len(rs), 100*float64(notify)/float64(len(rs)))
-		fmt.Fprintf(w, "  cost                  %d requests, %d tool calls, %d prompt and %d completion tokens; median %s a candidate\n",
-			requests, calls, prompt, completion, took[len(took)/2].Round(time.Second))
+		fmt.Fprintf(w, "  cost                  %d requests, %d tool calls, %d prompt and %d completion tokens%s; median %s a candidate\n",
+			usage.Requests, calls, usage.PromptTokens, usage.CompletionTokens, costText(usage), took[len(took)/2].Round(time.Second))
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "\n  STARTED\tVERDICT\tSEVERITY\tCONF\tNOTIFY\tTITLE AND FIRST CAUSE")

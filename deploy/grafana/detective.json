@@ -5883,6 +5883,393 @@
     },
     {
       "type": "timeseries",
+      "title": "Cost over the last 24 hours, by purpose",
+      "description": "What LLM requests cost over the 24 hours before each point, in llm.currency: at llm.prices, or as the provider reported. Empty without either.",
+      "id": 135,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 131
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (purpose, currency) (increase(detective_llm_cost_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "{{purpose}} {{currency}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Prompt tokens from the provider's cache",
+      "description": "The share of prompt tokens the provider served from its cache, which most providers price lower. A triage resends its conversation each round, so much of it can be. 0 when the provider doesn't say.",
+      "id": 136,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 139
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (purpose) (increase(detective_llm_cached_tokens_total{job=\"$job\", instance=~\"$instance\"}[1h])) / sum by (purpose) (increase(detective_llm_tokens_total{job=\"$job\", instance=~\"$instance\", kind=\"prompt\"}[1h]))",
+          "legendFormat": "{{purpose}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Reasoning tokens per hour",
+      "description": "Completion tokens the model spent reasoning, billed as output: part of the completion tokens. reasoning_effort changes it, where the model takes it.",
+      "id": 137,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 139
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (purpose) (increase(detective_llm_reasoning_tokens_total{job=\"$job\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "{{purpose}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "lineInterpolation": "linear",
+            "gradientMode": "none",
+            "pointSize": 8
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "triage completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify prompt"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#199e70"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "classify completion"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#c98500"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
       "title": "Values masked per hour, by mask",
       "description": "What masking hid before text went to the LLM, each time it went. A rise in secret: secrets in logs, worth fixing at their source.",
       "id": 65,
@@ -5962,7 +6349,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 139
+        "y": 147
       },
       "targets": [
         {
@@ -6029,7 +6416,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 139
+        "y": 147
       },
       "targets": [
         {
@@ -6092,7 +6479,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 147
+        "y": 155
       },
       "panels": []
     },
@@ -6109,7 +6496,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 148
+        "y": 156
       },
       "targets": [
         {
@@ -6252,7 +6639,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 148
+        "y": 156
       },
       "targets": [
         {
@@ -6319,7 +6706,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 148
+        "y": 156
       },
       "targets": [
         {
@@ -6428,7 +6815,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 156
+        "y": 164
       },
       "targets": [
         {
@@ -6495,7 +6882,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 156
+        "y": 164
       },
       "targets": [
         {
@@ -6562,7 +6949,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 156
+        "y": 164
       },
       "targets": [
         {
@@ -6654,7 +7041,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 164
+        "y": 172
       },
       "targets": [
         {
@@ -6722,7 +7109,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 164
+        "y": 172
       },
       "targets": [
         {
@@ -6893,7 +7280,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 172
+        "y": 180
       },
       "targets": [
         {
@@ -6961,7 +7348,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 172
+        "y": 180
       },
       "timeFrom": "30d",
       "targets": [
@@ -7026,7 +7413,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 180
+        "y": 188
       },
       "panels": []
     },
@@ -7043,7 +7430,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7122,7 +7509,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7184,7 +7571,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7246,7 +7633,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7308,7 +7695,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7369,7 +7756,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 181
+        "y": 189
       },
       "targets": [
         {
@@ -7431,7 +7818,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 185
+        "y": 193
       },
       "targets": [
         {
@@ -7499,7 +7886,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 185
+        "y": 193
       },
       "targets": [
         {
@@ -7597,7 +7984,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 185
+        "y": 193
       },
       "targets": [
         {
@@ -7711,7 +8098,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 193
+        "y": 201
       },
       "targets": [
         {
@@ -7809,7 +8196,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 193
+        "y": 201
       },
       "targets": [
         {
@@ -7941,7 +8328,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 193
+        "y": 201
       },
       "targets": [
         {
@@ -8009,7 +8396,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 201
+        "y": 209
       },
       "targets": [
         {
@@ -8077,7 +8464,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 201
+        "y": 209
       },
       "targets": [
         {
@@ -8200,7 +8587,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 201
+        "y": 209
       },
       "timeFrom": "30d",
       "targets": [
@@ -8300,7 +8687,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 209
+        "y": 217
       },
       "timeFrom": "30d",
       "targets": [
@@ -8415,7 +8802,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 217
+        "y": 225
       },
       "targets": [
         {
@@ -8483,7 +8870,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 217
+        "y": 225
       },
       "targets": [
         {
@@ -8599,7 +8986,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 217
+        "y": 225
       },
       "targets": [
         {
@@ -8667,7 +9054,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 225
+        "y": 233
       },
       "targets": [
         {
@@ -8765,7 +9152,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 225
+        "y": 233
       },
       "targets": [
         {
@@ -8874,7 +9261,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 225
+        "y": 233
       },
       "targets": [
         {
@@ -8943,7 +9330,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 233
+        "y": 241
       },
       "targets": [
         {
@@ -9011,7 +9398,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 233
+        "y": 241
       },
       "targets": [
         {
@@ -9120,7 +9507,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 233
+        "y": 241
       },
       "targets": [
         {
@@ -9249,7 +9636,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 241
+        "y": 249
       },
       "targets": [
         {
@@ -9317,7 +9704,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 241
+        "y": 249
       },
       "targets": [
         {
@@ -9381,7 +9768,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 249
+        "y": 257
       },
       "panels": []
     },
@@ -9398,7 +9785,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 250
+        "y": 258
       },
       "timeFrom": "30d",
       "targets": [
@@ -9573,7 +9960,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 250
+        "y": 258
       },
       "targets": [
         {
@@ -9641,7 +10028,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 258
+        "y": 266
       },
       "targets": [
         {
@@ -9752,7 +10139,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 258
+        "y": 266
       },
       "targets": [
         {
@@ -9820,7 +10207,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 258
+        "y": 266
       },
       "targets": [
         {
@@ -9961,7 +10348,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 266
+        "y": 274
       },
       "targets": [
         {
@@ -10029,7 +10416,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 266
+        "y": 274
       },
       "targets": [
         {
@@ -10113,7 +10500,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 266
+        "y": 274
       },
       "targets": [
         {
@@ -10197,7 +10584,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 274
+        "y": 282
       },
       "panels": []
     },
@@ -10214,7 +10601,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 275
+        "y": 283
       },
       "targets": [
         {
@@ -10282,7 +10669,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 275
+        "y": 283
       },
       "targets": [
         {
@@ -10421,7 +10808,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 275
+        "y": 283
       },
       "targets": [
         {
@@ -10519,7 +10906,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 283
+        "y": 291
       },
       "targets": [
         {
@@ -10630,7 +11017,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 283
+        "y": 291
       },
       "targets": [
         {
@@ -10750,7 +11137,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 283
+        "y": 291
       },
       "targets": [
         {
@@ -10818,7 +11205,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 291
+        "y": 299
       },
       "targets": [
         {
@@ -10991,7 +11378,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 291
+        "y": 299
       },
       "targets": [
         {
@@ -11115,7 +11502,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 291
+        "y": 299
       },
       "targets": [
         {
@@ -11182,7 +11569,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 299
+        "y": 307
       },
       "targets": [
         {
@@ -11291,7 +11678,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 299
+        "y": 307
       },
       "targets": [
         {
@@ -11358,7 +11745,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 299
+        "y": 307
       },
       "targets": [
         {
@@ -11426,7 +11813,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 307
+        "y": 315
       },
       "targets": [
         {
@@ -11504,7 +11891,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 307
+        "y": 315
       },
       "targets": [
         {
@@ -11571,7 +11958,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 315
+        "y": 323
       },
       "targets": [
         {
@@ -11639,7 +12026,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 315
+        "y": 323
       },
       "targets": [
         {
@@ -11707,7 +12094,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 315
+        "y": 323
       },
       "targets": [
         {
@@ -11805,7 +12192,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 323
+        "y": 331
       },
       "targets": [
         {
@@ -11853,7 +12240,7 @@
         "h": 6,
         "w": 12,
         "x": 12,
-        "y": 323
+        "y": 331
       },
       "targets": [
         {

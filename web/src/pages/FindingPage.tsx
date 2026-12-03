@@ -17,6 +17,7 @@ import { numberCauses, otherProblems } from '../lib/causes'
 import {
   entityPairs,
   formatAgo,
+  formatCost,
   formatCount,
   formatDay,
   formatDuration,
@@ -281,6 +282,11 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
                   <dd className="text-zinc-300">
                     {cs.usage.Requests} requests, {cs.tool_calls} tool calls,{' '}
                     {formatCount(cs.usage.PromptTokens + cs.usage.CompletionTokens)} tokens
+                    {cs.usage.CostFrom && (
+                      <span title={cs.usage.CostFrom === 'provider' ? 'as the provider reported' : 'at llm.prices'}>
+                        , {formatCost(cs.usage.Cost ?? 0, cs.usage.Currency)}
+                      </span>
+                    )}
                   </dd>
                 </>
               )}
@@ -545,7 +551,10 @@ function Investigation({ cs }: { cs: Case }) {
       title="Investigation"
       aside={
         <span className="text-xs text-zinc-500">
-          {formatCount(cs.usage.PromptTokens)} prompt and {formatCount(cs.usage.CompletionTokens)} completion tokens
+          {formatCount(cs.usage.PromptTokens)} prompt
+          {cs.usage.CachedTokens ? ` (${formatCount(cs.usage.CachedTokens)} cached)` : ''} and{' '}
+          {formatCount(cs.usage.CompletionTokens)} completion tokens
+          {cs.usage.ReasoningTokens ? ` (${formatCount(cs.usage.ReasoningTokens)} reasoning)` : ''}
           {cs.usage.Retries > 0 && `, ${cs.usage.Retries} retries`}
         </span>
       }

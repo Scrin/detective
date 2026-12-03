@@ -1,10 +1,12 @@
 package llm_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,14 +29,20 @@ import (
 // others reject tools, ignore response_format and always think inline.
 type fakeLLM struct {
 	capable bool
-	// fail answers the first fail requests with status failStatus and Retry-After.
+	// fail answers the first fail requests with status failStatus and Retry-After, and failBody when it's set.
 	fail       int
 	failStatus int
 	retryAfter string
+	failBody   string
 	// limit answers 429 after this many requests, when set.
 	limit int
 	// overthink makes json_schema requests think until max_tokens runs out, leaving no answer.
 	overthink bool
+	// usage, when set, is the usage every answer reports, such as cached tokens or a cost.
+	usage map[string]any
+	// reasoner always reasons, whatever chat_template_kwargs says, and reports it as reasoning tokens, fewer at
+	// reasoning_effort low, as GLM does.
+	reasoner bool
 
 	mu     sync.Mutex
 	bodies []map[string]any
@@ -60,7 +68,7 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.limit > 0 {
 			status = http.StatusTooManyRequests
 		}
-		http.Error(w, `{"error":{"message":"slow down"}}`, status)
+		http.Error(w, cmp.Or(f.failBody, `{"error":{"message":"slow down"}}`), status)
 		return
 	}
 	w.Header().Set("X-Ratelimit-Limit-Requests", "10")
@@ -104,11 +112,26 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			msg["content"] = "<think>Short answer.</think>" + msg["content"].(string)
 		}
 	}
+	usage := map[string]any{"prompt_tokens": 20, "completion_tokens": completion, "total_tokens": 20 + completion}
+	if f.reasoner {
+		reasoning := 240
+		if body["reasoning_effort"] == "low" {
+			reasoning = 50
+		}
+		msg["reasoning_content"] = "Thinking it over."
+		usage = map[string]any{
+			"prompt_tokens": 20, "completion_tokens": reasoning + 3, "total_tokens": 23 + reasoning,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 0}, "completion_tokens_details": map[string]any{"reasoning_tokens": reasoning},
+		}
+	}
+	if f.usage != nil {
+		usage = f.usage
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"id": "x", "model": body["model"],
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": finish}},
-		"usage":   map[string]any{"prompt_tokens": 20, "completion_tokens": completion, "total_tokens": 20 + completion},
+		"usage":   usage,
 	})
 }
 
@@ -155,6 +178,34 @@ func TestProbeCapable(t *testing.T) {
 	}
 	if !strings.Contains(got["thinking off"].Detail, "250 → 3 completion tokens") {
 		t.Errorf("thinking off detail = %q", got["thinking off"].Detail)
+	}
+}
+
+// TestProbeReasoner: of a model that reasons whatever chat_template_kwargs says, the probe reports what
+// reasoning_effort low and high took, suggesting neither; and it says what the endpoint reports of a request's usage,
+// that without a cost the model needs a price to be counted, and with a price what the request cost.
+func TestProbeReasoner(t *testing.T) {
+	c := newClient(t, &fakeLLM{capable: true, reasoner: true}, clock.NewManual(time.Unix(0, 0)), "")
+	r := c.Probe(context.Background(), "m")
+	got := items(r.Section)
+	if r.ThinkingOff != nil {
+		t.Errorf("thinking off %v: want none, as chat_template_kwargs doesn't turn it off", r.ThinkingOff)
+	}
+	if it := got["reasoning_effort"]; it.Status != report.Info || !strings.Contains(it.Detail, "low and high taken: on a small question, 53 and 243 completion tokens (50 and 240 reasoning)") {
+		t.Errorf("reasoning_effort = %s %q", it.Status, it.Detail)
+	}
+	if d := got["usage"].Detail; !strings.Contains(d, "reports cached tokens, reasoning tokens; not a cost") || !strings.Contains(d, "give the model a price in llm.prices") {
+		t.Errorf("usage = %q", d)
+	}
+
+	priced := newClient(t, &fakeLLM{capable: true, reasoner: true}, clock.NewManual(time.Unix(0, 0)), "  currency: EUR\n  prices: { m: { input: 1, output: 2 } }\n")
+	if d := items(priced.Probe(context.Background(), "m").Section)["usage"].Detail; !strings.Contains(d, "at llm.prices, this request cost 0.00051 EUR") {
+		t.Errorf("usage with a price = %q", d)
+	}
+
+	c = newClient(t, &fakeLLM{capable: true, usage: map[string]any{"prompt_tokens": 20, "completion_tokens": 3, "cost": 0.00002}}, clock.NewManual(time.Unix(0, 0)), "")
+	if d := items(c.Probe(context.Background(), "m").Section)["usage"].Detail; !strings.Contains(d, "reports a cost; not cached tokens or reasoning tokens (2e-05 for this request)") {
+		t.Errorf("usage with a cost = %q", d)
 	}
 }
 
@@ -336,6 +387,75 @@ func TestChatSpan(t *testing.T) {
 }
 
 // TestErrorClass names whose end a failure is.
+// TestCost: a request to a model with a configured price is costed by it, cached input at the cached price and
+// reasoning as output, whatever the provider reports; one without takes the cost its response reports, as
+// OpenRouter's do; one with neither has none. Cached input left out is priced as input.
+func TestCost(t *testing.T) {
+	usage := map[string]any{
+		"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+		"prompt_tokens_details": map[string]any{"cached_tokens": 600}, "completion_tokens_details": map[string]any{"reasoning_tokens": 40},
+		"cost": 0.5,
+	}
+	for _, c := range []struct {
+		name, extra string
+		usage       map[string]any
+		cost        float64
+		from, cur   string
+	}{
+		{"priced", "  currency: EUR\n  prices:\n    m: { input: 0.10, cached_input: 0.025, output: 0.40 }\n", usage, 95e-6, llm.CostFromPrices, "EUR"},
+		{"cached as input", "  prices:\n    m: { input: 0.10, output: 0.40 }\n", usage, 140e-6, llm.CostFromPrices, ""},
+		{"reported", "  currency: credits\n  prices:\n    other: { input: 1, output: 1 }\n", usage, 0.5, llm.CostFromProvider, "credits"},
+		{"neither", "", map[string]any{"prompt_tokens": 1000, "completion_tokens": 100}, 0, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client := newClient(t, &fakeLLM{capable: true, usage: c.usage}, clock.NewManual(time.Unix(0, 0)), c.extra)
+			resp, err := client.Chat(t.Context(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Content: "hi"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(resp.Cost-c.cost) > 1e-12 || resp.CostFrom != c.from || resp.Currency != c.cur {
+				t.Errorf("cost %g %s from %q, want %g %s from %q", resp.Cost, resp.Currency, resp.CostFrom, c.cost, c.cur, c.from)
+			}
+			if c.name == "priced" && (resp.Usage.CachedTokens() != 600 || resp.Usage.ReasoningTokens() != 40) {
+				t.Errorf("cached %d, reasoning %d: want 600 and 40", resp.Usage.CachedTokens(), resp.Usage.ReasoningTokens())
+			}
+		})
+	}
+}
+
+// TestQuota: a spent quota isn't retried, and pauses the client's requests for 15 minutes, failing at once without
+// a request; then one tries again. A 402 that says when to try again is waited for and retried, like a rate limit.
+func TestQuota(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	f := &fakeLLM{capable: true, fail: 1, failStatus: 429, failBody: `{"error":{"message":"ResourceExhausted - token limit exceeded"}}`}
+	c := newClient(t, f, clk, "  requests_per_minute: 0\n")
+	req := llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Content: "hi"}}}
+	if _, err := c.Chat(context.Background(), req); llm.ErrorClass(err) != llm.ErrorQuota || len(f.bodies) != 1 {
+		t.Fatalf("err %v (%s) after %d requests: want quota, unretried", err, llm.ErrorClass(err), len(f.bodies))
+	}
+	clk.Advance(14 * time.Minute)
+	_, err := c.Chat(context.Background(), req)
+	if llm.ErrorClass(err) != llm.ErrorQuota || !strings.Contains(err.Error(), "tries the LLM again at 00:15:00 UTC") || len(f.bodies) != 1 {
+		t.Fatalf("during the pause: %v after %d requests, want quota at once, without a request", err, len(f.bodies))
+	}
+	clk.Advance(time.Minute)
+	if _, err := c.Chat(context.Background(), req); err != nil || len(f.bodies) != 2 {
+		t.Fatalf("after the pause: %v after %d requests, want an answer", err, len(f.bodies))
+	}
+
+	f = &fakeLLM{capable: true, fail: 9, failStatus: 402, failBody: `{"error":{"code":402,"message":"Insufficient credits"}}`}
+	got := items(newClient(t, f, clock.NewManual(time.Unix(0, 0)), "").Probe(context.Background(), "m").Section)["chat"]
+	if !strings.Contains(got.Detail, "the provider's spending limit or credit is spent: ") || got.Hint == "" {
+		t.Errorf("the probe on a spent quota: %q, hint %q", got.Detail, got.Hint)
+	}
+
+	f = &fakeLLM{capable: true, fail: 1, failStatus: 402, retryAfter: "3"}
+	c = newClient(t, f, clock.NewManual(time.Unix(0, 0)), "  requests_per_minute: 0\n")
+	if resp, err := c.Chat(context.Background(), req); err != nil || resp.Attempts != 2 {
+		t.Errorf("a 402 with Retry-After: %v, want an answer at the second attempt", err)
+	}
+}
+
 func TestErrorClass(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -344,6 +464,11 @@ func TestErrorClass(t *testing.T) {
 		{fmt.Errorf("chat: %w", context.DeadlineExceeded), llm.ErrorTimeout},
 		{context.Canceled, llm.ErrorCanceled},
 		{&conn.HTTPError{URL: "https://llm.example.com", StatusCode: http.StatusBadGateway}, llm.ErrorServer},
+		{&conn.HTTPError{StatusCode: 429, Body: []byte(`{"error":{"message":"slow down"}}`)}, llm.ErrorRateLimited},
+		{&conn.HTTPError{StatusCode: 429, Body: []byte(`{"error":{"code":"ResourceExhausted","message":"ResourceExhausted - token limit exceeded"}}`)}, llm.ErrorQuota},
+		{&conn.HTTPError{StatusCode: 429, Body: []byte(`{"error":{"message":"You exceeded your current quota.","code":"insufficient_quota"}}`)}, llm.ErrorQuota},
+		{&conn.HTTPError{StatusCode: 402, Body: []byte(`{"error":{"code":402,"message":"Insufficient credits"}}`)}, llm.ErrorQuota},
+		{&conn.HTTPError{StatusCode: 402, Header: http.Header{"Retry-After": {"30"}}}, llm.ErrorRateLimited},
 		{errors.New("dial tcp 192.0.2.1:443: connect: connection refused"), llm.ErrorTransport},
 	} {
 		if got := llm.ErrorClass(tc.err); got != tc.want {

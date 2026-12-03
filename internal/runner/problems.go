@@ -27,6 +27,7 @@ const (
 	ProblemAnnotationsOff          = "annotations_off"
 	ProblemAnnotationsUnwritten    = "annotations_unwritten"
 	ProblemLLMFailing              = "llm_failing"
+	ProblemLLMSpendLimit           = "llm_spend_limit"
 	ProblemTriageBehind            = "triage_behind"
 	ProblemNotificationsUnsent     = "notifications_unsent"
 	ProblemClassificationBehind    = "classification_behind"
@@ -85,7 +86,16 @@ func (r *Runner) problems(now time.Time) []Problem {
 			Text: fmt.Sprintf("Reads of %s fail, so what it covers sees nothing: %s", part, f.err),
 		})
 	}
-	if f := r.llmFailing; !f.first.IsZero() {
+	switch f := r.llmFailing; {
+	case f.first.IsZero():
+	case f.class == llm.ErrorQuota:
+		add(Problem{
+			Kind: ProblemLLMSpendLimit, Since: f.first, Metric: "detective_llm_errors_total",
+			Text: fmt.Sprintf("The LLM provider's spending limit or credit is spent: %s. Raise the limit, or add credit, with the "+
+				"provider. Detective tries again every %s; meanwhile candidates wait, and a critical one is notified without "+
+				"a verdict after half an hour.", f.err, minutes(llm.QuotaPause)),
+		})
+	default:
 		add(Problem{
 			Kind: ProblemLLMFailing, Since: f.first, Metric: "detective_llm_errors_total",
 			Text: fmt.Sprintf("LLM requests for %s fail (%s): %s. Run detective probe to check the endpoint.", f.what, f.class, f.err),

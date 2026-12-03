@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -55,5 +56,32 @@ func TestOverviewMetricML(t *testing.T) {
 	in.metricml = true
 	if o := in.compute(); o.MetricML == nil || o.MetricML.Without.Candidates != 1 {
 		t.Errorf("metricml on, none of its signals: %+v, want it, with nothing added", o.MetricML)
+	}
+}
+
+// TestSpend: the month's spend is its judgements' cost since the month began, in the configured time zone, and the
+// month at the last week's daily rate; a judgement without a cost counts as unpriced; with no cost at all, there's
+// no spend to show.
+func TestSpend(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 11, 21, 0, 0, 0, 0, loc)
+	var judged []store.Judged
+	// One a day, from October's last day to the 20th, each costing 1; the 20th's had no cost.
+	for d := time.Date(2026, 10, 31, 12, 0, 0, 0, loc); d.Before(now); d = d.AddDate(0, 0, 1) {
+		j := store.Judged{Finding: finding.Finding{JudgedAt: d, Prompt: "triage/1"}}
+		if d.Day() == 20 {
+			j.Case.Usage.Unpriced = 2
+		} else {
+			j.Case.Usage.Cost, j.Case.Usage.CostFrom = 1, "prices"
+		}
+		judged = append(judged, j)
+	}
+	s := spendOf(judged, now, loc, "EUR")
+	// November's 19 costed days; the last week, the 14th to the 20th, 6 costed in 7 days, for the 10 days left.
+	if s == nil || s.MonthSoFar != 19 || s.Unpriced != 1 || s.Currency != "EUR" || math.Abs(s.Month-(19+6.0/7*10)) > 1e-9 {
+		t.Errorf("spend %+v, want 19 so far, 1 unpriced, %.3f for the month", s, 19+6.0/7*10)
+	}
+	if s := spendOf(judged[:0], now, loc, "EUR"); s != nil {
+		t.Errorf("without costs: %+v, want none", s)
 	}
 }

@@ -14,7 +14,7 @@ import type {
 } from '../api/types'
 import { ColumnChart, type Series } from '../components/ColumnChart'
 import { ErrorBox, Loading, Panel } from '../components/ui'
-import { formatCount, formatDay, formatDuration } from '../lib/format'
+import { formatCost, formatCount, formatDay, formatDuration } from '../lib/format'
 import { useTimezone, useTitle } from '../lib/hooks'
 
 const verdictSeries: Series[] = [
@@ -28,6 +28,7 @@ const candidateSeries: Series[] = [
   { key: 'recurring', label: 'seen before at this time of day', color: 'var(--chart-recurring)' },
 ]
 const tokenSeries: Series[] = [{ key: 'tokens', label: 'tokens', color: 'var(--chart-neutral)' }]
+const costSeries: Series[] = [{ key: 'cost', label: 'cost', color: 'var(--chart-neutral)' }]
 
 /** The periods the overview offers, and the API's query for each. */
 const periods = [
@@ -455,15 +456,30 @@ function TriagePanel({ o }: { o: Overview }) {
   const tr = o.triage
   const v = tr.verifier
   const causes = v.causes_kept + v.causes_dropped
+  // Costs show where any triage had one: at llm.prices, or as the provider reported.
+  const costed = tr.cost.count > 0
+  const cost = (c: number) => formatCost(c, o.spend?.currency)
   return (
     <div className="space-y-4">
       <dl className="text-sm">
         <Stat label="From a candidate to its verdict">{spreadText(tr.time_to_verdict, seconds)}</Stat>
         <Stat label="Tokens a triage">{spreadText(tr.tokens, formatCount)}</Stat>
+        {costed && <Stat label="Cost a triage">{spreadText(tr.cost, cost)}</Stat>}
         <Stat label="Tool calls a triage">{spreadText(tr.tool_calls, formatCount)}</Stat>
-        <Stat label="LLM requests, tokens">
+        <Stat label={costed ? 'LLM requests, tokens, cost' : 'LLM requests, tokens'}>
           {formatCount(tr.requests)}, {formatCount(tr.total_tokens)}
+          {costed && <>, {cost(tr.total_cost)}</>}
         </Stat>
+        {o.spend && (
+          <Stat label="Triage this month">
+            {cost(o.spend.month_so_far)} so far; {cost(o.spend.month)} for the month at the last week&apos;s rate
+            {o.spend.unpriced > 0 && (
+              <span className="text-amber-300">
+                ; {o.spend.unpriced} {o.spend.unpriced === 1 ? 'judgement' : 'judgements'} without a cost
+              </span>
+            )}
+          </Stat>
+        )}
         <Stat label="Judged again as signals joined">
           {formatCount(tr.again)}
           {tr.again > 0 && (
@@ -488,12 +504,24 @@ function TriagePanel({ o }: { o: Overview }) {
           maxLabels={5}
         />
       </div>
+      {costed && (
+        <div>
+          <h3 className="mb-5 text-xs text-zinc-500">Cost a day</h3>
+          <ColumnChart
+            title="What triage cost a day"
+            columns={o.daily.map((d) => ({ day: d.day, values: { cost: d.cost } }))}
+            series={costSeries}
+            maxLabels={5}
+          />
+        </div>
+      )}
     </div>
   )
 }
 
 /** How each prompt version did on what really ran: the offline comparison `detective eval` makes, from the store. */
 function PromptTable({ o }: { o: Overview }) {
+  const costed = o.by_prompt.some((p) => p.cost.count > 0)
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm whitespace-nowrap tabular-nums">
@@ -506,6 +534,7 @@ function PromptTable({ o }: { o: Overview }) {
             <th className="py-1 pr-4 text-right font-medium">Noise</th>
             <th className="py-1 pr-4 text-right font-medium">Wrong cause</th>
             <th className="py-1 pr-4 text-right font-medium">Tokens</th>
+            {costed && <th className="py-1 pr-4 text-right font-medium">Cost</th>}
             <th className="py-1 pr-4 text-right font-medium">Tool calls</th>
             <th className="py-1 pr-4 text-right font-medium">To a verdict</th>
             <th className="py-1 text-right font-medium">Causes dropped</th>
@@ -523,6 +552,11 @@ function PromptTable({ o }: { o: Overview }) {
                 <td className="py-1.5 pr-4 text-right">{p.feedback.noise}</td>
                 <td className="py-1.5 pr-4 text-right">{p.feedback['wrong-cause']}</td>
                 <td className="py-1.5 pr-4 text-right">{p.tokens.count ? formatCount(p.tokens.median) : '—'}</td>
+                {costed && (
+                  <td className="py-1.5 pr-4 text-right">
+                    {p.cost.count ? formatCost(p.cost.median, o.spend?.currency) : '—'}
+                  </td>
+                )}
                 <td className="py-1.5 pr-4 text-right">{p.tool_calls.count ? p.tool_calls.median : '—'}</td>
                 <td className="py-1.5 pr-4 text-right">
                   {p.time_to_verdict.count ? seconds(p.time_to_verdict.median) : '—'}
@@ -535,7 +569,7 @@ function PromptTable({ o }: { o: Overview }) {
       </table>
       <p className="mt-2 text-[11px] text-zinc-500">
         Each finding counts for the version that judged it last. Would notify a day is over the time the version was in
-        use; tokens, tool calls and the time to a verdict are medians.
+        use; tokens, cost, tool calls and the time to a verdict are medians.
       </p>
     </div>
   )

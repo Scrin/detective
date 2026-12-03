@@ -36,7 +36,9 @@ the text sent to the model and the text it writes back, counted in "tokens", rou
 
 For scale: at an example price of €0.50 per million tokens sent and €2 per million written back, that's about €0.30 a
 day, under €10 a month. Prices vary a lot between providers and models, so check yours. Detective counts every request
-and token it uses, so you can watch the cost on its dashboard, and rules that skip judging known noise save tokens.
+and token it uses, and, given your provider's prices, or with a provider that reports each request's cost, what they
+cost: a day, a month, and each finding. Rules that skip judging known noise save tokens. If the provider caps what you
+spend, Detective tells you when the cap is reached, rather than retrying.
 
 ## What your team would do
 

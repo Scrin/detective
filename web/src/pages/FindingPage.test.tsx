@@ -36,6 +36,11 @@ describe('FindingPage', () => {
     renderAt(`/findings/${d.finding.short_id}`)
     expect(await screen.findByRole('heading', { name: d.finding.verdict.title })).toBeInTheDocument()
     expect(screen.getByText(d.case!.verdict!.causes![0]!.text)).toBeInTheDocument()
+    // What the judgement cost, at the configured prices, and how much of its prompt the provider had cached.
+    expect(screen.getByTitle('at llm.prices')).toHaveTextContent(', 0.00076 EUR')
+    expect(
+      screen.getByText(/9,120 prompt \(5,400 cached\) and 640 completion tokens \(410 reasoning\)/),
+    ).toBeInTheDocument()
     // The cause the verifier dropped keeps the model's number, 2, collapsed with why, rather than as a note apart.
     const why = d.finding.problems![0]!.replace(/^cause 2 dropped: /, '')
     expect(screen.queryByText(d.finding.problems![0]!)).not.toBeInTheDocument()

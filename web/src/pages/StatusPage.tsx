@@ -4,7 +4,7 @@ import { useSettings, useStatus, useStore } from '../api/queries'
 import type { MetricMLStats, NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
 import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, GrafanaLink, grafanaTitle, Loading, Panel } from '../components/ui'
-import { formatAgo, formatBytes, formatCount, formatDuration, formatFull } from '../lib/format'
+import { formatAgo, formatBytes, formatCost, formatCount, formatDuration, formatFull } from '../lib/format'
 import { useNow, useTimezone, useTitle } from '../lib/hooks'
 
 function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
@@ -322,6 +322,9 @@ function Evaluation({ st }: { st: RunnerStats }) {
 function Triage({ st, now, tz }: { st: RunnerStats; now: number; tz: string }) {
   const t = st.triage
   const l = st.llm
+  const cost = l.purposes.reduce((sum, p) => sum + p.cost, 0)
+  // Counted when models have prices, or when a provider reported a cost without them.
+  const costed = l.priced || cost > 0
   return (
     <div className="space-y-4">
       <dl className="text-sm">
@@ -352,15 +355,34 @@ function Triage({ st, now, tz }: { st: RunnerStats; now: number; tz: string }) {
         <Row label="Waiting for requests_per_minute">
           {l.paced ? `${seconds(l.pacing_wait)} on average, over ${formatCount(l.paced)} requests` : '—'}
         </Row>
+        <Row label="Cost since the start">
+          {costed ? (
+            <>
+              {formatCost(cost, l.currency)}
+              {l.unpriced.length > 0 && (
+                <span className="text-amber-300">
+                  ; none for {l.unpriced.join(', ')}: give {l.unpriced.length > 1 ? 'them prices' : 'it a price'} in
+                  llm.prices
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-zinc-400">
+              not counted: give the models prices in llm.prices, or use a provider that reports what requests cost
+            </span>
+          )}
+        </Row>
       </dl>
       <Counts
-        head={['LLM requests', 'Answered', 'Failed', 'Retried', 'Tokens']}
+        head={['LLM requests', 'Answered', 'Failed', 'Retried', 'Tokens', 'Cached', ...(costed ? ['Cost'] : [])]}
         rows={l.purposes.map((p) => [
           <span className="text-zinc-300">{p.purpose}</span>,
           formatCount(p.ok),
           p.errors ? <span className="text-amber-300">{formatCount(p.errors)}</span> : '0',
           formatCount(p.retries),
           formatCount(p.tokens),
+          p.prompt_tokens ? `${Math.round((100 * p.cached_tokens) / p.prompt_tokens)}%` : '—',
+          ...(costed ? [formatCost(p.cost, l.currency)] : []),
         ])}
       />
     </div>

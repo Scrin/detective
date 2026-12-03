@@ -34,7 +34,8 @@
       "signals": {},
       "candidates": 1,
       "recurring": 1,
-      "tokens": 0
+      "tokens": 0,
+      "cost": 0
     },
     {
       "day": "2026-11-04",
@@ -48,7 +49,8 @@
       "signals": {},
       "candidates": 0,
       "recurring": 0,
-      "tokens": 0
+      "tokens": 0,
+      "cost": 0
     },
     {
       "day": "2026-11-05",
@@ -62,7 +64,8 @@
       "signals": {},
       "candidates": 0,
       "recurring": 0,
-      "tokens": 0
+      "tokens": 0,
+      "cost": 0
     },
     {
       "day": "2026-11-06",
@@ -80,7 +83,8 @@
       },
       "candidates": 3,
       "recurring": 1,
-      "tokens": 9760
+      "tokens": 9760,
+      "cost": 0.000763
     }
   ],
   "feedback": {
@@ -140,6 +144,11 @@
       "tokens": {
         "median": 9760,
         "p90": 9760,
+        "count": 1
+      },
+      "cost": {
+        "median": 0.000763,
+        "p90": 0.000763,
         "count": 1
       },
       "tool_calls": {
@@ -257,6 +266,11 @@
       "p90": 9760,
       "count": 3
     },
+    "cost": {
+      "median": 0.000763,
+      "p90": 0.000763,
+      "count": 1
+    },
     "tool_calls": {
       "median": 0,
       "p90": 1,
@@ -264,6 +278,7 @@
     },
     "requests": 2,
     "total_tokens": 9760,
+    "total_cost": 0.000763,
     "again": 1,
     "to_notify": 1,
     "to_quiet": 0,
@@ -273,5 +288,11 @@
       "citations_added": 0,
       "severity_lowered": 0
     }
+  },
+  "spend": {
+    "currency": "EUR",
+    "month_so_far": 0.000763,
+    "month": 0.019374371527777778,
+    "unpriced": 0
   }
 }

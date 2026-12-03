@@ -145,6 +145,11 @@ llm:
   # extra_body: { chat_template_kwargs: { enable_thinking: false } }
   # classify_extra_body: { chat_template_kwargs: { enable_thinking: false } }   # for classification only
   # extra_body: { provider: { zdr: true, data_collection: deny, require_parameters: true } }
+  # What requests cost, per million tokens, as you pay them: by model. A model without a price takes the cost its
+  # provider reports, as OpenRouter's responses do; currency names the unit.
+  # currency: EUR
+  # prices:
+  #   example-model: { input: 0.10, cached_input: 0.025, output: 0.40 }
 
 notify:
   shadow: true # store and annotate findings, but send nothing to Alertmanager

@@ -69,3 +69,30 @@ On a small stack (about 30 signals and four log scopes), triage took about half 
 twenty thousand completion tokens a day, with the model's thinking off; a reasoning model's thinking adds to the
 completion tokens. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the provider's limit, and
 `detective probe -burst N` measures that limit.
+
+### Counting the cost
+
+Detective counts what each request cost, in one of two ways, by the request's model:
+
+- **At your prices:** [`llm.prices`](configuration.md#llm) gives a model's input, cached input and output prices per
+  million tokens, as you pay them, with VAT if you pay it. Most of a triage's prompt is its conversation sent again
+  each round, which providers that cache it price lower, so the cached tokens they report
+  (`detective_llm_cached_tokens_total`) are priced apart. Reasoning tokens are output.
+- **As the provider reports it:** for a model without a price, the cost in the response, as OpenRouter gives it
+  (`usage.cost`, in its credits), so it follows the provider's own prices and discounts. A model with both takes your
+  price.
+
+[`llm.currency`](configuration.md#llm) names the unit. The cost goes to `detective_llm_cost_total` and is kept with
+each judgement: the Status page has it since the start, the Overview a day, a prompt version and this month so far,
+with the month at the last week's rate, each finding's page its judgements', and `detective eval` and
+`backtest -triage` their runs'. A model with neither a price nor a reported cost is named on the Status page.
+`detective probe` says what the endpoint reports.
+
+### A spent spending limit
+
+A provider may cap what an account or key spends, or sell credit in advance. When it says the limit or credit is spent
+(a 402, or a 429 that says so, such as OpenAI's `insufficient_quota` or Hetzner's "token limit exceeded"), Detective
+doesn't retry: every LLM request fails at once for 15 minutes, then one tries again. Meanwhile candidates wait for
+triage, and a critical one is notified without a verdict after half an hour. The Status page says what's wrong,
+`detective_llm_errors_total{class="quota"}` counts it, and the shipped rule `DetectiveLLMSpendLimit` alerts on it.
+Raise the limit, or add credit, with the provider.

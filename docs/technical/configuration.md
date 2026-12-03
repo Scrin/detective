@@ -306,6 +306,8 @@ endpoint and suggests `features`.
 | `llm.classify_extra_body` | none | Merged over `extra_body` for classification only, such as to turn a thinking model's thinking off there alone. |
 | `llm.provider_name` | `base_url`'s host | The provider's name in traces (`gen_ai.provider.name`). |
 | `llm.http_config` | none | Proxies, TLS, or authentication other than an API key. |
+| `llm.prices` | none | What each model's tokens cost, per million, by model name: `{ <model>: { input, cached_input, output } }`, such as `{ example-model: { input: 0.10, cached_input: 0.025, output: 0.40 } }`. `cached_input` is input the provider served from its cache, at `input`'s price when left out; reasoning is output. A model with a price is costed by it; one without takes the cost its provider reports, as OpenRouter does, or none. Prices as you pay them, with VAT if you pay it. See [what it costs](triage.md#what-it-costs). |
+| `llm.currency` | none | The unit of `prices` and of the costs providers report, for the reports, such as `EUR`; OpenRouter reports its credits. |
 
 ## `notify`
 

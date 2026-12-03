@@ -29,7 +29,7 @@ type ProbeResult struct {
 }
 
 // ProbeRequests is how many requests Probe sends per model, at most.
-const ProbeRequests = 6
+const ProbeRequests = 8
 
 // Probe tests what the endpoint supports for model: a plain answer, thinking and how to turn it off,
 // JSON output, and tool calling. Requests are paced like any other.
@@ -48,10 +48,12 @@ func (c *Client) Probe(ctx context.Context, model string) *ProbeResult {
 		Detail: fmt.Sprintf("answered %q in %s; %s", oneLine(stripThinking(m.Content), 40), basic.Latency.Round(10*time.Millisecond), tokens(basic)),
 	})
 
+	p.sec.AddCap(usageItem(basic))
 	if !hasThinking(basic) {
 		p.sec.Add(report.Item{Name: "thinking", Status: report.Info, Detail: "off, or not visible in responses"})
 	} else {
 		res.ThinkingOff = p.thinkingToggle(ctx, basic)
+		p.reasoningEffort(ctx)
 	}
 
 	if p.jsonOutput(ctx, "json_schema", &ResponseFormat{Type: "json_schema", JSONSchema: &JSONSchema{Name: "verdict", Schema: verdictSchema, Strict: true}}) {
@@ -122,6 +124,71 @@ func (p *prober) thinkingToggle(ctx context.Context, basic *Response) map[string
 			basic.Usage.CompletionTokens, resp.Usage.CompletionTokens, basic.Latency.Round(10*time.Millisecond), resp.Latency.Round(10*time.Millisecond)),
 	})
 	return off
+}
+
+// reasoningEffort tries OpenAI's reasoning_effort at low and high, which reasoning models from many providers take,
+// on a small question the model has to work out, and reports what each took. It suggests neither: a small question
+// shows little of what a level changes in a triage, where it can trade the verdicts' quality for cost, which
+// `detective eval` measures on real cases.
+func (p *prober) reasoningEffort(ctx context.Context) {
+	ask := func(effort string) (*Response, error) {
+		return p.chat(ctx, Request{Messages: user("Is 391 a prime number? Reply yes or no."), Extra: map[string]any{"reasoning_effort": effort}})
+	}
+	low, err := ask("low")
+	var high *Response
+	if err == nil {
+		high, err = ask("high")
+	}
+	if err != nil {
+		p.sec.Add(report.Item{Name: "reasoning_effort", Status: report.Info, Detail: "refused: " + shortError(err)})
+		return
+	}
+	p.sec.Add(report.Item{Name: "reasoning_effort", Status: report.Info, Detail: fmt.Sprintf(
+		"low and high taken: on a small question, %d and %d completion tokens (%d and %d reasoning), %s and %s; "+
+			"a triage shows what it changes, which detective eval compares",
+		low.Usage.CompletionTokens, high.Usage.CompletionTokens, low.Usage.ReasoningTokens(), high.Usage.ReasoningTokens(),
+		low.Latency.Round(10*time.Millisecond), high.Latency.Round(10*time.Millisecond))})
+}
+
+// usageItem says what the endpoint reports of a request's usage, which decides what Detective can count of its cost:
+// cached tokens for llm.prices' cached_input, and a cost of its own for a model without a price.
+func usageItem(r *Response) report.Item {
+	u := r.Usage
+	var has, lacks []string
+	for _, f := range []struct {
+		name string
+		ok   bool
+	}{
+		{"cached tokens", u.PromptTokensDetails != nil},
+		{"reasoning tokens", u.CompletionTokensDetails != nil},
+		{"a cost", u.Cost != nil},
+	} {
+		if f.ok {
+			has = append(has, f.name)
+		} else {
+			lacks = append(lacks, f.name)
+		}
+	}
+	detail := "reports " + orNothing(has)
+	if len(lacks) > 0 {
+		detail += "; not " + strings.Join(lacks, " or ")
+	}
+	switch {
+	case r.CostFrom == CostFromPrices:
+		detail += fmt.Sprintf("; at llm.prices, this request cost %.2g %s", r.Cost, r.Currency)
+	case u.Cost != nil:
+		detail += fmt.Sprintf(" (%g for this request): Detective counts it for a model without a price in llm.prices", *u.Cost)
+	default:
+		detail += ": give the model a price in llm.prices to count what it costs"
+	}
+	return report.Item{Name: "usage", Status: report.Info, Detail: detail}
+}
+
+func orNothing(s []string) string {
+	if len(s) == 0 {
+		return "only token counts"
+	}
+	return strings.Join(s, ", ")
 }
 
 var verdictSchema = map[string]any{
@@ -313,6 +380,11 @@ func oneLine(s string, n int) string {
 
 func failItem(name string, err error) report.Item {
 	it := report.Item{Name: name, Status: report.Fail, Detail: shortError(err)}
+	if ErrorClass(err) == ErrorQuota {
+		it.Detail = "the provider's spending limit or credit is spent: " + it.Detail
+		it.Hint = "raise the limit, or add credit, with the provider"
+		return it
+	}
 	switch conn.StatusCode(err) {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		it.Hint = "check the API key"

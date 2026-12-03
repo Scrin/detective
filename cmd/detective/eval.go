@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -418,9 +420,12 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 	fmt.Fprintln(w, "Useful findings should notify; noise and wrong-cause ones shouldn't. The useful share: of the answers that would notify, how many are on useful findings.")
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOT USEFUL NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tMEDIAN TIME")
+	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOT USEFUL NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tCOST\tMEDIAN TIME")
+	unpriced := false
 	for _, v := range set {
 		var useful, usefulN, other, otherN, failed, tokens int
+		var usage agent.Usage
+		costed := 0
 		var took []time.Duration
 		notifies := map[string][]bool{}
 		for _, a := range answers {
@@ -428,6 +433,10 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 				continue
 			}
 			tokens += a.Usage.PromptTokens + a.Usage.CompletionTokens
+			usage.Add(a.Usage)
+			if a.Usage.CostFrom != "" {
+				costed++
+			}
 			took = append(took, a.took)
 			if a.Error != "" {
 				failed++
@@ -466,11 +475,22 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 		if len(took) > 0 {
 			median = took[len(took)/2].Round(time.Second).String()
 		}
-		fmt.Fprintf(tw, "%s\t%d of %d\t%d of %d\t%s\t%s\t%d\t%s\t%s\n", v.Name, usefulN, useful, otherN, other, share, unsteady, failed,
-			formatTokens(tokens), median)
+		cost := "-"
+		if costed > 0 {
+			cost = fmt.Sprintf("%s (%s a triage)", formatCost(usage.Cost, usage.Currency), formatCost(usage.Cost/float64(costed), ""))
+			if usage.Unpriced > 0 {
+				cost += "*"
+				unpriced = true
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%d of %d\t%d of %d\t%s\t%s\t%d\t%s\t%s\t%s\n", v.Name, usefulN, useful, otherN, other, share, unsteady, failed,
+			formatTokens(tokens), cost, median)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if unpriced {
+		fmt.Fprintln(w, "* Some answers have no cost: their model has no price in llm.prices, and the provider reported none.")
 	}
 
 	fmt.Fprintln(w, "\nEach case's answers, one per run; ! means it would notify:")
@@ -525,6 +545,30 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// formatCost writes an LLM cost to the cent, or to two digits under a cent, with its currency when it has one.
+func formatCost(v float64, currency string) string {
+	s := fmt.Sprintf("%.2f", v)
+	if v != 0 && math.Abs(v) < 0.01 {
+		s = strconv.FormatFloat(v, 'g', 2, 64)
+	}
+	if currency != "" {
+		s += " " + currency
+	}
+	return s
+}
+
+// costText is what usage cost, for a report's line, or nothing when none of it has a cost.
+func costText(u agent.Usage) string {
+	if u.CostFrom == "" {
+		return ""
+	}
+	s := ", costing " + formatCost(u.Cost, u.Currency)
+	if u.Unpriced > 0 {
+		s += fmt.Sprintf(" (%d requests without a cost)", u.Unpriced)
+	}
+	return s
 }
 
 // formatTokens writes a token count briefly, such as 312k.

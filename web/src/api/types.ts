@@ -169,11 +169,22 @@ export interface Message {
   reasoning?: string
 }
 
+/**
+ * What a judgement's LLM requests cost: CachedTokens of the prompt came from the provider's cache, ReasoningTokens of
+ * the completion were reasoning; Cost, in Currency, from CostFrom: the configured prices or the provider's report.
+ * Unpriced requests had neither.
+ */
 export interface Usage {
   Requests: number
   Retries: number
   PromptTokens: number
   CompletionTokens: number
+  CachedTokens?: number
+  ReasoningTokens?: number
+  Cost?: number
+  Currency?: string
+  CostFrom?: 'prices' | 'provider'
+  Unpriced?: number
 }
 
 export interface Case {
@@ -387,11 +398,27 @@ export interface RunnerStats {
     judgements: Record<string, number> | null
   }
   llm: {
-    purposes: { purpose: string; ok: number; errors: number; retries: number; tokens: number }[]
+    /** Tokens are prompt and completion; cached_tokens, the prompt's from the provider's cache; cost, in currency. */
+    purposes: {
+      purpose: string
+      ok: number
+      errors: number
+      retries: number
+      tokens: number
+      prompt_tokens: number
+      cached_tokens: number
+      cost: number
+    }[]
     errors: Record<string, number> | null
     /** The mean wait for requests_per_minute, in seconds, over paced attempts. */
     pacing_wait: number
     paced: number
+    /** llm.currency, the unit of the purposes' cost. */
+    currency?: string
+    /** Whether llm.prices prices any model. */
+    priced: boolean
+    /** The models whose requests had no cost: no price in llm.prices, and none reported. */
+    unpriced: string[]
   }
   delivery: {
     sent: number
@@ -476,6 +503,7 @@ export interface Problem {
     | 'store_failing'
     | 'reads_failing'
     | 'llm_failing'
+    | 'llm_spend_limit'
     | 'triage_behind'
     | 'notifications_unsent'
     | 'annotations_unwritten'
@@ -516,8 +544,9 @@ export interface OverviewDay {
   /** Candidates that started, and those that had happened before at about the same time of day. */
   candidates: number
   recurring: number
-  /** Tokens the LLM used on the judgements made that day. */
+  /** Tokens the LLM used on the judgements made that day, and what they cost. */
   tokens: number
+  cost: number
 }
 
 /** How one triage prompt version did on the period's findings it judged last. */
@@ -529,6 +558,8 @@ export interface PromptStats {
   would_notify_per_day: number
   feedback: FeedbackCounts
   tokens: Spread
+  /** What a triage cost, over those with a cost. */
+  cost: Spread
   tool_calls: Spread
   /** Seconds from a candidate opening to its first verdict. */
   time_to_verdict: Spread
@@ -595,9 +626,12 @@ export interface Overview {
   triage: {
     time_to_verdict: Spread
     tokens: Spread
+    /** What a triage cost, over those with a cost. */
+    cost: Spread
     tool_calls: Spread
     requests: number
     total_tokens: number
+    total_cost: number
     /** Judgements made again after signals joined, and those that switched whether the finding notifies. */
     again: number
     to_notify: number
@@ -606,6 +640,19 @@ export interface Overview {
   }
   /** What the learned models added, with metricml on or their signals in the period's candidates. */
   metricml?: MetricMLValue
+  /** What triage cost this calendar month, whatever the period, when any judgement has a cost. */
+  spend?: Spend
+}
+
+/**
+ * What the LLM's judgements cost this month so far, and the whole month at the last 7 days' rate, in currency.
+ * Classification isn't in it: a few percent at most. unpriced counts the month's judgements without a cost.
+ */
+export interface Spend {
+  currency?: string
+  month_so_far: number
+  month: number
+  unpriced: number
 }
 
 /** Candidates, their findings, the anomalies and those that would notify among them, and the findings' feedback. */

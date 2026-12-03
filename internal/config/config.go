@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -211,6 +212,28 @@ type LLM struct {
 	ProviderName string                   `yaml:"provider_name"`
 	HTTPConfig   pconfig.HTTPClientConfig `yaml:"http_config"`
 	Timeout      model.Duration           `yaml:"timeout"`
+	// Prices are what the models' tokens cost, by model name. A request to a model with a price is costed by it; one
+	// to a model without takes the cost its response reports, as OpenRouter's do, or none.
+	Prices map[string]LLMPrice `yaml:"prices"`
+	// Currency names the unit of Prices and of the costs providers report, for the reports.
+	Currency string `yaml:"currency"`
+}
+
+// LLMPrice is what a model's tokens cost, per million.
+type LLMPrice struct {
+	Input float64 `yaml:"input"`
+	// CachedInput is the price of input the provider served from its cache; Input's when unset.
+	CachedInput *float64 `yaml:"cached_input"`
+	// Output is the price of the completion, reasoning included.
+	Output float64 `yaml:"output"`
+}
+
+// Cached returns the price of cached input.
+func (p LLMPrice) Cached() float64 {
+	if p.CachedInput != nil {
+		return *p.CachedInput
+	}
+	return p.Input
 }
 
 // LLM feature settings, as reported by `detective probe`.
@@ -790,6 +813,15 @@ func (l *LLM) validate() error {
 	}
 	if err := l.HTTPConfig.Validate(); err != nil {
 		return fmt.Errorf("http_config: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.Prices)) {
+		p := l.Prices[name]
+		switch {
+		case strings.TrimSpace(name) == "":
+			return errors.New("prices: a model's name is empty")
+		case p.Input < 0 || p.Output < 0 || p.Cached() < 0:
+			return fmt.Errorf("prices.%s: a price must not be negative", name)
+		}
 	}
 	return nil
 }

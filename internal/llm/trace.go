@@ -74,6 +74,12 @@ func endSpan(span trace.Span, resp *Response, err error) {
 	if d := resp.Usage.CompletionTokensDetails; d != nil && d.ReasoningTokens > 0 {
 		span.SetAttributes(attribute.Int("gen_ai.usage.reasoning_tokens", d.ReasoningTokens))
 	}
+	if n := resp.Usage.CachedTokens(); n > 0 {
+		span.SetAttributes(attribute.Int("gen_ai.usage.cache_read.input_tokens", n))
+	}
+	if resp.CostFrom != "" {
+		span.SetAttributes(attribute.Float64("detective.llm.cost", resp.Cost), attribute.String("detective.llm.cost_from", resp.CostFrom))
+	}
 	if tracing.CaptureContent() && len(resp.Choices) > 0 {
 		span.SetAttributes(tracing.GenAIOutputMsg.String(genAIOutput(resp.Choices[0])))
 	}

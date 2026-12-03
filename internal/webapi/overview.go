@@ -41,6 +41,18 @@ type Overview struct {
 	Triage   TriageStats   `json:"triage"`
 	// MetricML is what the learned models added, with metricml on or their signals in the period's candidates.
 	MetricML *MetricMLValue `json:"metricml,omitempty"`
+	// Spend is what triage cost this month, whatever the period, when any judgement has a cost.
+	Spend *Spend `json:"spend,omitempty"`
+}
+
+// Spend is what the LLM's judgements cost, in Currency: this calendar month so far, in the configured time zone, and
+// the whole month at the last 7 days' rate. Classification's requests aren't in it: a few percent at most.
+type Spend struct {
+	Currency   string  `json:"currency,omitempty"`
+	MonthSoFar float64 `json:"month_so_far"`
+	Month      float64 `json:"month"`
+	// Unpriced counts the month's judgements whose requests had no cost: no price in llm.prices, and none reported.
+	Unpriced int `json:"unpriced"`
 }
 
 // MetricMLValue is what the learned models added over the period: the candidates that started in it, by the part
@@ -146,8 +158,9 @@ type Day struct {
 	// Candidates that started, and those among them that had happened before at about the same time of day.
 	Candidates int `json:"candidates"`
 	Recurring  int `json:"recurring"`
-	// Tokens the LLM used on the judgements made that day.
-	Tokens int `json:"tokens"`
+	// Tokens the LLM used on the judgements made that day, and what they cost.
+	Tokens int     `json:"tokens"`
+	Cost   float64 `json:"cost"`
 }
 
 // FeedbackCounts counts findings by the feedback people gave; None counts those without.
@@ -205,8 +218,9 @@ type PromptStats struct {
 	WouldNotify       int            `json:"would_notify"`
 	WouldNotifyPerDay float64        `json:"would_notify_per_day"`
 	Feedback          FeedbackCounts `json:"feedback"`
-	// Per triage: tokens, tool calls, and seconds from the candidate opening to its first verdict.
+	// Per triage: tokens, cost, tool calls, and seconds from the candidate opening to its first verdict.
 	Tokens        Spread `json:"tokens"`
+	Cost          Spread `json:"cost"`
 	ToolCalls     Spread `json:"tool_calls"`
 	TimeToVerdict Spread `json:"time_to_verdict"`
 	// Causes the verifier kept and dropped.
@@ -248,13 +262,15 @@ type Problem struct {
 
 // TriageStats is how triage went over the period.
 type TriageStats struct {
-	// Seconds from a candidate opening to its first verdict; per triage, tokens and tool calls.
+	// Seconds from a candidate opening to its first verdict; per triage, tokens, cost and tool calls.
 	TimeToVerdict Spread `json:"time_to_verdict"`
 	Tokens        Spread `json:"tokens"`
+	Cost          Spread `json:"cost"`
 	ToolCalls     Spread `json:"tool_calls"`
-	// Requests to the LLM and tokens, over every triage.
-	Requests    int `json:"requests"`
-	TotalTokens int `json:"total_tokens"`
+	// Requests to the LLM, tokens and cost, over every triage.
+	Requests    int     `json:"requests"`
+	TotalTokens int     `json:"total_tokens"`
+	TotalCost   float64 `json:"total_cost"`
 	// Again counts judgements made again after signals joined a candidate; ToNotify and ToQuiet those that switched
 	// whether the finding notifies.
 	Again    int `json:"again"`
@@ -352,9 +368,25 @@ func (a *API) overview(ctx context.Context, q server.OverviewQuery, now time.Tim
 	if err != nil {
 		return Overview{}, err
 	}
+	// The month's spend whatever the period: the judgements since the month began, and of the last 7 days, read
+	// again when the period starts later; a day earlier, for findings judged the day after they started.
+	spendFrom := startOfMonth(now, loc)
+	if week := now.Add(-spendRate); week.Before(spendFrom) {
+		spendFrom = week
+	}
+	spendFrom = spendFrom.Add(-24 * time.Hour)
+	spent := judged
+	if spendFrom.Before(from) {
+		if spent, err = a.Store.JudgedBetween(ctx, spendFrom, to); err != nil {
+			return Overview{}, err
+		}
+	}
 	in := overviewInput{
 		from: from, now: now, loc: loc, prompt: q.Prompt, min: a.Config.Notify.Alertmanager.MinSeverity,
-		metricml: a.Config.MetricML.Enabled, judged: judged, all: all,
+		metricml: a.Config.MetricML.Enabled, judged: judged, all: all, spent: spent,
+	}
+	if a.Config.LLM != nil {
+		in.currency = a.Config.LLM.Currency
 	}
 	for _, c := range cands {
 		in.candidates = append(in.candidates, c.Candidate)
@@ -374,6 +406,9 @@ type overviewInput struct {
 	candidates []correlate.Candidate
 	judged     []store.Judged
 	all        []finding.Finding
+	// spent are the judgements the month's spend is counted from, in currency.
+	spent    []store.Judged
+	currency string
 }
 
 // compute is the overview, as a pure function of its input.
@@ -529,7 +564,7 @@ func (in overviewInput) compute() Overview {
 	o.Noise.Problems = o.Noise.Problems[:min(len(o.Noise.Problems), topSources)]
 
 	// Triage: every judgement, the earlier ones too.
-	var toVerdict, tokens, tools []float64
+	var toVerdict, tokens, costs, tools []float64
 	byPrompt := map[string]*promptAcc{}
 	for id, h := range history {
 		f := findings[id]
@@ -559,17 +594,22 @@ func (in overviewInput) compute() Overview {
 			if j.Verdict.Verdict == finding.VerdictUntriaged && j.Prompt == "" {
 				continue // made without the LLM
 			}
-			used := j.Case.Usage.PromptTokens + j.Case.Usage.CompletionTokens
+			used, cost := j.Case.Usage.PromptTokens+j.Case.Usage.CompletionTokens, j.Case.Usage.Cost
 			tokens = append(tokens, float64(used))
+			if j.Case.Usage.CostFrom != "" {
+				costs = append(costs, cost)
+			}
 			tools = append(tools, float64(j.Case.ToolCalls))
 			o.Triage.Requests += j.Case.Usage.Requests
 			o.Triage.TotalTokens += used
+			o.Triage.TotalCost += cost
 			at := j.JudgedAt
 			if at.IsZero() {
 				at = j.Start
 			}
 			if d := days[dayOf(at, in.loc)]; d != nil {
 				d.Tokens += used
+				d.Cost += cost
 			}
 			v := verifierStats(j.Case)
 			o.Triage.Verifier.CausesKept += v.CausesKept
@@ -578,6 +618,9 @@ func (in overviewInput) compute() Overview {
 			o.Triage.Verifier.SeverityLowered += v.SeverityLowered
 			if j.Seq == 0 {
 				acc.tokens = append(acc.tokens, float64(used))
+				if j.Case.Usage.CostFrom != "" {
+					acc.costs = append(acc.costs, cost)
+				}
 				acc.tools = append(acc.tools, float64(j.Case.ToolCalls))
 				acc.stats.CausesKept += v.CausesKept
 				acc.stats.CausesDropped += v.CausesDropped
@@ -594,7 +637,8 @@ func (in overviewInput) compute() Overview {
 			}
 		}
 	}
-	o.Triage.TimeToVerdict, o.Triage.Tokens, o.Triage.ToolCalls = spread(toVerdict), spread(tokens), spread(tools)
+	o.Triage.TimeToVerdict, o.Triage.Tokens, o.Triage.Cost, o.Triage.ToolCalls = spread(toVerdict), spread(tokens), spread(costs), spread(tools)
+	o.Spend = spendOf(in.spent, in.now, in.loc, in.currency)
 
 	// Each prompt version's rate is over the time it was in use: from its first finding to the next version's.
 	accs := slices.Collect(maps.Values(byPrompt))
@@ -613,16 +657,68 @@ func (in overviewInput) compute() Overview {
 			}
 		}
 		acc.stats.WouldNotifyPerDay = float64(acc.stats.WouldNotify) / max(1, end.Sub(acc.first).Hours()/24)
-		acc.stats.Tokens, acc.stats.ToolCalls, acc.stats.TimeToVerdict = spread(acc.tokens), spread(acc.tools), spread(acc.toVerdict)
+		acc.stats.Tokens, acc.stats.Cost, acc.stats.ToolCalls, acc.stats.TimeToVerdict = spread(acc.tokens), spread(acc.costs), spread(acc.tools),
+			spread(acc.toVerdict)
 		o.ByPrompt = append(o.ByPrompt, acc.stats)
 	}
 	return o
 }
 
 type promptAcc struct {
-	stats                    PromptStats
-	first                    time.Time
-	tokens, tools, toVerdict []float64
+	stats                           PromptStats
+	first                           time.Time
+	tokens, costs, tools, toVerdict []float64
+}
+
+// spendRate is how far back the month's projection takes its daily rate from.
+const spendRate = 7 * 24 * time.Hour
+
+// spendOf is what judgements cost this month in loc, up to now, and the month at the last spendRate's daily rate,
+// over the span since the first judgement with a cost when that's shorter, and a day at least; nil when none has a
+// cost.
+func spendOf(judged []store.Judged, now time.Time, loc *time.Location, currency string) *Spend {
+	month, next := startOfMonth(now, loc), startOfMonth(now, loc).AddDate(0, 1, 0)
+	s := &Spend{Currency: currency}
+	var recent float64
+	first, costed := now, false
+	for _, j := range judged {
+		if j.Verdict.Verdict == finding.VerdictUntriaged && j.Prompt == "" {
+			continue // made without the LLM
+		}
+		at := j.JudgedAt
+		if at.IsZero() {
+			at = j.Start
+		}
+		u := j.Case.Usage
+		if u.CostFrom != "" {
+			costed = true
+			if at.Before(first) {
+				first = at
+			}
+			if !at.Before(now.Add(-spendRate)) {
+				recent += u.Cost
+			}
+		}
+		if at.Before(month) || at.After(now) {
+			continue
+		}
+		s.MonthSoFar += u.Cost
+		if u.Unpriced > 0 {
+			s.Unpriced++
+		}
+	}
+	if !costed {
+		return nil
+	}
+	days := min(max(now.Sub(first).Hours()/24, 1), spendRate.Hours()/24)
+	s.Month = s.MonthSoFar + recent/days*next.Sub(now).Hours()/24
+	return s
+}
+
+// startOfMonth is the start of t's month in loc.
+func startOfMonth(t time.Time, loc *time.Location) time.Time {
+	t = t.In(loc)
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, loc)
 }
 
 // verifierStats reads what the verifier did from its notes on a case.

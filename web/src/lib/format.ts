@@ -82,6 +82,15 @@ const counts = new Intl.NumberFormat('en-GB')
 /** "17,676" */
 export const formatCount = (v: number) => counts.format(v)
 
+const costs = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const smallCosts = new Intl.NumberFormat('en-GB', { maximumSignificantDigits: 2 })
+
+/** An LLM cost in its configured currency, such as "1.25 EUR", or "0.0031 EUR" for under a cent; plain without one. */
+export function formatCost(v: number, currency?: string): string {
+  const n = v !== 0 && Math.abs(v) < 0.01 ? smallCosts.format(v) : costs.format(v)
+  return currency ? `${n} ${currency}` : n
+}
+
 /** A finding's entity, as "label=value" pairs in the API's order. */
 export const entityPairs = (entity: Record<string, string>) => Object.entries(entity).map(([k, v]) => `${k}=${v}`)
 

@@ -18,12 +18,21 @@ type Chatter interface {
 	Chat(ctx context.Context, req llm.Request) (*llm.Response, error)
 }
 
-// Usage is what LLM requests cost.
+// Usage is what LLM requests cost: requests and tokens, of which CachedTokens of the prompt came from the provider's
+// cache and ReasoningTokens of the completion were the model's reasoning; Cost, in Currency, of all but the Unpriced
+// requests, which had no price and reported none, and CostFrom, where it came from (llm.CostFromPrices or
+// llm.CostFromProvider). Kept with each case, so a later change of price doesn't rewrite what was spent.
 type Usage struct {
 	Requests         int
 	Retries          int
 	PromptTokens     int
 	CompletionTokens int
+	CachedTokens     int     `json:",omitempty"`
+	ReasoningTokens  int     `json:",omitempty"`
+	Cost             float64 `json:",omitempty"`
+	Currency         string  `json:",omitempty"`
+	CostFrom         string  `json:",omitempty"`
+	Unpriced         int     `json:",omitempty"`
 }
 
 func (u *Usage) add(r *llm.Response) {
@@ -31,6 +40,29 @@ func (u *Usage) add(r *llm.Response) {
 	u.Retries += max(0, r.Attempts-1)
 	u.PromptTokens += r.Usage.PromptTokens
 	u.CompletionTokens += r.Usage.CompletionTokens
+	u.CachedTokens += r.Usage.CachedTokens()
+	u.ReasoningTokens += r.Usage.ReasoningTokens()
+	if r.CostFrom == "" {
+		u.Unpriced++
+		return
+	}
+	u.Cost += r.Cost
+	u.Currency, u.CostFrom = r.Currency, r.CostFrom
+}
+
+// Add adds o's requests, tokens and cost to u's.
+func (u *Usage) Add(o Usage) {
+	u.Requests += o.Requests
+	u.Retries += o.Retries
+	u.PromptTokens += o.PromptTokens
+	u.CompletionTokens += o.CompletionTokens
+	u.CachedTokens += o.CachedTokens
+	u.ReasoningTokens += o.ReasoningTokens
+	u.Cost += o.Cost
+	u.Unpriced += o.Unpriced
+	if o.CostFrom != "" {
+		u.Currency, u.CostFrom = o.Currency, o.CostFrom
+	}
 }
 
 // ErrCutOff means the answer hit the token limit before it was complete.

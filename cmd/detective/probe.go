@@ -107,13 +107,9 @@ func writeSuggestion(w io.Writer, results []*llm.ProbeResult) {
 			thinkers = append(thinkers, r.Section.Name)
 		}
 	}
-	switch len(thinkers) {
-	case 0:
-		return
-	case 1:
-		fmt.Fprintf(w, "  # %s thinks by default. This turns thinking off for every request:\n", thinkers[0])
-	default:
-		fmt.Fprintf(w, "  # %s think by default. This turns thinking off for every request:\n", strings.Join(thinkers, " and "))
+	if len(thinkers) > 0 {
+		fmt.Fprintf(w, "  # %s %s by default. This turns thinking off for every request:\n", strings.Join(thinkers, " and "),
+			plural(len(thinkers), "thinks", "think"))
+		fmt.Fprintf(w, "  # extra_body: { chat_template_kwargs: { enable_thinking: false } }\n")
 	}
-	fmt.Fprintf(w, "  # extra_body: { chat_template_kwargs: { enable_thinking: false } }\n")
 }

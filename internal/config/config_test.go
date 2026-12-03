@@ -138,6 +138,8 @@ func TestParseErrors(t *testing.T) {
 		{"api key twice", "llm: { base_url: https://x, model: m, api_key_file: k, http_config: { authorization: { credentials: y } } }\n", "not both"},
 		{"bad tools", "llm: { base_url: https://x, model: m, features: { tools: maybe } }\n", "features.tools"},
 		{"llm without model", "llm: { base_url: https://x }\n", "model is required"},
+		{"a negative price", "llm: { base_url: https://x, model: m, prices: { m: { input: 0.1, cached_input: -1, output: 0.4 } } }\n", "prices.m: a price must not be negative"},
+		{"a price's unknown field", "llm: { base_url: https://x, model: m, prices: { m: { inputs: 0.1 } } }\n", "field inputs not found"},
 		{"bad datasource key", "sources:\n  grafana: { url: https://g, datasource_uids: { mimir: x } }\n", `unknown source "mimir"`},
 		{"bad links datasource key", "sources:\n  grafana: { url: https://g, links: { datasource_uids: { mimir: x } } }\n", `links.datasource_uids: unknown source "mimir"`},
 		{"empty links datasource", "sources:\n  grafana: { url: https://g, links: { datasource_uids: { loki: '' } } }\n", "loki: the UID is empty"},

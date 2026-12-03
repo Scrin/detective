@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,7 +106,18 @@ type Response struct {
 	Attempts int `json:"-"`
 	// Header holds the successful response's headers, such as rate-limit headers.
 	Header http.Header `json:"-"`
+	// Cost is what the request cost, in Currency, and CostFrom where that came from: CostFromPrices or
+	// CostFromProvider; empty when neither gave one, and Cost is 0.
+	Cost     float64 `json:"-"`
+	Currency string  `json:"-"`
+	CostFrom string  `json:"-"`
 }
+
+// Where a request's cost came from.
+const (
+	CostFromPrices   = "prices"   // the configured price of its model
+	CostFromProvider = "provider" // the cost the provider reported
+)
 
 // Choice is one completion.
 type Choice struct {
@@ -112,14 +125,35 @@ type Choice struct {
 	FinishReason string  `json:"finish_reason"`
 }
 
-// Usage counts tokens.
+// Usage counts tokens, and what they cost where the provider says, as OpenRouter does.
 type Usage struct {
-	PromptTokens            int `json:"prompt_tokens"`
-	CompletionTokens        int `json:"completion_tokens"`
-	TotalTokens             int `json:"total_tokens"`
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	TotalTokens         int `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details,omitempty"`
+	// Cost is what the provider charged for the request, in its own unit, when it reports it.
+	Cost *float64 `json:"cost,omitempty"`
+}
+
+// CachedTokens returns the prompt tokens the provider served from its cache, 0 when it doesn't say.
+func (u Usage) CachedTokens() int {
+	if u.PromptTokensDetails == nil {
+		return 0
+	}
+	return min(u.PromptTokensDetails.CachedTokens, u.PromptTokens)
+}
+
+// ReasoningTokens returns the completion tokens the model spent reasoning, 0 when the provider doesn't say.
+func (u Usage) ReasoningTokens() int {
+	if u.CompletionTokensDetails == nil {
+		return 0
+	}
+	return u.CompletionTokensDetails.ReasoningTokens
 }
 
 // Message returns the first choice's message.
@@ -136,8 +170,15 @@ type Client struct {
 	provider   string
 	extraBody  map[string]any
 	maxRetries int
-	clock      clock.Clock
-	pacer      *pacer
+	// prices and currency cost each response: see cost.
+	prices   map[string]config.LLMPrice
+	currency string
+	clock    clock.Clock
+	pacer    *pacer
+	// mu guards the pause after a spent quota: until when requests fail at once, and the error that started it.
+	mu          sync.Mutex
+	pausedUntil time.Time
+	pauseErr    error
 	// Log, when set, gets each request at DEBUG, retries at INFO or WARN, and the exchanges themselves at TRACE.
 	Log *slog.Logger
 	// Observe, when set, is told how long each request took, pacing and retries included, in its span's context.
@@ -164,9 +205,28 @@ func New(cfg *config.LLM, clk clock.Clock) (*Client, error) {
 		provider:   provider,
 		extraBody:  cfg.ExtraBody,
 		maxRetries: cfg.MaxRetries,
+		prices:     cfg.Prices,
+		currency:   cfg.Currency,
 		clock:      clk,
 		pacer:      newPacer(clk, cfg.RequestsPerMinute),
 	}, nil
+}
+
+// cost sets what resp cost: at model's configured price when it has one, which wins; otherwise as the response
+// reports; otherwise nothing.
+func (c *Client) cost(model string, resp *Response) {
+	u := resp.Usage
+	switch p, ok := c.prices[model]; {
+	case ok:
+		cached := u.CachedTokens()
+		resp.Cost = (float64(u.PromptTokens-cached)*p.Input + float64(cached)*p.Cached() + float64(u.CompletionTokens)*p.Output) / 1e6
+		resp.CostFrom = CostFromPrices
+	case u.Cost != nil:
+		resp.Cost, resp.CostFrom = *u.Cost, CostFromProvider
+	default:
+		return
+	}
+	resp.Currency = c.currency
 }
 
 // Endpoint returns the endpoint the client talks to.
@@ -196,6 +256,9 @@ func (c *Client) chat(ctx context.Context, req Request, pace bool, maxRetries in
 
 func (c *Client) attempts(ctx context.Context, span trace.Span, req Request, pace bool, maxRetries int) (*Response, error) {
 	log := logging.Or(c.Log)
+	if err := c.paused(); err != nil {
+		return nil, err
+	}
 	body, err := c.body(req)
 	if err != nil {
 		return nil, err
@@ -219,11 +282,15 @@ func (c *Client) attempts(ctx context.Context, span trace.Span, req Request, pac
 		if err == nil {
 			resp.Latency = c.clock.Now().Sub(start)
 			resp.Attempts = attempt
+			c.cost(req.Model, resp)
 			c.logResponse(ctx, log, req, resp)
 			return resp, nil
 		}
 		if !retryable(err) || attempt > maxRetries {
 			log.DebugContext(ctx, "llm request failed", "purpose", req.Purpose, "model", req.Model, "attempts", attempt, "err", err)
+			if ErrorClass(err) == ErrorQuota {
+				c.pause(ctx, log, req, err)
+			}
 			return nil, err
 		}
 		delay := backoff(attempt)
@@ -243,6 +310,27 @@ func (c *Client) attempts(ctx context.Context, span trace.Span, req Request, pac
 			return nil, err
 		}
 	}
+}
+
+// paused returns the error that paused requests, while the pause lasts: the provider's spent quota, which retrying
+// wouldn't change.
+func (c *Client) paused() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pauseErr == nil || !c.clock.Now().Before(c.pausedUntil) {
+		return nil
+	}
+	return fmt.Errorf("%w; Detective tries the LLM again at %s UTC", c.pauseErr, c.pausedUntil.UTC().Format(time.TimeOnly))
+}
+
+// pause makes requests fail at once for QuotaPause after err, the provider's word that its spending limit or credit
+// is spent, so a spent month costs a request every QuotaPause rather than retries for every request.
+func (c *Client) pause(ctx context.Context, log *slog.Logger, req Request, err error) {
+	c.mu.Lock()
+	c.pausedUntil, c.pauseErr = c.clock.Now().Add(QuotaPause), err
+	until := c.pausedUntil
+	c.mu.Unlock()
+	log.WarnContext(ctx, "llm spending limit reached", "purpose", req.Purpose, "model", req.Model, "err", err, "tries_again", until.UTC())
 }
 
 // logResponse logs a successful request at DEBUG, and the exchange itself at TRACE.
@@ -347,6 +435,7 @@ const (
 	ErrorTimeout     = "timeout"      // the request, or the wait for it, ran out of time
 	ErrorCanceled    = "canceled"     // Detective stopped waiting, as when it stops
 	ErrorRateLimited = "rate_limited" // the endpoint answered 429
+	ErrorQuota       = "quota"        // the account's spending limit or credit is spent: a 402, or a 429 that says so
 	ErrorServer      = "server"       // the endpoint answered 5xx
 	ErrorClient      = "client"       // the endpoint refused the request: a 4xx other than 429
 	ErrorResponse    = "response"     // an answer that wasn't one: undecodable, or without choices
@@ -363,7 +452,9 @@ func ErrorClass(err error) string {
 	}
 	if he, ok := errors.AsType[*conn.HTTPError](err); ok {
 		switch {
-		case he.StatusCode == http.StatusTooManyRequests:
+		case quota(he):
+			return ErrorQuota
+		case he.StatusCode == http.StatusTooManyRequests || waitPayment(he):
 			return ErrorRateLimited
 		case he.StatusCode >= 500:
 			return ErrorServer
@@ -383,19 +474,54 @@ func ErrorClass(err error) string {
 	return ErrorTransport
 }
 
-// retryable reports whether a failed request is worth repeating: rate limits, server errors and network errors.
+// retryable reports whether a failed request is worth repeating: rate limits, server errors and network errors; not
+// a spent quota, which holds until the provider's limit is raised or its month turns.
 func retryable(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if he, ok := errors.AsType[*conn.HTTPError](err); ok {
-		return he.StatusCode == http.StatusTooManyRequests || he.StatusCode >= 500
+		if quota(he) {
+			return false
+		}
+		return he.StatusCode == http.StatusTooManyRequests || he.StatusCode >= 500 || waitPayment(he)
 	}
 	if _, ok := errors.AsType[*conn.DecodeError](err); ok {
 		return false
 	}
 	return true
 }
+
+// quotaPhrases are what providers' 429s say when the account's spending limit or credit is spent rather than its rate
+// limit reached, in lower case: OpenAI's insufficient_quota, Hetzner's monthly cap per token ("ResourceExhausted - token
+// limit exceeded"), and the like. A 429 that says none of them is a rate limit.
+var quotaPhrases = []string{
+	"insufficient_quota", "exceeded your current quota", "token limit exceeded", "insufficient credits",
+	"spending limit", "spend limit", "credit balance",
+}
+
+// quota reports whether he says the account's spending limit or credit is spent: a 402, unless it says when to try
+// again (OpenRouter's in-flight budget), or a 429 in quotaPhrases' words.
+func quota(he *conn.HTTPError) bool {
+	switch he.StatusCode {
+	case http.StatusPaymentRequired:
+		return !waitPayment(he)
+	case http.StatusTooManyRequests:
+		body := strings.ToLower(string(he.Body))
+		return slices.ContainsFunc(quotaPhrases, func(p string) bool { return strings.Contains(body, p) })
+	}
+	return false
+}
+
+// waitPayment reports whether he is a 402 that says when to try again, as OpenRouter's in-flight budget does: a wait,
+// like a rate limit.
+func waitPayment(he *conn.HTTPError) bool {
+	return he.StatusCode == http.StatusPaymentRequired && he.Header.Get("Retry-After") != ""
+}
+
+// QuotaPause is how long LLM requests fail at once after the provider said its spending limit or credit is spent,
+// before one tries again.
+const QuotaPause = 15 * time.Minute
 
 // backoff is exponential from 2 s, capped at a minute, with jitter.
 func backoff(attempt int) time.Duration {

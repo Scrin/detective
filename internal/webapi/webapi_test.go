@@ -94,7 +94,10 @@ func TestAPI(t *testing.T) {
 			NextChecks: []string{"Compare checkout's slowest queries before and after 1.42.0."},
 		},
 		Problems: []string{"cause 2 dropped: the number 95 isn't in E1"}, ToolCalls: 1,
-		Usage: agent.Usage{Requests: 2, PromptTokens: 9120, CompletionTokens: 640},
+		Usage: agent.Usage{
+			Requests: 2, PromptTokens: 9120, CompletionTokens: 640, CachedTokens: 5400, ReasoningTokens: 410,
+			Cost: 0.000763, Currency: "EUR", CostFrom: "prices",
+		},
 	}
 	// The model's answer had a second cause, which the verifier dropped.
 	answer := *cs.Verdict
@@ -160,7 +163,7 @@ func TestAPI(t *testing.T) {
 	}
 
 	loc, _ := time.LoadLocation("Europe/Helsinki")
-	cfg := &config.Config{Location: loc, LLM: &config.LLM{}, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
+	cfg := &config.Config{Location: loc, LLM: &config.LLM{Currency: "EUR"}, Notify: config.Notify{Shadow: true, Alertmanager: config.NotifyAlertmanager{MinSeverity: config.SeverityWarning, MaxPerDay: 3}}}
 	// Links name every datasource, so finding them needs no request to Grafana; the Grafana here only has the dashboard.
 	grafana := httptest.NewServer(&testutil.FakeGrafana{OrgID: 1, Dashboards: map[string]string{links.DashboardUID: "/d/detective/detective"}})
 	defer grafana.Close()

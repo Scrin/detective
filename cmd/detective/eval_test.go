@@ -106,7 +106,7 @@ func TestEval(t *testing.T) {
 	}
 	st.Close()
 	cfgPath := filepath.Join(dir, "detective.yaml")
-	writeFile(t, cfgPath, fmt.Sprintf("store: { url: %q }\nllm: { base_url: %s/v1, model: a, requests_per_minute: 0, features: { tools: native, response_format: json_schema } }\n", sc.URL, srv.URL))
+	writeFile(t, cfgPath, fmt.Sprintf("store: { url: %q }\nllm: { base_url: %s/v1, model: a, requests_per_minute: 0, features: { tools: native, response_format: json_schema }, currency: EUR, prices: { a: { input: 1, output: 2 } } }\n", sc.URL, srv.URL))
 	variants := filepath.Join(dir, "variants.yaml")
 	writeFile(t, variants, "variants:\n  - name: careful\n  - model: b\n")
 
@@ -118,8 +118,9 @@ func TestEval(t *testing.T) {
 	// The labelled cases only: careful notifies the useful one and not the noise; b notifies both.
 	for _, want := range []string{
 		"Judged 2 cases (1 useful, 1 noise, 0 wrong cause, 0 without feedback) from the stored evidence, judged again, 2 runs each.",
-		"careful 2 of 2 0 of 2 100% 0 of 2 0 4400",
-		"b 2 of 2 2 of 2 50% 0 of 2 0 4400",
+		// careful's model a has a price: 1,000 prompt and 100 completion tokens at 1 and 2 a million, four times; b's none.
+		"careful 2 of 2 0 of 2 100% 0 of 2 0 4400 0.0048 EUR (0.0012 a triage)",
+		"b 2 of 2 2 of 2 50% 0 of 2 0 4400 -",
 		"noise anomaly/warning! expected/info expected/info anomaly/warning! anomaly/warning! logs anomaly",
 	} {
 		if !strings.Contains(got, want) {
