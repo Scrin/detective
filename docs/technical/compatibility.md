@@ -2,7 +2,8 @@
 
 What Detective reads and writes, which of it is optional, and what CI tests against. `detective check` tries every
 configured connection and probes the optional features, so it's the quickest way to see what works with your stack.
-It also reports Loki's patterns and Tempo's TraceQL metrics, which Detective doesn't need.
+It also reports Loki's patterns and Tempo's TraceQL metrics: Detective uses neither, but they tell you what the stack
+offers.
 
 Only the metrics store and PostgreSQL are required. Each of the others adds something: Loki the log signals, Tempo the
 trace tools, Grafana annotations and links, Alertmanager notifications, the LLM triage.
@@ -28,5 +29,6 @@ Every connection takes Prometheus's `http_config`: Basic auth, Bearer tokens, mT
 `grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one container), fed by `detective inject`'s synthetic shop,
 where the injected faults must be found. The image is built for amd64 and arm64.
 
-**Other stores:** other metrics stores with Prometheus's query API, and other OpenAI-compatible LLM servers, may work;
-they aren't tested.
+**What's been run:** besides CI's Prometheus, Detective runs daily against Mimir, and with hosted open-weight models
+(Qwen and GLM) behind OpenAI-compatible APIs. Other metrics stores with Prometheus's query API, such as Thanos or
+Cortex, and other OpenAI-compatible LLM servers, may work; they haven't been run.

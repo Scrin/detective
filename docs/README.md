@@ -1,12 +1,18 @@
 # Detective's documentation
 
 Start with the [README](../README.md) for what Detective is, then the [quickstart](quickstart.md) to run it. The rest
-is in two layers.
+is in two layers. Not an engineer? Start with the introduction below.
 
 ## The introduction
 
-For anyone: what Detective is, what it does and what it needs, in plain words. _Coming next; until then, the README
-and the quickstart._
+For anyone, technical or not: what Detective is, what it does and what it needs, in plain words.
+
+- [What Detective is](introduction/what-detective-is.md): the problem it solves, and what it isn't
+- [How it works](introduction/how-it-works.md): the five steps, from the first clue to telling people
+- [A finding, explained](introduction/a-finding-explained.md): one made-up case, followed from start to end
+- [What it needs](introduction/what-it-needs.md): what it connects to, what it costs, what the AI model sees
+- [Glossary](introduction/glossary.md): the words Detective uses
+- [Questions people ask](introduction/faq.md)
 
 ## The technical documentation
 

@@ -4,7 +4,8 @@ The model proposes, code disposes: every verdict is checked against the evidence
 finding never says more than the evidence holds, whatever the model wrote.
 
 - **Causes must cite real evidence,** quote it verbatim and get its numbers right, or they're dropped. A quote,
-  number or time cited from the wrong item gains the item that holds it.
+  number or time that's real but cited from the wrong item of the evidence is kept, and the cause cites the item that
+  holds it as well.
 - **`critical` needs deterministic evidence,** such as a full disk; the LLM's judgement alone stops at `warning`
   ([`notify.alertmanager.llm_max_severity`](configuration.md#notify)).
 - **Low-confidence findings are stored, not notified.**

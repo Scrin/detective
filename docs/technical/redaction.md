@@ -28,8 +28,9 @@ apply to all text the LLM sees too.
   scheme stay.
 - **Your own patterns:** `mask_patterns`, such as a customer ID.
 - **Labels' values:** `mask_labels`, such as a home automation entity's `friendly_name`, in the jobs you name or
-  every job's: beside the label's name, in the forms selectors, lists of labels, JSON and log lines write them; and,
-  once Detective has seen them in its series, anywhere in the text, unless a value is a single plain word.
+  every job's. A value is masked wherever its label's name is written beside it, as in a selector, JSON or a log line's
+  fields. Once Detective has seen the value in its series, it's masked anywhere in the text too, unless it's a single
+  plain word, which could be an ordinary one.
 
 A placeholder is the same for the same value for as long as Detective runs, so triage can still see that two lines
 are about the same address, and it's keyed with a random key, so it can't be reversed by hashing guesses.

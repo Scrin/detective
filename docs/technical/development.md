@@ -51,6 +51,10 @@ go run ./internal/tools/notices # the Go modules' notices, in front of the web U
 go build -tags embed ./cmd/detective
 ```
 
+The third-party notices, `third-party-notices.txt`, are built in two parts: `npm run build` writes the web UI's
+packages, and `go run ./internal/tools/notices` puts Go itself and the Go modules in front of them before
+`go build -tags embed`. The web UI serves the file, and the image carries it beside the licence.
+
 ## Conventions
 
 [`CLAUDE.md`](../../CLAUDE.md) holds the conventions, written for coding agents and meant for people too;

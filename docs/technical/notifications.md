@@ -36,8 +36,11 @@ routing uses, and `extra_labels` adds labels of your own, such as `source: detec
 
 ## Grafana annotations
 
-Each candidate and its finding show as an annotation on Grafana's dashboards, tagged so they can be filtered
-([`notify.grafana_annotations`](configuration.md#notify)). Annotations need a Grafana token that can write them.
+Each candidate and its finding are written as an annotation in Grafana, tagged `detective`
+([`notify.grafana_annotations`](configuration.md#notify)). They belong to the organisation, not to one dashboard, so a
+dashboard shows them once it has an annotation query for them: in the dashboard's settings, under Annotations, add
+one with the Grafana datasource, filtered by tags, with the tag `detective`. Annotations need a Grafana token that can
+write them.
 
 ## Feedback
 

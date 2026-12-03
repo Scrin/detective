@@ -15,7 +15,9 @@ docker compose -f deploy/dev/compose.yaml up --build
 ```
 
 This runs `grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one container), a synthetic shop that sends
-logs, metrics and traces with a fault every half hour, and Detective watching it. Grafana is at
+logs, metrics and traces with a fault every half hour, and Detective watching it. `--build` builds Detective and its
+web UI from the clone, which takes a few minutes the first time; the first fault comes within half an hour, and its
+candidate a few minutes later. `docker compose -f deploy/dev/compose.yaml down -v` removes it all. Grafana is at
 <http://localhost:3000> (admin/admin) and Detective's web UI at <http://localhost:8080>. Without an LLM, Detective
 shows what it detects as candidates; to see triage too, uncomment the `llm` block in
 [`deploy/dev/detective.yaml`](../deploy/dev/detective.yaml), point it at an endpoint, put its key in
@@ -23,9 +25,9 @@ shows what it detects as candidates; to see triage too, uncomment the `llm` bloc
 
 ## 1. What you need
 
-- **A metrics store with history**, with a Prometheus-compatible query API: Mimir, Thanos, Cortex or a Prometheus
-  that keeps its data. Detective learns what's usual from the store's own history, two weeks by default, so it has
-  nothing to learn before it starts. A Prometheus that keeps only hours isn't enough; with less than two weeks, set
+- **A metrics store with history**, with a Prometheus-compatible query API: Prometheus or Mimir (other stores with
+  the same API, such as Thanos or Cortex, may work, but haven't been run). Detective learns what's usual from the
+  store's own history, two weeks by default, so it detects from the start. A Prometheus that keeps only hours isn't enough; with less than two weeks, set
   `detect.baseline_days` to what you have.
 - **Optional, each adding something:**
   - Loki: log scopes, with log volume, new error messages and known failure signatures;
@@ -91,6 +93,7 @@ services:
       - ./secrets:/run/secrets:ro
     ports:
       - "127.0.0.1:8080:8080" # this machine only, until server.auth protects it (step 8)
+    depends_on: [postgres]
 
   postgres:
     image: postgres:18.7
@@ -138,7 +141,8 @@ entities:
 
 ## 5. Logs, traces and Grafana
 
-Logs are analysed only for the scopes you list, so you choose what Detective reads, and what it may send to the LLM:
+Logs are analysed only for the log scopes you list (`scopes`, not to be confused with an entity's scope), so you
+choose what Detective reads, and what it may send to the LLM:
 
 ```yaml
 sources:
@@ -177,8 +181,8 @@ redact:
   mask: [ip, email] # replaced with placeholders before anything reaches the LLM
 ```
 
-Secrets are always masked; `redact` hides people's addresses too, in log lines, metric labels and trace attributes
-alike. Add `url` if your logs carry links people share, and `mask_patterns` for identifiers of your own, such as
+The secrets Detective recognises are always masked; `redact` masks IP and email addresses too, in log lines, metric
+labels and trace attributes alike. Add `url` if your logs carry links people share, and `mask_patterns` for identifiers of your own, such as
 customer numbers.
 
 Then ask the endpoint what it supports:
@@ -211,14 +215,7 @@ is usual. If one signal makes most of them, skip it (`detect.disable`) or replac
 
 ## 8. Run it in shadow mode
 
-```sh
-docker compose up -d
-```
-
-Shadow mode is the default: findings are stored and annotated in Grafana, and nothing goes to Alertmanager. The
-first start reads two weeks of history, which takes a few minutes; later starts read only what's new.
-
-Turn the web UI on to review what it finds:
+Turn the web UI on, to review what it finds:
 
 ```yaml
 server:
@@ -228,8 +225,20 @@ server:
 ```
 
 Anyone who reaches the UI can read findings, evidence included, so protect it unless it's on a trusted network. The
-[web UI's page](technical/web-ui.md#authentication) has the options. With the credential set, publish the port beyond this
-machine (`"8080:8080"`) for the people who review findings and for a Prometheus elsewhere that scrapes `/metrics`.
+[web UI's page](technical/web-ui.md#authentication) has the options. With the credential set, publish the port beyond
+this machine (`"8080:8080"`) for the people who review findings and for a Prometheus elsewhere that scrapes
+`/metrics`. Then start it:
+
+```sh
+docker compose up -d
+```
+
+Shadow mode is the default: findings are stored and annotated in Grafana, and nothing goes to Alertmanager. The
+first start reads two weeks of history, which takes a few minutes; later starts read only what's new. Detective reads
+its configuration when it starts, so after changing it, `docker compose restart detective`.
+
+Detective's annotations belong to the Grafana organisation, not to one dashboard. To see them on a dashboard, add an
+annotation query in its settings: the Grafana datasource, filtered by tags, with the tag `detective`.
 
 Watch Detective itself: scrape `/metrics`, load
 [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import
@@ -245,7 +254,8 @@ would notify, and how many of those were useful.
 
 ## 10. Turn notifications on
 
-When the overview looks right to you, add your Alertmanagers and leave shadow mode:
+When the overview looks right to you, add your Alertmanagers and leave shadow mode, then restart Detective
+(`docker compose restart detective`) to read the changed configuration:
 
 ```yaml
 alertmanagers: # every member of the cluster

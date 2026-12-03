@@ -6,25 +6,25 @@ sees the whole of it once instead of each clue alone.
 
 ## Candidates
 
-Candidates group signals on the same workload, host or group, and say when the same thing happened at this time on
-earlier days. The [`entities`](configuration.md#entities) section says which labels name a workload, a host and a
-group; `detective discover` suggests it.
+Candidates group signals on the same workload, scope (a host or cluster) or group, and say when the same thing
+happened at this time on earlier days. The [`entities`](configuration.md#entities) section says which labels name a
+workload, a scope and a group; `detective discover` suggests it.
 
 - **Signals related only by their host,** such as two containers' problems on one machine, join only when they start
   within 10 minutes of each other, so unrelated problems on a busy host don't share a candidate.
 - **Evidence that only joins,** such as the learned models' signals, draws nothing else in.
-- **A signal without a host,** such as a trace service, brings no other host into its candidate; it joins the same
-  workload on a host only when they start within half an hour of each other, as it names that workload on every
-  host.
+- **A signal without a host,** such as a trace service's latency, is about a workload that may run on several hosts. It
+  brings no host into its candidate, and joins a candidate of the same workload on one host only when the two start
+  within half an hour of each other.
 - **Changes,** such as a restart or a deploy just before, are attached to the candidate they precede
   ([Detection](detection.md#changes)).
 
 ## Judged again, and sealed
 
 When signals it didn't have join a candidate after its verdict, it's judged again
-([Triage](triage.md#judged-again)). After the fourth judgement again, the candidate is sealed: a signal that would
-join it opens a candidate of its own, which is judged, and only the candidate's own signals still come back to it,
-such as after a restart.
+([Triage](triage.md#judged-again)). After its fourth judgement, the first and three more, the candidate is sealed:
+a signal that would join it opens a candidate of its own, which is judged, and only the candidate's own signals still
+come back to it, such as after a restart.
 
 ## Restarts
 

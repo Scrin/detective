@@ -30,8 +30,9 @@ before it goes live.
 
 ## When
 
-A candidate is judged 3 minutes after it opens, later while signals keep joining it (3 minutes after the last, at
-most 15 minutes after it opened), and at once when it's critical.
+A candidate is judged 3 minutes after it opens, so the signals of one problem arrive together; later while signals
+keep joining it (3 minutes after the last, at most 15 minutes after it opened), unless it's critical, which waits no
+longer than the first 3 minutes.
 
 ## Judged again
 
@@ -40,8 +41,9 @@ harmless one isn't lost in it.
 
 - The pack says which signals joined since and the feedback the earlier judgement got, but not its verdict, so the
   new one stands on the evidence.
-- A candidate is judged again at most every 30 minutes, at once for a critical signal, and four times in all.
-- After the fourth, the candidate is sealed: a signal that would join it opens a candidate of its own, which is
+- A candidate is judged again at most every 30 minutes, at once when a critical signal joins, and three times at most:
+  four judgements in all.
+- After the fourth judgement, the candidate is sealed: a signal that would join it opens a candidate of its own, which is
   judged, and only the candidate's own signals still come back to it, such as after a restart.
 - The finding keeps its ID; its earlier judgements, each with its own feedback, show on its page, and
   `detective_rejudgements_total` counts them.
@@ -59,7 +61,7 @@ Every LLM request is counted in `detective_llm_requests_total` and its tokens in
 ([metrics](metrics.md)); the dashboard shows them a day.
 
 - **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default).
-- **A candidate** is judged once, and again up to four times when new signals join it.
+- **A candidate** is judged once, and again up to three times when new signals join it.
 - **Classification** is one request for each batch of new templates; there are many in the first days, few after.
 - **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.
 

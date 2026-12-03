@@ -48,9 +48,10 @@ findings), and the tokens and time it took; then every case's answers side by si
   models.
 - **`-live`** triages each case again as it looked when the live loop triaged it: today's evidence, and tools that see
   nothing later. It reads the stack as `backtest -triage` does, and also measures how well a model uses the tools.
-  Both rebuild Detective's own requests and starts from the metrics it exports about itself, so the evidence of its
-  own load is there as it was live; that needs Detective's `/metrics` scraped into the metrics store, and without it a
-  WARN says the replays go without.
+- **Detective's own load:** live triage sees Detective's own recent requests and restarts, so its load isn't taken for
+  a problem. `-live` and `backtest -triage` rebuild that evidence from the metrics Detective exports about itself, so
+  it's there as it was live; that needs Detective's `/metrics` scraped into the metrics store, and without it a WARN
+  says the replays go without.
 - **`-runs N`** judges each case N times. Models answer the same question differently from one time to the next; the
   unsteady column counts the cases whose answers disagreed on notifying.
 - **`-parallel N`** lets N variants judge at once, each still one case at a time and at its own

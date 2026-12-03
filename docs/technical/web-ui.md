@@ -56,7 +56,7 @@ sources:
     url: http://grafana:3000             # where Detective reaches Grafana's API
     links:
       url: https://grafana.example.com   # where browsers reach it; default: url
-      org_id: 2                          # the org links open in; default: org_id
+      org_id: 2                          # the org links open in; default: the org of Detective's token
       datasource_uids: { prometheus: prom-uid, loki: loki-uid, tempo: tempo-uid }
 ```
 

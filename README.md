@@ -1,26 +1,29 @@
 # Detective
 
-Detective watches an LGTM stack (Loki, Grafana, Tempo, and Prometheus or Mimir) and reports the few anomalies that
-matter, each backed by checked evidence. Cheap statistical detectors find the clues, an LLM judges them, and code
-verifies the LLM's claims before anything is notified through Alertmanager or Grafana annotations.
+Detective watches an LGTM stack (Loki, Grafana, Tempo, and Prometheus or Mimir) and aims to report only the anomalies
+that matter, each backed by checked evidence. Cheap statistical detectors find the clues, an LLM (the AI model) judges
+them, and code verifies the LLM's claims before anything is notified through Alertmanager or Grafana annotations.
 
 It's self-hosted: one static binary in a slim multi-arch image, one YAML file, a PostgreSQL database for its store,
 and any OpenAI-compatible LLM endpoint.
+
+**New to this?** [What Detective is](docs/introduction/what-detective-is.md) explains it in plain words, without the
+monitoring jargon.
 
 ## What it does
 
 - **Detects:** a shipped catalogue of PromQL for common exporters, and the log scopes you choose, feed detectors of
   deviations from the usual range at this time of day, level shifts, disks and memory filling, absences, crash loops,
-  new or surging error messages and known failure signatures. Baselines come from your metrics store's history, so
-  there's no learning period. [Detection](docs/technical/detection.md)
+  new or surging error messages and known failure signatures. Baselines come from your metrics store's history, so it
+  detects from the first day. [Detection](docs/technical/detection.md)
 - **Correlates:** the signals of one problem become one candidate, with the restarts and deploys before it, and
   whether it happened at this time on earlier days. [Correlation](docs/technical/correlation.md)
 - **Triages:** an LLM judges each candidate from an evidence pack that code builds and redacts, with a few read-only
   queries of its own, and gives a verdict, a severity and the causes. [Triage](docs/technical/triage.md)
 - **Verifies:** code checks every cause against the evidence, quotes and numbers included, and only deterministic
   evidence makes a finding critical. [Verification](docs/technical/verification.md)
-- **Notifies and learns from feedback:** findings go to Alertmanager (after a shadow mode, by default) and Grafana;
-  people mark them useful or noise, which later triage sees and which suggests rules to hold noise back.
+- **Notifies and learns from feedback:** findings go to Grafana as annotations and, once you turn its shadow mode off,
+  to Alertmanager; people mark them useful or noise, which later triage sees and which suggests rules to hold noise back.
   [Notifications and feedback](docs/technical/notifications.md)
 - **Learned models (experimental):** with Prometheus's `remote_write`, a ring of small models of every series you
   send, after Netdata's machine learning, with live displays of them at work.
@@ -29,7 +32,7 @@ and any OpenAI-compatible LLM endpoint.
 ## What you see
 
 A finding is an alert like any other in your Alertmanager routes, with a title, the causes and links to the evidence,
-and an annotation on your Grafana dashboards. The web UI lists findings and candidates for review and feedback, shows
+and an annotation in Grafana, on the dashboards you show Detective's annotations on. The web UI lists findings and candidates for review and feedback, shows
 how well Detective has been judging, and says what's wrong with Detective itself, if anything.
 
 ## Status
@@ -64,6 +67,10 @@ through a backtest and shadow mode, to notifications.
 ## Documentation
 
 - [The documentation](docs/README.md): its map.
+- **The introduction, for anyone:** [what Detective is](docs/introduction/what-detective-is.md),
+  [how it works](docs/introduction/how-it-works.md), [a finding, explained](docs/introduction/a-finding-explained.md),
+  [what it needs](docs/introduction/what-it-needs.md), the [glossary](docs/introduction/glossary.md) and the
+  [FAQ](docs/introduction/faq.md).
 - **How it works:** [architecture](docs/technical/architecture.md), [detection](docs/technical/detection.md),
   [correlation](docs/technical/correlation.md), [triage](docs/technical/triage.md),
   [verification](docs/technical/verification.md), [notifications](docs/technical/notifications.md),
@@ -75,9 +82,9 @@ through a backtest and shadow mode, to notifications.
 
 ## Security and privacy
 
-The LLM sees the evidence Detective sends it, redacted first: secrets are always masked, and addresses, emails, links
-and the values of labels you name are masked when you turn that on; without it, personal data in your logs and labels
-reaches the LLM. [Redaction](docs/technical/redaction.md) says what's sent and what's masked. Without `server.auth`,
+The LLM sees the evidence Detective sends it, redacted first: the secrets it recognises are always masked, and IP
+addresses, emails, links and the values of labels you name are masked when you turn that on; without it, personal
+data in your logs and labels reaches the LLM. [Redaction](docs/technical/redaction.md) says what's sent and what's masked. Without `server.auth`,
 Detective trusts everyone who can reach its port: [`SECURITY.md`](SECURITY.md) says how to run it safely and how to
 report a vulnerability.
 
@@ -95,7 +102,5 @@ without even the implied warranty of merchantability or fitness for a particular
 for the full text.
 
 It is built with Go, Go modules and, in its web UI, npm packages under their own permissive licences. Their licence and
-notice files are collected into `third-party-notices.txt`: the web UI serves it at
-`/third-party-notices.txt`, linked from its footer, and the image carries it in `/usr/share/doc/detective/` beside
-the licence. `npm run build` writes the web UI's part, and `go run ./internal/tools/notices` puts Go itself and the Go
-modules in front of it before `go build -tags embed`.
+notice files are collected into `third-party-notices.txt`: the web UI serves it at `/third-party-notices.txt`, linked
+from its footer, and the image carries it in `/usr/share/doc/detective/` beside the licence.

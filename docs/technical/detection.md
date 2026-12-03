@@ -16,14 +16,14 @@ pipeline's own metrics) feeds six detectors:
 - crash loops;
 - pipeline health, including remote-write lag.
 
-Baselines come from the metrics store's own history, so there's no learning period. A signal whose metric has no
+Baselines come from the metrics store's own history, so detection works from the first day. A signal whose metric has no
 series is skipped, and checked again every 10 minutes; [`detect.disable`](configuration.md#detect) turns one off, and
 [`custom_signals`](configuration.md#custom_signals) adds your own, in PromQL or LogQL, or replaces a shipped one. The
 configuration reference lists [the shipped signals](configuration.md#the-shipped-signals).
 
 ## Logs
 
-For the [scopes](configuration.md#scopes) you list:
+For the [log scopes](configuration.md#scopes) you list:
 
 - volume per entity, through the same detectors;
 - a template miner (Drain) that flags error messages never seen before and error templates far above their usual rate;
