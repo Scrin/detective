@@ -10,8 +10,9 @@ so it runs with a read-only root, no volume, no capabilities and no privilege es
 file has it; CI runs every image that way. Secret files must be readable by that UID; for files only you can read,
 such as a `0600` key, run it as your own user (`--user "$(id -u):$(id -g)"`, or `user:` in Compose).
 
-Images are tagged by release (`v0.2.0`), by release line (`0.2`), by commit (`sha-…`) and `edge` for the newest commit
-on `master`. Run a release or a release line; `edge` is for trying what's next.
+Images are tagged by release (`v0.2.0`), by release line (`0.2`) and by commit (`sha-…`); `rc` is the newest commit on
+`main`, the next release's candidate, and `edge` the newest on `dev`, where development happens. Run a release or a
+release line; `rc` and `edge` are for trying what's next.
 
 ## The store
 

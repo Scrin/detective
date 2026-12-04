@@ -20,6 +20,8 @@ npm run build                # into internal/webui/dist, for go build -tags embe
 
 CI (.github/workflows/ci.yml) runs the same commands, so passing them locally predicts CI. Images are built in CI only; there is no Docker in the dev container.
 
+Branches: work goes on `dev`, which CI builds as the `edge` image. `main`, the default branch, holds the releases: it's fast-forwarded to a tested `dev` commit, never merged into, CI builds it as `rc`, and a `v*` tag on it makes the release. A fix to the candidate or a release goes on `main`, then `main` is merged into `dev`.
+
 ## Layout
 
 - `cmd/detective`: the CLI, one file per subcommand.

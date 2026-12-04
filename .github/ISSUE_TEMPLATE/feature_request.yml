@@ -4,7 +4,7 @@ labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: For a larger change you'd like to make yourself, open this first to talk about the approach, as [CONTRIBUTING.md](https://github.com/Scrin/detective/blob/master/CONTRIBUTING.md) says.
+      value: For a larger change you'd like to make yourself, open this first to talk about the approach, as [CONTRIBUTING.md](https://github.com/Scrin/detective/blob/main/CONTRIBUTING.md) says.
   - type: textarea
     id: problem
     attributes:

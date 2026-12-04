@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. A security issue goes through the Security tab's **Report a vulnerability**, not here: see [SECURITY.md](https://github.com/Scrin/detective/blob/master/SECURITY.md).
+        Thanks for reporting. A security issue goes through the Security tab's **Report a vulnerability**, not here: see [SECURITY.md](https://github.com/Scrin/detective/blob/main/SECURITY.md).
 
         Remove secrets, host names and people's names from everything you paste.
   - type: input

@@ -44,6 +44,9 @@ often missed:
 
 Keep a change to one thing, with tests. The commit message says what changed and why, in plain words.
 
+Open the pull request against `dev`, where development happens. `main` holds the releases and the next one's
+candidate; only a fix to those goes against `main`.
+
 ## Sign-off and licence
 
 Detective is licensed under the GNU General Public License, version 3 or later. By contributing, you agree that
