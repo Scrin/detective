@@ -40,6 +40,8 @@ often missed:
   over real history; a changed prompt gets a new version.
 - **A decision gets a counter**, and every metric a row in `docs/technical/metrics.md`; an API change updates its golden file,
   `web/src/api/types.ts` and the views that show it.
+- **The docs in the same change:** a change updates the pages that describe it; `CLAUDE.md`'s Documentation section
+  maps the code to them.
 - **British spelling** in comments and user-facing text, and error text that says what failed and what to change.
 
 Keep a change to one thing, with tests. The commit message says what changed and why, in plain words.

@@ -34,6 +34,11 @@ A candidate is judged 3 minutes after it opens, so the signals of one problem ar
 keep joining it (3 minutes after the last, at most 15 minutes after it opened), unless it's critical, which waits no
 longer than the first 3 minutes.
 
+A triage that fails, such as when the LLM is down, is tried again every 5 minutes. A critical candidate notifies
+without a verdict after half an hour ([untriaged](notifications.md#alertmanager)); after 6 hours, triage is given up
+(ERROR `triage given up`), and a candidate without an earlier judgement gets a finding of its own marked
+`untriaged`, at `info`.
+
 ## Judged again
 
 When signals it didn't have join a candidate after its verdict, it's judged again, so a new problem next to a

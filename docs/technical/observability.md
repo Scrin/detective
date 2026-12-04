@@ -5,17 +5,33 @@ same stack it watches.
 
 ## Metrics, alert rules and the dashboard
 
-Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](../../deploy/prometheus/detective-rules.yaml):
-it alerts when Detective
+Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](../../deploy/prometheus/detective-rules.yaml).
+Its rules, by job and instance:
 
-- stops evaluating, its queries fail, or its log reads or the classification of new log messages fall behind;
-- its LLM requests all fail, the provider's spending limit is reached, or triage falls behind;
-- can't write its store or send notifications, or Grafana turns its annotations away;
-- nears its memory limit;
-- logs errors, someone guesses its password, or it's asked for by a name that isn't its own;
-- holds findings back at the daily cap;
-- or, with `metricml`, when the learned models take no pushed samples, are slow, can't read new series' history or
-  hit their own daily cap.
+| Rule | Severity | Fires when |
+|---|---|---|
+| `DetectiveStalled` | warning | No evaluation has finished for 10 minutes, or none since a start half an hour ago |
+| `DetectiveQueriesFailing` | warning | More than 10 evaluations in 30 minutes had a query fail |
+| `DetectiveLogsBehind` | warning | A scope's log reads are more than 15 minutes behind |
+| `DetectiveClassificationBehind` | info | A new log template has waited more than an hour for the classifier |
+| `DetectiveLLMFailing` | warning | More than 5 LLM requests failed in an hour, and none succeeded |
+| `DetectiveLLMSpendLimit` | warning | The provider said its spending limit or credit is spent |
+| `DetectiveTriageBehind` | warning | A candidate has waited more than half an hour past its time for triage |
+| `DetectiveStoreFailing` | warning | A store read or write failed in the last 30 minutes |
+| `DetectiveNotificationsFailing` | warning | A notification has been unsent for 30 minutes |
+| `DetectiveAnnotationsOff` | warning | Grafana refused the annotations credential, so annotations are off |
+| `DetectiveMemoryNearlyFull` | warning | The heap left after a collection is over 80% of the memory limit |
+| `DetectiveErrorsLogged` | warning | Detective logged an ERROR or CRITICAL line |
+| `DetectiveAuthGuessing` | warning | Wrong credentials keep coming, more than one every 5 seconds |
+| `DetectiveUnknownHost` | warning | A request came for a name that isn't Detective's own, without `server.auth` |
+| `DetectiveDailyCapHit` | info | A finding was held back at `notify.alertmanager.max_per_day` in the last day |
+| `DetectiveMetricMLPushSilent` | warning | With `metricml`, no pushed sample was taken for 10 minutes |
+| `DetectiveMetricMLSlow` | warning | With `metricml`, the models took more than 30 seconds an evaluation |
+| `DetectiveMetricMLBackfillFailing` | warning | With `metricml`, reads of new series' history fail and none succeed |
+| `DetectiveMetricMLCapHit` | info | With `metricml`, a signal was held back at `metricml.max_candidates_per_day` in the last day |
+
+Most wait a few minutes (`for`) before firing. Detective being down altogether is for your usual `up == 0` rule on
+its scrape target.
 
 The [metrics reference](metrics.md) describes every metric: its labels, their values and what a change in it means.
 [`deploy/grafana/detective.json`](../../deploy/grafana/detective.json) is a dashboard of the same metrics: the funnel

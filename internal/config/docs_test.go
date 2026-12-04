@@ -131,6 +131,119 @@ func TestMetricsDocumented(t *testing.T) {
 	}
 }
 
+// TestDocsNameEveryPart fails when a page that names the parts of something misses one the code or the shipped
+// files have: an alert rule, a command, an API route, a package, or a kind of the Status page's problems. Each is
+// read from where it's defined, as TestMetricsDocumented reads the metrics, so a new one can't go undocumented.
+func TestDocsNameEveryPart(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile("../../" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	// source is the non-test Go files of a directory, one after another.
+	source := func(dir string) string {
+		t.Helper()
+		var b strings.Builder
+		matches, err := filepath.Glob("../../" + dir + "/*.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range matches {
+			if !strings.HasSuffix(m, "_test.go") {
+				src, err := os.ReadFile(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.Write(src)
+			}
+		}
+		return b.String()
+	}
+	submatches := func(re, text string) []string {
+		var out []string
+		for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(text, -1) {
+			out = append(out, strings.Join(m[1:], " "))
+		}
+		return out
+	}
+	var packages []string
+	entries, err := os.ReadDir("../../internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			packages = append(packages, e.Name())
+		}
+	}
+	var routes []string
+	for _, r := range submatches(`mux\.Handle(?:Func)?\("([A-Z]+) (/[^"]*)"`, source("internal/server")) {
+		// The catch-alls: the web UI, and a 404 for unknown API paths.
+		if r != "GET /" && r != "GET /api/" {
+			routes = append(routes, r)
+		}
+	}
+	for _, c := range []struct {
+		what  string
+		names []string
+		min   int
+		docs  []string
+		// written is how the page writes a name.
+		written func(name string) string
+	}{
+		{
+			what:    "alert rule",
+			names:   submatches(`(?m)^\s*- alert: (\w+)`, read("deploy/prometheus/detective-rules.yaml")),
+			min:     15,
+			docs:    []string{"docs/technical/observability.md"},
+			written: func(n string) string { return "| `" + n + "` |" },
+		},
+		{
+			what:    "command",
+			names:   submatches(`\{"([a-z]+)", "`, read("cmd/detective/main.go")),
+			min:     10,
+			docs:    []string{"docs/technical/cli.md"},
+			written: func(n string) string { return "| `detective " + n },
+		},
+		{
+			what:    "API route",
+			names:   routes,
+			min:     20,
+			docs:    []string{"docs/technical/api.md"},
+			written: func(n string) string { return "| `" + n + "` |" },
+		},
+		{
+			what:    "package",
+			names:   packages,
+			min:     25,
+			docs:    []string{"docs/technical/architecture.md", "CLAUDE.md"},
+			written: func(n string) string { return "`internal/" + n },
+		},
+		{
+			what:    "Status page problem",
+			names:   submatches(`Problem\w+\s*=\s*"([a-z_]+)"`, source("internal/runner")),
+			min:     10,
+			docs:    []string{"docs/technical/web-ui.md"},
+			written: func(n string) string { return "| `" + n + "` |" },
+		},
+	} {
+		if len(c.names) < c.min {
+			t.Errorf("found %d of the %ss, %v: the scan must have missed some", len(c.names), c.what, c.names)
+		}
+		for _, doc := range c.docs {
+			text := read(doc)
+			for _, n := range c.names {
+				if !strings.Contains(text, c.written(n)) {
+					t.Errorf("%s doesn't name the %s %s", doc, c.what, n)
+				}
+			}
+		}
+	}
+}
+
 // Markdown, as the link check reads it: a link's target; a fenced code block's fence; inline code; a heading.
 var (
 	mdLinkRE    = regexp.MustCompile(`\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
@@ -143,26 +256,7 @@ var (
 // GitHub makes a heading's anchor, so moving or renaming a page or a section can't leave links dangling.
 func TestDocsLinks(t *testing.T) {
 	const root = "../.."
-	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".scratch", "node_modules", "dist", "testdata":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(path, ".md") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	files := markdownFiles(t, root)
 	anchors := map[string]map[string]bool{}
 	anchorsOf := func(path string) map[string]bool {
 		if a, ok := anchors[path]; ok {
@@ -212,6 +306,33 @@ func TestDocsLinks(t *testing.T) {
 	if checked < 100 {
 		t.Errorf("checked %d links: the walk missed the docs", checked)
 	}
+}
+
+// markdownFiles lists the repository's markdown files under root, leaving out what isn't the repository's own
+// writing: dependencies, builds, test data and the scratch directory.
+func markdownFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".scratch", "node_modules", "dist", "testdata":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".md") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // proseLines returns a markdown file's lines outside fenced code blocks.

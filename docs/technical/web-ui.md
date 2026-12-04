@@ -36,6 +36,31 @@ default; `server.web_ui: true` turns it on.
 - **Metric ML** and **`/showcase`:** with `metricml.enabled`, the learned models and their live displays
   ([Learned models](learned-models.md#the-metric-ml-page)).
 
+### The Status page's problems
+
+Each problem says what's wrong in plain words, with what to do and the metric to graph; `GET /api/status` gives them
+with their `kind`, worst first.
+
+| Kind | When |
+|---|---|
+| `stalled` | Evaluations have stopped, usually for a source Detective can't reach |
+| `store_failing` | Store reads or writes failed in the last 30 minutes: what isn't saved is lost at the next restart |
+| `reads_failing` | Reads for a signal, a scope's logs or Grafana's annotations fail, so what they cover sees nothing |
+| `llm_spend_limit` | The LLM provider says its spending limit or credit is spent ([triage](triage.md#a-spent-spending-limit)) |
+| `llm_failing` | LLM requests fail |
+| `triage_behind` | A candidate has waited half an hour past its time for triage |
+| `notifications_unsent` | Notifications couldn't be sent to Alertmanager, and are tried again each evaluation |
+| `annotations_unwritten` | Grafana didn't take the latest write of some annotations, which are tried again for an hour |
+| `annotations_off` | Grafana refused the annotations credential, so annotations are off until a restart |
+| `classification_behind` | A new log template has waited an hour for the classifier |
+| `signal_skipped` | A signal is skipped because the check for its metric failed, or a custom signal because its `requires` has no series |
+| `plain_credential` | A credential goes over plain HTTP to a host that may be beyond your network |
+| `memory_high` | The heap left after a collection is over 80% of the memory limit ([memory](operations.md#memory)) |
+| `metricml_slow` | The learned models took more than half the evaluation interval, ten evaluations in a row |
+| `metricml_push_silent` | The learned models have taken no pushed sample for 5 minutes |
+| `metricml_backfill_failing` | Reads of new series' history fail |
+| `metricml_backfill_behind` | A new series has waited for its history an hour longer than the backfill's pace accounts for |
+
 ## Serving it
 
 `server.web_ui: true` turns it on, at the root of Detective's address: `/metrics` stays the metrics, `/api/` the API,

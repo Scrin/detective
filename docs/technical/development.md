@@ -30,8 +30,13 @@ go tool actionlint            # after editing .github/workflows
 ```
 
 The tests in `internal/config` also check the docs: the configuration reference must describe every setting and
-shipped signal, the metrics reference every metric and its labels, and every relative link in the markdown must lead
-to a file and a heading that exist.
+shipped signal, the metrics reference every metric and its labels, the pages that name the parts of something every
+one of them (alert rules, commands, API routes, packages, the Status page's problems), and every relative link in the
+markdown must lead to a file and a heading that exist. A change updates the docs that describe it, in the same commit;
+[`CLAUDE.md`](../../CLAUDE.md) maps the code to its pages.
+
+Links to other sites are checked once a week by the Links workflow, which runs `TestExternalLinks` with
+`DETECTIVE_TEST_EXTERNAL_LINKS=1`; it's skipped otherwise, as tests run without the network.
 
 ## The web UI
 

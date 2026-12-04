@@ -1,0 +1,27 @@
+name: Links
+
+# The documentation's links to other sites, checked once a week rather than at every commit, as they rot on their
+# own. A failed run is a link to fix: TestExternalLinks names the file and what the link answered. GitHub runs a
+# schedule on the default branch only.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Check the links to other sites
+        env:
+          DETECTIVE_TEST_EXTERNAL_LINKS: "1"
+        run: go test -count=1 -run '^TestExternalLinks$' ./internal/config
