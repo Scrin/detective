@@ -1,8 +1,9 @@
 # Learned models of metric series (experimental)
 
 The catalogue's detectors watch the metrics someone chose in advance. The learned models watch every series you send
-them: each series gets a ring of small models of how it has behaved lately, after Netdata's machine learning, and a
-series that stops behaving as it has is anomalous. They're off by default.
+them: each series gets a ring of small models of how it has behaved lately, after
+[Netdata's machine learning](https://github.com/netdata/netdata/blob/master/src/ml/README.md), and a series that stops
+behaving as it has is anomalous. They're off by default.
 
 ## What experimental means
 
@@ -16,9 +17,10 @@ what replaced it.
 
 - **[Push](#push):** Prometheus sends the series with `remote_write` as it scrapes them; every series it sends is
   modelled, up to `metricml.push.max_series`, so you choose them with `write_relabel_configs`.
-- **Models:** each series keeps a ring of small k-means models of its shape, one trained every three hours on the last
-  six, at a time of its own in the three hours so the series don't all train at once, and a check of its usual range. A sample is unusual in shape when every model finds it far from what it
-  learned, and out of range when it's outside every model's range.
+- **Models:** each series keeps a ring of small [k-means](https://en.wikipedia.org/wiki/K-means_clustering) models of
+  its shape, one trained every three hours on the last six, at a time of its own in the three hours so the series
+  don't all train at once, and a check of its usual range. A sample is unusual in shape when every model finds it far
+  from what it learned, and out of range when it's outside every model's range.
 - **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
   in a paced queue, so it's scored within minutes rather than learning for days.
 - **[Signals](#signals):** an entity's anomalous series of one metric family make a `metricml` signal, which joins
@@ -30,11 +32,13 @@ what replaced it.
 
 ## Push
 
-Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history,
-and score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
-`remote_write` to the Prometheus servers that scrape the series, pointing at Detective's server with its credential.
-Every series it sends is modelled, up to [`metricml.push.max_series`](configuration.md#metricml), so choose them there,
-with `write_relabel_configs`; leave out histograms' buckets, which the models don't use:
+Prometheus sends the samples as it scrapes them, so the models query the metrics store only for new series' history, and
+score each sample as it comes: the LED wall and the jury move with every request, every few seconds. Add a
+[`remote_write`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write) to the
+Prometheus servers that scrape the series, pointing at Detective's server with its credential. Every series it sends is
+modelled, up to [`metricml.push.max_series`](configuration.md#metricml), so choose them there, with
+[`write_relabel_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#relabel_config);
+leave out histograms' buckets, which the models don't use:
 
 ```yaml
 remote_write:
@@ -67,15 +71,18 @@ only to the Prometheus servers that send it.
   taken replica has been silent for longer than `push.failover`, the next replica to send is taken instead, and what
   that one sent in the meantime is lost, as in the metrics store's HA deduplication. Without a replica label, every
   replica's series are taken as series of their own.
-- **Failover:** make `push.failover` longer than a replica's longest silence between requests: with a scrape interval
-  of a minute, and only some series sent, that can be most of a minute. Shorter, the replicas take turns, and as they
-  scrape at different moments, a counter's rate jumps at each turn. The metrics store's own HA failover timeout, such
-  as Mimir's `ha_tracker_failover_timeout`, is a good value.
+- **Failover:** make `push.failover` longer than a replica's longest silence between requests: with a scrape interval of
+  a minute, and only some series sent, that can be most of a minute. Shorter, the replicas take turns, and as they
+  scrape at different moments, a counter's rate jumps at each turn. The metrics store's own HA failover timeout, such as
+  Mimir's
+  [`ha_tracker_failover_timeout`](https://grafana.com/docs/mimir/latest/configure/configure-high-availability-deduplication/),
+  is a good value.
 - **The cap:** a series silent for 15 minutes leaves room under `push.max_series` for another; over it, new series are
   counted (`detective_metricml_push_samples_total{result="over_cap"}`), not taken.
 - Native histograms and exemplars aren't used; metric metadata is read once at a start, to type the series.
 
-**Limits.** Requests are `remote_write` 1.0 (Prometheus's default), up to 10 MB as sent and 64 MB decoded, 100,000
+**Limits.** Requests are [`remote_write` 1.0](https://prometheus.io/docs/specs/prw/remote_write_spec/) (Prometheus's
+default), up to 10 MB as sent and 64 MB decoded, 100,000
 series with samples, 500,000 samples and 256 labels a series; a larger one gets a 413, which Prometheus doesn't send
 again: lower `max_samples_per_send` in its `queue_config`.
 
@@ -240,23 +247,24 @@ case log, and in the wall's hover card once the pointer rests on a light a momen
   ten minutes' as a line.
 - The motion is short and plays once; with the system's reduced motion setting, nothing moves but the lights.
 
-**How it's fed:** the wall and the jury come over a Server-Sent Events stream, `/api/metricml/stream`, as the models
-change: up to ten times a second, fewer when reading a frame takes long, as with very many series; after a whole
-frame, only the pixels that changed. Where the stream can't get through, or 32 are open already, they poll
-`/api/metricml/wall` and `/api/metricml/jury` every few seconds instead, and try the stream again every two minutes.
-The other pages poll `/api/metricml` and `/api/metricml/series`. All of them read the models as they stand, so nobody
-watching costs nothing; the wall's order for each way of grouping it is kept until new series come, for the 16 used
-last. A reverse proxy must not buffer the stream ([Web UI](web-ui.md#serving-it)).
+**How it's fed:** the wall and the jury come over a
+[Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) stream,
+`/api/metricml/stream`, as the models change: up to ten times a second, fewer when reading a frame takes long, as with
+very many series; after a whole frame, only the pixels that changed. Where the stream can't get through, or 32 are open
+already, they poll `/api/metricml/wall` and `/api/metricml/jury` every few seconds instead, and try the stream again
+every two minutes. The other pages poll `/api/metricml` and `/api/metricml/series`. All of them read the models as they
+stand, so nobody watching costs nothing; the wall's order for each way of grouping it is kept until new series come, for
+the 16 used last. A reverse proxy must not buffer the stream ([Web UI](web-ui.md#serving-it)).
 
 ## Replaying history
 
 `detective metricml replay` runs learned models of the series `-select` picks over history (`-from`, `-to`), as
-Netdata's ML does: a ring of small k-means models per series and a check of its usual range. It reports how often each
-job's and family's series flag, the signals a day it would raise at a few thresholds, and whether the store's labelled
-findings (or `-findings`, a file of them) and the metrics store's alerts had a signal on their host. `-rollup` compares
-several settings in one run; `-cache` keeps what it read, for reruns that query nothing. It only reads. Live,
-`detective run` runs the same models with `metricml.enabled`, on every series Prometheus's `remote_write` sends to
-`/api/v1/write`, as they're scraped.
+[Netdata's ML](https://github.com/netdata/netdata/blob/master/src/ml/README.md) does: a ring of small k-means models per
+series and a check of its usual range. It reports how often each job's and family's series flag, the signals a day it
+would raise at a few thresholds, and whether the store's labelled findings (or `-findings`, a file of them) and the
+metrics store's alerts had a signal on their host. `-rollup` compares several settings in one run; `-cache` keeps what
+it read, for reruns that query nothing. It only reads. Live, `detective run` runs the same models with
+`metricml.enabled`, on every series Prometheus's `remote_write` sends to `/api/v1/write`, as they're scraped.
 
 ## Settings
 

@@ -2,7 +2,8 @@
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities privately, through GitHub's **Report a vulnerability** button on this repository's
+Please report vulnerabilities privately, through GitHub's
+[**Report a vulnerability**](https://github.com/Scrin/detective/security/advisories/new) button on this repository's
 Security tab, not in a public issue. Say what's affected, how to reproduce it, and what it lets someone do; a
 redacted configuration and log lines help.
 

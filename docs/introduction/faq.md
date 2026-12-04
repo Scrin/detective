@@ -18,7 +18,8 @@ before it alerts anyone.
 Any service with the interface OpenAI made common works, hosted or your own. Detective comes with a tool,
 `detective probe`, that tests what a given service supports, and another, `detective eval`, that compares models on
 findings your team has already judged. A small, inexpensive model is a fine place to start; compare it against others
-once you have some feedback to measure them by. See [comparing models and prompts](../technical/tuning.md#comparing-models-and-prompts).
+once you have some feedback to measure them by. See
+[comparing models and prompts](../technical/tuning.md#comparing-models-and-prompts).
 
 ## Can it run without an AI model?
 
@@ -42,10 +43,10 @@ alerts. See [Tuning](../technical/tuning.md).
 
 ## What does it cost?
 
-The software is free and open source. The AI model costs money if you pay for one: on a small system, about half a
-million tokens a day, which at an example price is under €10 a month. The bigger cost is your team's time, mostly in
-the first weeks. See [what it costs](what-it-needs.md#what-it-costs) and
-[what your team would do](what-it-needs.md#what-your-team-would-do).
+The software is free and open source. The AI model costs money if you pay for one: from a few euros a month to some
+tens, depending on the model's prices, how long it thinks before answering and how much your system gives it to
+judge. Detective counts what it spends. The bigger cost is your team's time, mostly in the first weeks. See
+[what it costs](what-it-needs.md#what-it-costs) and [what your team would do](what-it-needs.md#what-your-team-would-do).
 
 ## Does it slow our monitoring down?
 
@@ -62,7 +63,8 @@ run, and its claims are checked against the evidence before anyone sees them.
 
 The learned models of every metric, their live displays, and the tools around them are new, and their settings and
 behaviour may change in any release. The rest of Detective is in daily use. Before 1.0, any minor release may change
-settings; each release's notes say what to do. See [Learned models](../technical/learned-models.md#what-experimental-means).
+settings; each release's notes say what to do. See
+[Learned models](../technical/learned-models.md#what-experimental-means).
 
 ## What if Detective, or the AI service, is down?
 

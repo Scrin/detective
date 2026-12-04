@@ -37,9 +37,12 @@ follows one case from the first clue to the alert.
 ## What it works with
 
 Detective is built for the "LGTM" stack of open-source monitoring tools from Grafana Labs, which many teams already
-run: **L**oki for logs, **G**rafana for dashboards, **T**empo for traces and **M**imir (or Prometheus) for metrics. It
-needs at least the metrics; logs, traces and the rest each add something. It sends its findings through Alertmanager,
-the same way your other alerts reach people, and marks them in Grafana.
+run: [**L**oki](https://grafana.com/oss/loki/) for logs, [**G**rafana](https://grafana.com/oss/grafana/) for
+dashboards, [**T**empo](https://grafana.com/oss/tempo/) for traces and [**M**imir](https://grafana.com/oss/mimir/)
+(or [Prometheus](https://prometheus.io/)) for metrics. It needs at least the metrics; logs, traces and the rest each
+add something. It sends its findings through
+[Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), the same way your other alerts reach
+people, and marks them in Grafana.
 
 It runs on your own machines, as one small program with a database of its own. The AI model can be any service that
 offers the interface OpenAI made common, which most AI providers and self-hosted model software also offer, so it can

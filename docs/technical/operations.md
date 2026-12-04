@@ -62,13 +62,13 @@ The learned models are saved and restored too ([Learned models](learned-models.m
 ## Memory
 
 Detective sets Go's soft memory limit when it starts, so the collector runs harder as the heap nears it, rather than
-letting the heap grow to twice what's live: `GOMEMLIMIT` when it's set; otherwise 90% of the container's memory limit
-(cgroup v2's `memory.max`, or v1's `memory.limit_in_bytes`, the lowest of its control group's and its parents');
-otherwise 90% of the machine's memory. The other 10% is for memory Go doesn't count or hasn't returned yet. The
-`starting` log line and `detective_memory_limit_bytes` say which it took. The limit never refuses memory: below it
-nothing changes, near it the collector spends more CPU, and if what's live outgrows it, the heap passes it until the
-container or the machine stops Detective. On a machine shared with other services the machine's limit doesn't
-protect them: give Detective a container limit of its own, or set `GOMEMLIMIT`.
+letting the heap grow to twice what's live: [`GOMEMLIMIT`](https://pkg.go.dev/runtime#hdr-Environment_Variables) when
+it's set; otherwise 90% of the container's memory limit (cgroup v2's `memory.max`, or v1's `memory.limit_in_bytes`, the
+lowest of its control group's and its parents'); otherwise 90% of the machine's memory. The other 10% is for memory Go
+doesn't count or hasn't returned yet. The `starting` log line and `detective_memory_limit_bytes` say which it took. The
+limit never refuses memory: below it nothing changes, near it the collector spends more CPU, and if what's live outgrows
+it, the heap passes it until the container or the machine stops Detective. On a machine shared with other services the
+machine's limit doesn't protect them: give Detective a container limit of its own, or set `GOMEMLIMIT`.
 
 So the limit doesn't size Detective; the memory it's given does. Without the learned models Detective needs about
 60–100 MB. Each series the learned models take adds about 8 KB until it has sent nothing for
@@ -85,8 +85,9 @@ scrape intervals move the numbers:
 | 100,000 | ~0.85 GB | 2 GB |
 
 The Status page says when the heap left after a collection (`go_gc_heap_live_bytes`) passes 80% of the limit, and the
-shipped rule `DetectiveMemoryNearlyFull` alerts on it: send fewer series (Prometheus's `write_relabel_configs`, or
-`metricml.push.max_series`), or give Detective more memory.
+shipped rule `DetectiveMemoryNearlyFull` alerts on it: send fewer series (Prometheus's
+[`write_relabel_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write), or
+[`metricml.push.max_series`](configuration.md#metricml)), or give Detective more memory.
 
 ## Upgrading
 
@@ -103,7 +104,8 @@ Updates to the tables only go forward. To go back to an earlier version, restore
 
 ## Backups
 
-Back the database up as you would any other, with your provider's backups or `pg_dump`; the backups hold evidence,
+Back the database up as you would any other, with your provider's backups or
+[`pg_dump`](https://www.postgresql.org/docs/current/app-pgdump.html); the backups hold evidence,
 LLM transcripts and people's notes, as the database does. Crash-consistent snapshots of its volume are safe for
 PostgreSQL too. What's in the database that can't be read again from the stack: findings, their transcripts and
 feedback, and the learned models; the baselines' history can be, at the cost of a slower start.
@@ -112,7 +114,8 @@ feedback, and the learned models; the baselines' history can be, at the cost of 
 
 One `detective run` per database: a second waits for the first to stop, so a standby can wait for it. Several
 Detectives watching the same stack need a database each, and each judges and notifies on its own; give a test instance
-`notify.shadow: true` and its own Grafana annotation tags, or turn its annotations off.
+`notify.shadow: true` and its own Grafana annotation tags, or turn its annotations off
+([`notify`](configuration.md#notify)).
 
 ## Security
 

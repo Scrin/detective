@@ -43,8 +43,8 @@ harmless one isn't lost in it.
   new one stands on the evidence.
 - A candidate is judged again at most every 30 minutes, at once when a critical signal joins, and three times at most:
   four judgements in all.
-- After the fourth judgement, the candidate is sealed: a signal that would join it opens a candidate of its own, which is
-  judged, and only the candidate's own signals still come back to it, such as after a restart.
+- After the fourth judgement, the candidate is sealed: a signal that would join it opens a candidate of its own, which
+  is judged, and only the candidate's own signals still come back to it, such as after a restart.
 - The finding keeps its ID; its earlier judgements, each with its own feedback, show on its page, and
   `detective_rejudgements_total` counts them.
 
@@ -53,7 +53,7 @@ harmless one isn't lost in it.
 Each log template the [template miner](detection.md#logs) finds is classified once, in batches, as `error`,
 `warning`, `info` or `debug`, so the template detectors know which ones are errors. The class is stored with the
 template, with the prompt's version (`classify/1`). [`llm.classify_model`](configuration.md#llm) can name a smaller
-model for it.
+model for it, and `llm.classify_extra_body` settings of its own, such as less thinking.
 
 ## What it costs
 
@@ -65,10 +65,13 @@ Every LLM request is counted in `detective_llm_requests_total` and its tokens in
 - **Classification** is one request for each batch of new templates; there are many in the first days, few after.
 - **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.
 
-On a small stack (about 30 signals and four log scopes), triage took about half a million prompt tokens and about
-twenty thousand completion tokens a day, with the model's thinking off; a reasoning model's thinking adds to the
-completion tokens. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the provider's limit, and
-`detective probe -burst N` measures that limit.
+A judgement's prompt is about 30,000 tokens, most of it the conversation sent again each round. Its completion is
+about 1,000 tokens with the model's thinking off, and 15,000 to 20,000 from a model that reasons at length, most of
+them its reasoning. On a small stack (about 30 signals and four log scopes, some 25 judgements a day), triage took
+about three-quarters of a million prompt tokens and twenty thousand completion tokens a day with thinking off; on a
+larger one with the learned models (some 50 judgements a day) and a model reasoning at length, about 1.6 million
+prompt and 900,000 completion tokens. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the
+provider's limit, and `detective probe -burst N` ([commands](cli.md)) measures that limit.
 
 ### Counting the cost
 
@@ -79,12 +82,12 @@ Detective counts what each request cost, in one of two ways, by the request's mo
   each round, which providers that cache it price lower, so the cached tokens they report
   (`detective_llm_cached_tokens_total`) are priced apart. Reasoning tokens are output.
 - **As the provider reports it:** for a model without a price, the cost in the response, as OpenRouter gives it
-  (`usage.cost`, in its credits), so it follows the provider's own prices and discounts. A model with both takes your
-  price.
+  ([`usage.cost`](https://openrouter.ai/docs/cookbook/administration/usage-accounting), in its credits), so it
+  follows the provider's own prices and discounts. A model with both takes your price.
 
-[`llm.currency`](configuration.md#llm) names the unit. The cost goes to `detective_llm_cost_total` and is kept with
-each judgement: the Status page has it since the start, the Overview a day, a prompt version and this month so far,
-with the month at the last week's rate, each finding's page its judgements', and `detective eval` and
+[`llm.currency`](configuration.md#llm) names the unit. The cost goes to `detective_llm_cost_total` and is kept with each
+judgement: the [Status page](web-ui.md#the-pages) has it since the start, the Overview a day, a prompt version and this
+month so far, with the month at the last week's rate, each finding's page its judgements', and `detective eval` and
 `backtest -triage` their runs'. A model with neither a price nor a reported cost is named on the Status page.
 `detective probe` says what the endpoint reports.
 

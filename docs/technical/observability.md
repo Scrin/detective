@@ -8,8 +8,10 @@ same stack it watches.
 Scrape `/metrics` and load [`deploy/prometheus/detective-rules.yaml`](../../deploy/prometheus/detective-rules.yaml):
 it alerts when Detective
 
-- stops evaluating, its LLM requests all fail, triage falls behind, or its queries fail;
+- stops evaluating, its queries fail, or its log reads or the classification of new log messages fall behind;
+- its LLM requests all fail, the provider's spending limit is reached, or triage falls behind;
 - can't write its store or send notifications, or Grafana turns its annotations away;
+- nears its memory limit;
 - logs errors, someone guesses its password, or it's asked for by a name that isn't its own;
 - holds findings back at the daily cap;
 - or, with `metricml`, when the learned models take no pushed samples, are slow, can't read new series' history or
@@ -72,8 +74,9 @@ LogQL's `unwrap duration(…)` reads. Grafana colours NOTICE like INFO.
 
 ## Tracing
 
-Detective can record its own work as OpenTelemetry traces and send them over OTLP/HTTP (protobuf) to Tempo, an
-OpenTelemetry Collector or anything else that takes OTLP. It's off by default.
+Detective can record its own work as OpenTelemetry traces and send them over
+[OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) (protobuf) to Tempo, an OpenTelemetry Collector or anything
+else that takes OTLP. It's off by default.
 
 ```yaml
 tracing:
@@ -89,12 +92,13 @@ tracing:
   # capture_llm_content: true # the LLM's messages on spans, redacted as sent, and its replies; off by default
 ```
 
-Without a `tracing` section, the standard variables work instead: `OTEL_EXPORTER_OTLP_ENDPOINT` (or
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_CERTIFICATE` and the client
-certificate and key, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER` and its argument,
-`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` for the LLM's messages, and `OTEL_SDK_DISABLED`. The
-section wins when both are there. Only the `http/protobuf` protocol is supported: Detective carries no gRPC.
-`detective check` tests the endpoint with an empty export.
+Without a `tracing` section, the
+[standard variables](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/) work instead:
+`OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_EXPORTER_OTLP_CERTIFICATE` and the client certificate and key, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`,
+`OTEL_TRACES_SAMPLER` and its argument, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` for the LLM's
+messages, and `OTEL_SDK_DISABLED`. The section wins when both are there. Only the `http/protobuf` protocol is supported:
+Detective carries no gRPC. `detective check` tests the endpoint with an empty export.
 
 ### What's traced
 
@@ -105,7 +109,7 @@ section wins when both are there. Only the `http/protobuf` protocol is supported
 | `classify templates` | The batch of log templates and the `chat` span that classified them |
 | `start` | Opening the store, pruning signals, reading log history, resuming candidates left open |
 | HTTP requests | A SERVER span per API and web UI request, named by route; `/healthz` and `/metrics` aren't traced |
-| CLI commands | `backtest`, `investigate`, `check`, `discover` and `probe` each make one trace of the whole run |
+| CLI commands | `backtest`, `investigate`, `check`, `discover`, `probe` and `metricml replay` each make one trace of the whole run |
 
 LLM spans follow OpenTelemetry's [GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/):
 `gen_ai.request.model`, token usage, finish reasons and, with `capture_llm_content`, `gen_ai.system_instructions`,
@@ -116,10 +120,11 @@ default `base_url`'s host. Retries and waits for the request limit are span even
 
 ### Joining the rest of the stack
 
-Every request Detective makes carries W3C `traceparent`, so a backend that traces, such as Mimir or a reverse proxy in
-front of it, puts its spans under Detective's: one evaluation's trace shows each query down to the storage it read.
-Requests to Detective that carry `traceparent`, such as from a tracing reverse proxy, continue the caller's trace and
-follow its sampling decision. `propagate: false` keeps the backends' traces separate.
+Every request Detective makes carries [W3C](https://www.w3.org/TR/trace-context/) `traceparent`, so a backend that
+traces, such as Mimir or a reverse proxy in front of it, puts its spans under Detective's: one evaluation's trace shows
+each query down to the storage it read. Requests to Detective that carry `traceparent`, such as from a tracing reverse
+proxy, continue the caller's trace and follow its sampling decision. `propagate: false` keeps the backends' traces
+separate.
 
 Bulk reads are the exception: the baselines' history at start, counting each signal's series, the log history read
 at start, and everything `backtest` reads. Their backends' spans would make one trace of tens of megabytes, more than
@@ -128,12 +133,15 @@ requests carry no trace context and the backends trace them separately.
 
 ### Linking
 
-- Log lines written inside a sampled trace carry `trace_id` and `span_id`. A Loki derived field on
-  `"trace_id":"(\w+)"` turns them into links.
+- Log lines written inside a sampled trace carry `trace_id` and `span_id`. A Loki
+  [derived field](https://grafana.com/docs/grafana/latest/datasources/loki/configure/) on `"trace_id":"(\w+)"` turns
+  them into links.
 - A finding records its triage's trace: in the API and web UI, and as the `trace_id` annotation of its alert.
 - `detective_query_duration_seconds` and `detective_llm_request_duration_seconds` carry the trace as an exemplar.
   While tracing is on, `/metrics` serves the OpenMetrics format, which exemplars need; the scraper must keep them,
-  such as Prometheus with `--enable-feature=exemplar-storage` and `send_exemplars: true` on remote write.
+  such as Prometheus with
+  [`--enable-feature=exemplar-storage`](https://prometheus.io/docs/prometheus/latest/feature_flags/#exemplars-storage)
+  and `send_exemplars: true` on remote write.
 
 ### Volume and limits
 

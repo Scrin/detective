@@ -51,10 +51,10 @@ The examples linked below are real responses, from the API's tests over syntheti
 
 | Endpoint | Parameters | What it returns |
 |---|---|---|
-| `GET /api/overview` | `from`, a date such as `2026-11-01` in the configured time zone; or `since`, a duration; or neither, for all time. `prompt`, a triage prompt's version, to narrow to it | The overview page's numbers: totals, a day at a time, feedback, noise, how each prompt did ([example](../../internal/webapi/testdata/overview.json)) |
+| `GET /api/overview` | `from`, a date such as `2026-11-01` in the configured time zone; or `since`, a duration; or neither, for all time. `prompt`, a triage prompt's version, to narrow to it | The overview page's numbers: totals, a day at a time, feedback, noise, how each prompt did, and what the LLM cost, with this month's spend so far and its projection ([example](../../internal/webapi/testdata/overview.json)) |
 | `GET /api/rules` | | The suppression rules with what each held back, and the rules noise feedback suggests ([example](../../internal/webapi/testdata/rules.json)) |
 | `GET /api/settings` | | What the web UI needs to know of the configuration: the version, time zone, whether there's triage, shadow mode and what notifies ([example](../../internal/webapi/testdata/settings.json)) |
-| `GET /api/status` | | What Detective is doing: its phase, the last evaluation, signals active and skipped, open candidates, and the problems the Status page leads with |
+| `GET /api/status` | | What Detective is doing: its phase, the last evaluation, signals active and skipped, open candidates, the LLM's requests, tokens and cost by purpose, and the problems the Status page leads with |
 | `GET /api/store` | | What the store holds: the database's version and size, each table's size and rows, and what each signal took part in lately ([example](../../internal/webapi/testdata/store.json)) |
 
 ## Log levels

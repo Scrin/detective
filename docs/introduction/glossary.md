@@ -2,14 +2,15 @@
 
 The words Detective's pages, alerts and documentation use, in plain terms.
 
-**Alertmanager:** the part of a Prometheus setup that delivers alerts to people: chat, email, pagers. Detective sends
-its findings there, so they arrive the way your other alerts do.
+**Alertmanager:** the part of a [Prometheus setup](https://prometheus.io/docs/alerting/latest/alertmanager/) that
+delivers alerts to people: chat, email, pagers. Detective sends its findings there, so they arrive the way your other
+alerts do.
 
 **Anomaly:** the verdict that something is a real problem. The other verdicts are *expected* (unusual but harmless,
 such as a planned restart) and *inconclusive* (the evidence isn't enough to tell).
 
 **Backtest:** running Detective over the past, such as the last week, to see what it would have found, without telling
-anyone. It's how to tune it before it runs for real.
+anyone. It's how to tune it before it runs for real ([Tuning](../technical/tuning.md)).
 
 **Baseline:** what's usual for a value at this time of day, worked out from the last two weeks.
 
@@ -30,7 +31,7 @@ project or namespace).
 changes, other alerts and earlier feedback.
 
 **Exporter:** a small program that publishes a piece of software's measurements for Prometheus to collect, such as
-the one for a server's disks and memory.
+the one for a server's disks and memory ([the common ones](https://prometheus.io/docs/instrumenting/exporters/)).
 
 **Feedback:** what people say about a finding: *useful*, *noise* or *wrong cause*. The AI model sees it the next time
 the same problem comes up.
@@ -42,7 +43,7 @@ sent.
 monitoring says what a measurement is about.
 
 **Learned models:** an experimental part that learns the usual shape of every metric you send it and raises its own
-signals.
+signals ([Learned models](../technical/learned-models.md)).
 
 **LGTM:** a stack of open-source monitoring tools: Loki (logs), Grafana (dashboards), Tempo (traces) and Mimir or
 Prometheus (metrics).
@@ -64,14 +65,16 @@ settings; each one's release notes say what to change.
 **Severity:** how serious a finding is: *critical*, *warning* or *info*. Only hard evidence makes something critical.
 
 **Shadow mode:** Detective finds, judges and marks findings in Grafana, but sends no alerts to people. It's how
-Detective starts, until you turn it off, so you can see what it would send first.
+Detective starts, until you turn it off, so you can see what it would send first
+([Shadow mode](../technical/notifications.md#shadow-mode)).
 
 **Signal:** a clue: one detector noticing one unusual thing about one entity. Most signals turn out to be harmless.
 
-**Suppression rule:** a rule that holds back a problem people have judged not worth their attention, until a date
-you choose. Detective suggests them from feedback.
+**Suppression rule:** a rule that holds back a problem people have judged not worth their attention, until a date you
+choose. Detective suggests them from feedback ([Suppression rules](../technical/notifications.md#suppression-rules)).
 
-**Token:** the unit AI services count and charge text in: roughly four characters, or three-quarters of a word.
+**Token:** the unit AI services count and charge text in: roughly four characters, or three-quarters of a word
+([what it costs](what-it-needs.md#what-it-costs)).
 
 **Trace:** the path of one request through a system's services, with how long each step took.
 
@@ -80,4 +83,4 @@ you choose. Detective suggests them from feedback.
 **Verdict:** the AI model's answer: anomaly, expected or inconclusive, with a severity and the reasons.
 
 **Verifier:** the code that checks a verdict against the evidence before anything is sent, removing what it can't
-confirm.
+confirm ([Verification](../technical/verification.md)).

@@ -55,6 +55,18 @@ The third-party notices, `third-party-notices.txt`, are built in two parts: `npm
 packages, and `go run ./internal/tools/notices` puts Go itself and the Go modules in front of them before
 `go build -tags embed`. The web UI serves the file, and the image carries it beside the licence.
 
+## Branches and releases
+
+- **`dev`** is where development happens: open pull requests against it. CI builds every push to it as the `edge`
+  image.
+- **`main`**, the default branch, holds the releases and the next one's candidate. It moves only forward, to a `dev`
+  commit that has been tried, and CI builds it as the `rc` image; a fix to the candidate or to a release goes on
+  `main` first and is then merged into `dev`.
+- **A release** is a `v*` tag on `main`, such as `v0.2.0`: CI builds the image (`v0.2.0` and the release line `0.2`)
+  and the GitHub release, and refuses a tag on a commit that isn't on `main`.
+
+[Operations](operations.md#the-image) lists the image tags.
+
 ## Conventions
 
 [`CLAUDE.md`](../../CLAUDE.md) holds the conventions, written for coding agents and meant for people too;

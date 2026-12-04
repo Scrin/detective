@@ -6,8 +6,11 @@ signals into candidates, and [triage](triage.md) judges those.
 
 ## Metrics
 
-A shipped catalogue of PromQL (node_exporter, cAdvisor, kubelet, kube-state-metrics, span metrics, the telemetry
-pipeline's own metrics) feeds six detectors:
+A shipped catalogue of PromQL ([node_exporter](https://github.com/prometheus/node_exporter),
+[cAdvisor](https://github.com/google/cadvisor), kubelet,
+[kube-state-metrics](https://github.com/kubernetes/kube-state-metrics), span metrics as
+[Tempo's metrics-generator](https://grafana.com/docs/tempo/latest/metrics-from-traces/span-metrics/span-metrics-metrics-generator/)
+names them, the telemetry pipeline's own metrics) feeds six detectors:
 
 - deviation from the usual range at this time of day;
 - level shifts;
@@ -50,7 +53,8 @@ and at each evaluation when the check itself failed. One with a shipped signal's
 For the [log scopes](configuration.md#scopes) you list:
 
 - volume per entity, through the same detectors;
-- a template miner (Drain) that flags error messages never seen before and error templates far above their usual rate;
+- a template miner ([Drain](https://doi.org/10.1109/ICWS.2017.13)) that flags error messages never seen before and
+  error templates far above their usual rate;
 - curated signatures, such as a full disk, I/O errors and the OOM killer.
 
 The LLM classifies each new log template once, as `error`, `warning`, `info` or `debug`, in batches, so the template

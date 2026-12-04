@@ -28,7 +28,7 @@ Everything but `store.url` and `sources.prometheus` adds something, and the defa
 
 | Key | Default | What it does |
 |---|---|---|
-| `timezone` | `UTC` | Where the environment's schedules run, as an IANA name such as `Europe/London`. Baselines compare each moment with the same time of day on earlier days in this zone. |
+| `timezone` | `UTC` | Where the environment's schedules run, as an [IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) such as `Europe/London`. Baselines compare each moment with the same time of day on earlier days in this zone. |
 | `system_card` | none | A Markdown or text file about the environment that triage reads: services and what depends on what, schedules such as backups, known noise, what matters most. Redacted like everything else the LLM sees. |
 
 ## `store`
@@ -38,7 +38,7 @@ The PostgreSQL database, 15 or newer, that Detective keeps its state in: give it
 
 | Key | Default | What it does |
 |---|---|---|
-| `store.url` | none | The database, as a libpq URL (`postgres://detective@db.example.com:5432/detective?sslmode=verify-full`) or key=value string, with TLS in it (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`); the `PG*` environment variables fill in the rest. Required by `run`, `serve`, `findings`, `feedback` and `eval`. |
+| `store.url` | none | The database, as a [libpq URL](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) (`postgres://detective@db.example.com:5432/detective?sslmode=verify-full`) or key=value string, with TLS in it (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`); the [`PG*` environment variables](https://www.postgresql.org/docs/current/libpq-envars.html) fill in the rest. Required by `run`, `serve`, `findings`, `feedback` and `eval`. |
 | `store.password_file` | none | A file holding the password, read for each new connection, so rotating it needs no restart. Better than a password in the URL, which ends up wherever the config does. |
 | `store.max_connections` | `8` | The most connections the store opens at once, from 1 to 100. The runner holds one more, for its lock. |
 
@@ -61,7 +61,6 @@ it.
 | `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See [the web UI's authentication](web-ui.md#authentication). |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
 | `server.allowed_hosts` | none | Without `auth`, more names Detective answers to, besides IP addresses, names without a dot or under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.svc`, and `external_url`'s and `listen`'s host ([why](web-ui.md#authentication)). `*` answers every name. |
-
 
 ## `log`
 
@@ -161,7 +160,7 @@ The presets:
 | `detect.interval` | `1m` | How often signals are evaluated; at least `10s`. Raised to the metrics store's scrape interval when that's longer. |
 | `detect.lag` | `1m` | How far behind now evaluation runs, so samples still on their way through remote write have landed. |
 | `detect.baseline_days` | `14` | How many earlier days the baselines use, from 2 to 90. Detective reads them from the metrics store and Loki, so it needs that much history. |
-| `detect.threshold` | `6` | The robust z-score a value must reach, against the usual range at this time of day, to deviate; at least 2. A signal that's already open stays open at half of it. |
+| `detect.threshold` | `6` | The robust z-score (by the [median absolute deviation](https://en.wikipedia.org/wiki/Median_absolute_deviation)) a value must reach, against the usual range at this time of day, to deviate; at least 2. A signal that's already open stays open at half of it. |
 | `detect.persist` | `5` | How many evaluations in a row a condition must hold to open or close a signal. |
 | `detect.horizon` | `24h` | How far ahead saturation forecasts look: a disk that fills later than this isn't a signal yet. |
 | `detect.critical_within` | `4h` | A forecast to full this close is critical on its own evidence. At most `horizon`. |
@@ -173,7 +172,8 @@ Detective ships a catalogue of PromQL signals for common exporters, in
 [`internal/detect/catalogue.yaml`](../../internal/detect/catalogue.yaml). A signal whose metric has no series is skipped
 at start; the log (INFO `signal skipped`) and the web UI's Status page say which. Skipped signals are checked again
 every 10 minutes, or at each evaluation when the check failed, as when the metrics store was restarting; one whose
-metric has series by then is watched from then on (INFO `signal watched`), its history read whole. A custom signal with a shipped signal's name replaces it.
+metric has series by then is watched from then on (INFO `signal watched`), its history read whole. A custom signal
+with a shipped signal's name replaces it.
 
 | Signal | What it watches | Detectors |
 |---|---|---|
@@ -221,7 +221,7 @@ signatures (a full disk, I/O errors, the OOM killer). Its lines are also what tr
 | Key | Default | What it does |
 |---|---|---|
 | `scopes[].name` | required | A name of lower-case letters, digits, `-` and `_`. |
-| `scopes[].logs` | required | A LogQL stream selector, such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. |
+| `scopes[].logs` | required | A LogQL [stream selector](https://grafana.com/docs/loki/latest/query/log_queries/#log-stream-selector), such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. |
 | `scopes[].mask` | none | Built-in masks to add for this scope's sake, as [`redact.mask`](#redact) takes them. |
 | `scopes[].mask_patterns` | none | Masks of your own to add, as [`redact.mask_patterns`](#redact) takes them. |
 
@@ -302,7 +302,7 @@ endpoint and suggests `features`.
 | `llm.max_tool_rounds` | `3` | Rounds of read-only queries triage may make before it must answer. `0` for none. |
 | `llm.features.tools` | `prompt` | `native` for OpenAI tool calling, or `prompt` for a JSON protocol in the prompt. |
 | `llm.features.response_format` | `none` | `json_schema`, `json_object` or `none`: what the endpoint honours for a structured answer. |
-| `llm.extra_body` | none | Merged into every request body, for provider options, such as `{ chat_template_kwargs: { enable_thinking: false } }` or OpenRouter's `{ provider: { zdr: true, data_collection: deny } }`. |
+| `llm.extra_body` | none | Merged into every request body, for provider options, such as `{ chat_template_kwargs: { enable_thinking: false } }` or OpenRouter's `{ provider: { zdr: true, data_collection: deny } }` ([provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)). |
 | `llm.classify_extra_body` | none | Merged over `extra_body` for classification only, such as to turn a thinking model's thinking off there alone. |
 | `llm.provider_name` | `base_url`'s host | The provider's name in traces (`gen_ai.provider.name`). |
 | `llm.http_config` | none | Proxies, TLS, or authentication other than an API key. |
@@ -331,23 +331,23 @@ Suppression rules: problems people have judged not worth their attention again, 
 
 ```yaml
 suppress:
-  - name: media-proxy-noise
-    template: 2150                       # a log template's ID, as its signal names it: template/rate/2150
-    entity: { container_name: media-repo }
+  - name: payment-sandbox-timeouts
+    template: 4127                       # a log template's ID, as its signal names it: template/rate/4127
+    entity: { container_name: checkout }
     action: skip_triage
     until: '2026-12-31'                  # a month or so ahead: rules end, and detective check warns a week before
-    reason: harmless failures to fetch remote media
-  - name: dev-box                        # every signal on the dev boxes: catalogue, learned models, logs
-    entity: { host: "=~dev\\..+" }
+    reason: harmless timeouts to the payment provider's sandbox
+  - name: load-test                      # every signal on the load-test hosts: catalogue, learned models, logs
+    entity: { host: "=~loadtest-.+" }
     action: quiet
     until: '2026-12-20'
-    reason: a sandbox; its load is its users' business
+    reason: load tests; their load is expected
 ```
 
 | Key | Default | What it does |
 |---|---|---|
 | `suppress[].name` | required | The rule's name: lower case letters, digits, `-` and `_`. It labels `detective_suppressed_total` and the candidates it holds back. |
-| `suppress[].template` | none | A log template's ID, as its signals name it (`template/new/<id>`, `template/rate/<id>`). Not with `signal`. Template IDs are each Detective's own: the web UI shows a template signal's ID in its name, such as `rate/2150`. |
+| `suppress[].template` | none | A log template's ID, as its signals name it (`template/new/<id>`, `template/rate/<id>`). Not with `signal`. Template IDs are each Detective's own: the web UI shows a template signal's ID in its name, such as `rate/4127`. |
 | `suppress[].signal.detector` | any | The detector whose signals the rule matches, such as `deviation` or `metricml`. |
 | `suppress[].signal.name` | any | The signal's name, or a list of names: a catalogue or custom signal, or a `metricml` signal's metric family. Without names, every signal (of `detector`, when it gives one) on `entity`. |
 | `suppress[].entity` | any | Labels the signal's entity or series must have, such as `{ host: web1, container_name: api }`. A value that starts with `=~` is a regular expression, anchored. A rule needs `template`, `signal.name` or `entity`, so none holds back everything everywhere. |

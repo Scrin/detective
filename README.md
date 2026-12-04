@@ -1,8 +1,11 @@
 # Detective
 
-Detective watches an LGTM stack (Loki, Grafana, Tempo, and Prometheus or Mimir) and aims to report only the anomalies
-that matter, each backed by checked evidence. Cheap statistical detectors find the clues, an LLM (the AI model) judges
-them, and code verifies the LLM's claims before anything is notified through Alertmanager or Grafana annotations.
+Detective watches an LGTM stack ([Loki](https://grafana.com/oss/loki/), [Grafana](https://grafana.com/oss/grafana/),
+[Tempo](https://grafana.com/oss/tempo/), and [Prometheus](https://prometheus.io/) or
+[Mimir](https://grafana.com/oss/mimir/)) and aims to report only the anomalies that matter, each backed by checked
+evidence. Cheap statistical detectors find the clues, an LLM (the AI model) judges them, and code verifies the LLM's
+claims before anything is notified through
+[Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) or Grafana annotations.
 
 It's self-hosted: one static binary in a slim multi-arch image, one YAML file, a PostgreSQL database for its store,
 and any OpenAI-compatible LLM endpoint.
@@ -23,10 +26,11 @@ monitoring jargon.
 - **Verifies:** code checks every cause against the evidence, quotes and numbers included, and only deterministic
   evidence makes a finding critical. [Verification](docs/technical/verification.md)
 - **Notifies and learns from feedback:** findings go to Grafana as annotations and, once you turn its shadow mode off,
-  to Alertmanager; people mark them useful or noise, which later triage sees and which suggests rules to hold noise back.
-  [Notifications and feedback](docs/technical/notifications.md)
+  to Alertmanager; people mark them useful or noise, which later triage sees and which suggests rules to hold noise
+  back. [Notifications and feedback](docs/technical/notifications.md)
 - **Learned models (experimental):** with Prometheus's `remote_write`, a ring of small models of every series you
-  send, after Netdata's machine learning, with live displays of them at work.
+  send, after [Netdata's machine learning](https://github.com/netdata/netdata/blob/master/src/ml/README.md), with
+  live displays of them at work.
   [Learned models](docs/technical/learned-models.md)
 
 ## What you see
@@ -53,7 +57,8 @@ itself, if anything.
   notify, and an OpenAI-compatible LLM endpoint to triage. Without an LLM, Detective detects and lists candidates
   without judging them.
 
-[Compatibility](docs/technical/compatibility.md) has the details and what CI tests.
+[Compatibility](docs/technical/compatibility.md) has the details and what CI tests, and
+[what it needs](docs/introduction/what-it-needs.md#what-it-costs) what the LLM costs, which Detective counts.
 
 ## Get started
 
@@ -88,14 +93,24 @@ through a backtest and shadow mode, to notifications.
 
 The LLM sees the evidence Detective sends it, redacted first: the secrets it recognises are always masked, and IP
 addresses, emails, links and the values of labels you name are masked when you turn that on; without it, personal
-data in your logs and labels reaches the LLM. [Redaction](docs/technical/redaction.md) says what's sent and what's masked. Without `server.auth`,
-Detective trusts everyone who can reach its port: [`SECURITY.md`](SECURITY.md) says how to run it safely and how to
-report a vulnerability.
+data in your logs and labels reaches the LLM. [Redaction](docs/technical/redaction.md) says what's sent and what's
+masked. Without `server.auth`, Detective trusts everyone who can reach its port: [`SECURITY.md`](SECURITY.md) says
+how to run it safely and how to report a vulnerability.
 
 ## Questions and contributing
 
 Questions go to [Discussions](https://github.com/Scrin/detective/discussions); bugs and feature requests to issues.
 Patches are welcome: [`CONTRIBUTING.md`](CONTRIBUTING.md) says how.
+
+## Acknowledgements
+
+- **[Netdata](https://github.com/netdata/netdata):** Detective's learned models follow
+  [Netdata's machine learning](https://github.com/netdata/netdata/blob/master/src/ml/README.md) almost step for step,
+  written from its published description: each series gets a ring of small k-means models trained on its recent
+  history, and a value that every model finds unusual is anomalous.
+- **[Antti Komulainen](https://www.linkedin.com/in/antti-komulainen-72a18513b/)** and Vigil, his anomaly detector,
+  not yet public: many of Detective's ideas come from Vigil, the learned models and their live displays among them,
+  and the two have traded ideas since.
 
 ## Licence
 

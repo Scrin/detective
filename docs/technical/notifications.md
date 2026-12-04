@@ -12,8 +12,9 @@ those were useful.
 
 ## Alertmanager
 
-Outside shadow mode, an anomaly at `notify.alertmanager.min_severity` or above, and not of low confidence, goes to
-every configured Alertmanager, up to `max_per_day` a day, and is sent again while it's open.
+Outside shadow mode, an anomaly at `notify.alertmanager.min_severity` or above, and not of low confidence, goes to every
+configured [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), up to `max_per_day` a day, and is
+sent again while it's open.
 
 - **Judged again:** a finding judged again that becomes notifiable notifies then; one judged again at another
   severity moves its alert to it; one judged again lower keeps its alert until its candidate ends.
@@ -38,8 +39,10 @@ routing uses, and `extra_labels` adds labels of your own, such as `source: detec
 
 Each candidate and its finding are written as an annotation in Grafana, tagged `detective`
 ([`notify.grafana_annotations`](configuration.md#notify)). They belong to the organisation, not to one dashboard, so a
-dashboard shows them once it has an annotation query for them: in the dashboard's settings, under Annotations, add
-one with the Grafana datasource, filtered by tags, with the tag `detective`.
+dashboard shows them once it has an
+[annotation query](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/annotate-visualizations/)
+for them: in the dashboard's settings, under Annotations, add one with the Grafana datasource, filtered by tags, with
+the tag `detective`.
 
 - **Their life:** a candidate's annotation is created when it opens, updated as signals join it and when it's judged,
   and given its end when it ends. Annotations of held-back candidates carry the tags `suppressed` and
@@ -49,17 +52,18 @@ one with the Grafana datasource, filtered by tags, with the tag `detective`.
   restart, with an ERROR that says so. The Status page says so in either case.
 - **The credential:** writing annotations needs an Editor token in Grafana OSS
   ([`sources.grafana.annotations_http_config`](configuration.md#sourcesgrafana)). The Editor role can also change every
-  dashboard in the org, so give it a service account of its own; where Grafana's role-based access allows it
-  (Enterprise, Cloud), a role with only the annotation permissions is enough.
+  dashboard in the org, so give it a
+  [service account](https://grafana.com/docs/grafana/latest/administration/service-accounts/) of its own; where
+  Grafana's role-based access allows it (Enterprise, Cloud), a role with only the annotation permissions is enough.
 - **A second Detective,** such as a test instance sharing the organisation, can leave annotations to the first with
   `notify.grafana_annotations.disabled`, and still read them as changes.
 
 ## Feedback
 
-People mark a finding `useful`, `noise` or `wrong-cause`, with an optional note, in the web UI, with
-[`detective feedback`](cli.md) or through the API. Triage of the same problem later, the same signal on the same thing
-by any detector, sees the label, not the note. Feedback is also what [`detective eval`](tuning.md) scores models and
-prompts against, and what suggests suppression rules.
+People mark a finding `useful`, `noise` or `wrong-cause`, with an optional note, in the [web UI](web-ui.md), with
+[`detective feedback`](cli.md) or through the [API](api.md#findings-and-candidates). Triage of the same problem later,
+the same signal on the same thing by any detector, sees the label, not the note. Feedback is also what
+[`detective eval`](tuning.md) scores models and prompts against, and what suggests suppression rules.
 
 ## Suppression rules
 

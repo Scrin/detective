@@ -80,16 +80,17 @@ People mark each finding "useful", "noise" or "wrong cause" in Detective's web p
 happens, the AI model sees what people said. When something keeps being marked noise, Detective suggests a rule to
 hold it back: judged but never sent, or not judged at all, which also saves the cost of asking the model.
 
-The overview page shows how it's going: how many cases Detective found, how many findings it would send a day, and how
-many of those people marked useful.
+The overview page shows how it's going: how many cases Detective found, how many findings it would send a day, how
+many of those people marked useful, and what the AI model has cost.
 
 ![The overview page: candidates, findings and anomalies over a period, how many would be sent a day, how many of those were useful, and the steps from signals to notifications](../images/overview.png)
 
 ## And optionally: learned models
 
-An experimental addition learns the usual shape of every metric you send it, after the approach of the Netdata
-monitoring tool, and adds its own clues to the cases, with live displays of the models at work. See
-[Learned models](../technical/learned-models.md).
+An experimental addition learns the usual shape of every metric you send it, after
+[the approach](https://github.com/netdata/netdata/blob/master/src/ml/README.md) of the
+[Netdata](https://github.com/netdata/netdata) monitoring tool, and adds its own clues to the cases, with live displays
+of the models at work. See [Learned models](../technical/learned-models.md).
 
 ## Learn more
 

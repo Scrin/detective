@@ -38,6 +38,7 @@ Branches: work goes on `dev`, which CI builds as the `edge` image. `main`, the d
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
 - `internal/store`: PostgreSQL through pgx, with embedded migrations, and the lock that keeps one `detective run` per database; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
 - `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
+- `internal/suppress`: suppression rules, what each held back, and the rules noise feedback suggests.
 - `internal/runner`: the live loop behind `detective run`, and its metrics.
 - `internal/server`: `/healthz`, `/metrics`, `/api` and, with `server.web_ui`, the web UI on every other path, with optional TLS and auth.
 - `internal/webapi`: `/api` over the store, shared by `run` and `serve`. Its golden files in `testdata` are real responses, which the web UI's tests load.
@@ -50,6 +51,7 @@ Branches: work goes on `dev`, which CI builds as the `edge` image. `main`, the d
 - `internal/llm`: the OpenAI-compatible client (pacing, retries) and the endpoint probe.
 - `internal/report`: the item/section report the CLI prints.
 - `internal/clock`: real and manual clocks.
+- `internal/links`, `internal/promql`, `internal/memlimit`, `internal/version`: links into Grafana's Explore, narrowing a query to one series without a parser, the soft memory limit, the build's version.
 - `internal/logging`: the log levels (TRACE to CRITICAL, with NOTICE), levels per component, and levels changed at runtime that revert.
 - `internal/tracing`: spans of Detective's own work: the tracer, trace context in and out, attribute names. `otlp` sets the SDK up and exports OTLP/HTTP through `internal/conn`, without gRPC; `tracingtest` records spans in tests.
 - `internal/tools/notices`: writes the third-party notices the binary and image carry: Go itself and the Go modules built in, in front of the web UI's packages that `web/scripts/notices.mjs` lists at `npm run build`.

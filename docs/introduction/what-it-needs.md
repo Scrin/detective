@@ -20,7 +20,8 @@ What Detective connects to, what it takes to run, what it costs, and what the AI
 
 One small program, as a container or a single file, on any Linux machine (Intel or ARM). It writes nothing to disk; its
 records are in the database. Without the experimental learned models it needs about 100 MB of memory; the learned
-models add about 8 KB for every metric they watch, under 1 GB for 100,000.
+models add about 8 KB for every metric they watch, under 1 GB for 100,000
+([memory](../technical/operations.md#memory)).
 
 ## What it costs
 
@@ -29,16 +30,20 @@ the text sent to the model and the text it writes back, counted in "tokens", rou
 
 - **Each case** is one request, plus one for each round of lookups the model makes (at most three by default). A case
   that grows is judged again, up to three more times.
+- **Each judgement** sends about 30,000 tokens, most of them the same conversation sent again for each round, which
+  some providers charge less for. What comes back depends on the model: about 1,000 tokens from a model that answers
+  straight away, and 15,000 to 20,000 from one that "thinks" at length before answering.
 - **New log messages** are each classified once, many at a time; there are many in the first days and few after.
-- **On a small system** (about 30 kinds of clue watched, and logs from four groups of services), judging took about
-  half a million tokens sent and twenty thousand written back a day. Multiply by your provider's prices; models that
-  "think" before answering write more.
+- **On the systems it's developed on,** 25 to 50 judgements a day: on a small system (about 30 kinds of clue watched,
+  and logs from four groups of services), with a model that doesn't think, about three-quarters of a million tokens
+  sent and twenty thousand written back a day; on a larger one with the learned models, with a model that thinks at
+  length, about 1.6 million sent and 900,000 written back.
 
-For scale: at an example price of €0.50 per million tokens sent and €2 per million written back, that's about €0.30 a
-day, under €10 a month. Prices vary a lot between providers and models, so check yours. Detective counts every request
-and token it uses, and, given your provider's prices, or with a provider that reports each request's cost, what they
-cost: a day, a month, and each finding. Rules that skip judging known noise save tokens. If the provider caps what you
-spend, Detective tells you when the cap is reached, rather than retrying.
+For scale: at an example price of €0.10 per million tokens sent and €0.40 per million written back, the first is about
+€3 a month and the second about €15. Prices vary a lot between providers and models, so check yours. Detective counts
+every request and token it uses, and, given your provider's prices, or with a provider that reports each request's
+cost, what they cost: a day, a month, and each finding. Rules that skip judging known noise save tokens. If the
+provider caps what you spend, Detective tells you when the cap is reached, rather than retrying.
 
 ## What your team would do
 

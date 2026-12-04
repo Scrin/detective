@@ -14,7 +14,8 @@ From a clone of the repository:
 docker compose -f deploy/dev/compose.yaml up --build
 ```
 
-This runs `grafana/otel-lgtm` (Grafana, Loki, Prometheus and Tempo in one container), a synthetic shop that sends
+This runs [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (Grafana, Loki, Prometheus and Tempo in
+one container), a synthetic shop that sends
 logs, metrics and traces with a fault every half hour, and Detective watching it. `--build` builds Detective and its
 web UI from the clone, which takes a few minutes the first time; the first fault comes within half an hour, and its
 candidate a few minutes later. `docker compose -f deploy/dev/compose.yaml down -v` removes it all. Grafana is at
@@ -27,8 +28,8 @@ shows what it detects as candidates; to see triage too, uncomment the `llm` bloc
 
 - **A metrics store with history**, with a Prometheus-compatible query API: Prometheus or Mimir (other stores with
   the same API, such as Thanos or Cortex, may work, but haven't been run). Detective learns what's usual from the
-  store's own history, two weeks by default, so it detects from the start. A Prometheus that keeps only hours isn't enough; with less than two weeks, set
-  `detect.baseline_days` to what you have.
+  store's own history, two weeks by default, so it detects from the start. A Prometheus that keeps only hours isn't
+  enough; with less than two weeks, set [`detect.baseline_days`](technical/configuration.md#detect) to what you have.
 - **Optional, each adding something:**
   - Loki: log scopes, with log volume, new error messages and known failure signatures;
   - Tempo: traces as evidence for triage;
@@ -47,18 +48,18 @@ Detective only reads, except for writing Grafana annotations and posting alerts.
 | Backend | What it needs |
 |---|---|
 | Metrics store, Loki, Tempo | Read access to their query APIs, with whatever they use: Basic auth, a Bearer token, client certificates, OAuth2 |
-| Grafana | A Viewer service account token. For annotations, an Editor token of a service account of its own: in Grafana OSS, Editor can also change every dashboard in the org. Without annotations (`notify.grafana_annotations.disabled`), Viewer is enough |
+| Grafana | A Viewer [service account](https://grafana.com/docs/grafana/latest/administration/service-accounts/) token. For annotations, an Editor token of a service account of its own: in Grafana OSS, Editor can also change every dashboard in the org. Without annotations (`notify.grafana_annotations.disabled`), Viewer is enough |
 | Alertmanager | Posting alerts, and reading alerts and silences, which triage uses as evidence |
 | LLM | An API key |
 
 Put each secret in a file of its own under `secrets/`. Detective reads them from files, and reads them again when
 they change, so rotating one needs no restart. The image runs as UID 65532, so the files must be readable by it
 (`chmod 644`). For files only you may read, run the container as your own user instead:
-[Operations](technical/operations.md#the-image) shows how. `secrets/postgres_password` is a password of your choosing for the
-store's database, which PostgreSQL sets when it first creates it.
+[Operations](technical/operations.md#the-image) shows how. `secrets/postgres_password` is a password of your choosing
+for the store's database, which PostgreSQL sets when it first creates it.
 
 To reach the backends through Grafana instead, with its Viewer token only, give each source a
-`grafana_datasource_uid` instead of a `url`.
+`grafana_datasource_uid` instead of a `url` ([sources](technical/configuration.md#sources)).
 
 ## 3. A first configuration
 
@@ -182,8 +183,8 @@ redact:
 ```
 
 The secrets Detective recognises are always masked; `redact` masks IP and email addresses too, in log lines, metric
-labels and trace attributes alike. Add `url` if your logs carry links people share, and `mask_patterns` for identifiers of your own, such as
-customer numbers.
+labels and trace attributes alike. Add `url` if your logs carry links people share, and `mask_patterns` for
+identifiers of your own, such as customer numbers ([Redaction](technical/redaction.md)).
 
 Then ask the endpoint what it supports:
 
@@ -192,12 +193,18 @@ docker compose run --rm detective probe
 ```
 
 It tries plain answers, structured output, native tool calls and thinking, and suggests the `features` to set; for
-a model that thinks, it says how to turn thinking off with `extra_body`. A model that does native tool calls and `json_schema` output triages
-best; without them, Detective falls back to a JSON protocol in the prompt.
+a model that thinks, it says how to turn thinking off with `extra_body`, and it says what the endpoint reports of
+each request's tokens and cost. A model that does native tool calls and `json_schema` output triages best; without
+them, Detective falls back to a JSON protocol in the prompt.
+
+To see what triage costs, give the model's prices per million tokens in `llm.prices`, with `llm.currency`, or use a
+provider that reports each request's cost; the Status page and the Overview then show the spend
+([counting the cost](technical/triage.md#counting-the-cost)).
 
 What the LLM gets is an evidence pack: the signals and their recent values, log lines from your scopes, changes,
-alerts and earlier findings, all redacted as above. Pick a provider whose terms suit that. A `system_card`, a short
-Markdown file about your environment (what depends on what, schedules, known noise), helps it judge.
+alerts and earlier findings, all redacted as above. Pick a provider whose terms suit that. A
+[`system_card`](technical/configuration.md#top-level), a short Markdown file about your environment (what depends on
+what, schedules, known noise), helps it judge.
 
 ## 7. See what it would have found
 
@@ -210,8 +217,9 @@ docker compose run --rm detective backtest -triage 5
 
 It runs the detectors over history and lists the candidates they would have raised, per day; `-triage 5` also judges
 five of them, spread over the period, as each looked when it opened. Ten to twenty candidates a day on a small stack
-is usual. If one signal makes most of them, skip it (`detect.disable`) or replace it with your own version of it
-(`custom_signals`).
+is usual. If one signal makes most of them, skip it ([`detect.disable`](technical/configuration.md#detect)) or
+replace it with your own version of it ([`custom_signals`](technical/configuration.md#custom_signals));
+[Tuning](technical/tuning.md) has more.
 
 ## 8. Run it in shadow mode
 
@@ -233,12 +241,14 @@ this machine (`"8080:8080"`) for the people who review findings and for a Promet
 docker compose up -d
 ```
 
-Shadow mode is the default: findings are stored and annotated in Grafana, and nothing goes to Alertmanager. The
-first start reads two weeks of history, which takes a few minutes; later starts read only what's new. Detective reads
-its configuration when it starts, so after changing it, `docker compose restart detective`.
+[Shadow mode](technical/notifications.md#shadow-mode) is the default: findings are stored and annotated in Grafana,
+and nothing goes to Alertmanager. The first start reads two weeks of history, which takes a few minutes; later starts
+read only what's new. Detective reads its configuration when it starts, so after changing it,
+`docker compose restart detective`.
 
 Detective's annotations belong to the Grafana organisation, not to one dashboard. To see them on a dashboard, add an
-annotation query in its settings: the Grafana datasource, filtered by tags, with the tag `detective`.
+[annotation query](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/annotate-visualizations/)
+in its settings: the Grafana datasource, filtered by tags, with the tag `detective`.
 
 Watch Detective itself: scrape `/metrics`, load
 [`deploy/prometheus/detective-rules.yaml`](../deploy/prometheus/detective-rules.yaml) into your rules, and import
@@ -250,12 +260,14 @@ Watch Detective itself: scrape `/metrics`, load
 In the web UI, open each finding and mark it: **useful** (key 1) when it was worth someone's attention, **noise**
 (2) when it wasn't, **wrong cause** (3) when the explanation was wrong. Triage sees these labels the next time the
 same problem comes up. The **Overview** shows what turning notifications on would mean: how many findings a day
-would notify, and how many of those were useful.
+would notify, and how many of those were useful ([the pages](technical/web-ui.md#the-pages)). Noise that keeps
+coming back gets a suggested [suppression rule](technical/notifications.md#suppression-rules) on the Rules page.
 
 ## 10. Turn notifications on
 
-When the overview looks right to you, add your Alertmanagers and leave shadow mode, then restart Detective
-(`docker compose restart detective`) to read the changed configuration:
+When the overview looks right to you, add your
+[Alertmanagers](https://prometheus.io/docs/alerting/latest/alertmanager/) and leave shadow mode, then restart
+Detective (`docker compose restart detective`) to read the changed configuration:
 
 ```yaml
 alertmanagers: # every member of the cluster
@@ -274,11 +286,13 @@ notify:
 
 `detective check` shows which receiver each severity would reach. Alerts are named `DetectiveFinding` and carry a
 `severity` (`critical`, `warning` or `info`, or your own values with `severity_labels`), the entity's labels and a
-short `finding` ID; route them as you route any alert.
+short `finding` ID; route them as you route any alert. [Notifications](technical/notifications.md#alertmanager) says
+what else an alert carries.
 
 ## Next
 
 - The [configuration reference](technical/configuration.md): every key, its default and what it does.
 - The [metrics reference](technical/metrics.md): what Detective says about itself at `/metrics`.
 - [Comparing models and prompts](technical/tuning.md#comparing-models-and-prompts), with the findings you've labelled.
-- [Logging](technical/observability.md#logging) and [tracing](technical/observability.md#tracing), to see what Detective does.
+- [Logging](technical/observability.md#logging) and [tracing](technical/observability.md#tracing), to see what Detective
+  does.

@@ -8,8 +8,8 @@ default; `server.web_ui: true` turns it on.
 ![A finding's page: its verdict, severity and confidence, the probable cause with the evidence it cites, a cause the verifier dropped, the timeline of its signals, its earlier judgement, and buttons for feedback](../images/finding.png)
 
 - **Findings:** a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier
-  changed, the signals and the model's tool calls, and buttons for feedback. Keyboard shortcuts cover the whole
-  review.
+  changed, the signals, the model's tool calls, what each judgement cost, and buttons for feedback. Keyboard shortcuts
+  cover the whole review.
 - **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
   triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
 - **Overview:** what Detective found over a period and how well it judged it:
@@ -17,6 +17,7 @@ default; `server.web_ui: true` turns it on.
   - findings and signals a day;
   - the feedback by verdict and severity, and how each triage prompt version did;
   - the signals, entities and problems that make the most noise, and how triage went;
+  - what the LLM cost: a day, by prompt version, and this month so far with the month at the last week's rate;
   - with `metricml`, the candidates the learned models opened alone, led or joined, with their findings' feedback
     against the candidates without them.
 
@@ -24,10 +25,13 @@ default; `server.web_ui: true` turns it on.
   of those were useful.
 - **Rules:** the suppression rules, what each held back, and the rules noise feedback suggests
   ([Notifications](notifications.md#suppression-rules)).
-- **Status:** leads with what's wrong with Detective now, if anything: evaluations stalled, store writes or reads
-  failing, the LLM failing or triage falling behind, notifications unsent, annotations refused, classification
-  behind, a signal skipped that shouldn't be, a credential over plain HTTP, and with `metricml` the learned models
-  taking no pushes or too slow. Each says what to do and which metric to graph. Log levels can be changed here too
+- **Status:** leads with what's wrong with Detective now, if anything: evaluations stalled, reads of a signal or a
+  scope's logs failing, store writes or reads failing, the LLM failing or its spending limit reached, triage falling
+  behind, notifications unsent, annotations refused or unwritten, classification behind, a signal skipped that
+  shouldn't be, a credential over plain HTTP, memory near its limit, and with `metricml` the learned models taking no
+  pushes, too slow, or their backfill failing or behind. Each says what to do and which metric to graph. Below them,
+  panels on Detective itself, evaluation, triage and the LLM (requests, tokens and cost by purpose), logs, delivery,
+  the store and, with `metricml`, the learned models, then the signals. Log levels can be changed here too
   ([Logging](observability.md#logging)).
 - **Metric ML** and **`/showcase`:** with `metricml.enabled`, the learned models and their live displays
   ([Learned models](learned-models.md#the-metric-ml-page)).
@@ -87,9 +91,9 @@ people or Prometheus reach Detective by a name it doesn't know, add the name to
 [`server.allowed_hosts`](configuration.md#server). Anything reachable beyond a trusted network needs `server.auth` and
 TLS, or an authenticating reverse proxy.
 
-**Refusals:** `detective_auth_refused_total{reason}` counts the requests refused for their credential: `no
-credential`, `wrong credential` or `no client certificate`. While wrong credentials keep coming, a WARN, `wrong
-credentials`, says how many at most once a minute. Detective doesn't slow down guessing; a reverse proxy in front can.
+**Refusals:** `detective_auth_refused_total{reason}` counts the requests refused for their credential: `no credential`,
+`wrong credential` or `no client certificate`. While wrong credentials keep coming, a WARN, `wrong credentials`, says
+how many at most once a minute. Detective doesn't slow down guessing; a reverse proxy in front can.
 
 | `server` setting | The web UI |
 |---|---|
