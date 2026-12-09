@@ -24,7 +24,12 @@ It may make a few read-only queries (the metrics that exist and their labels, Pr
 traces, alerts), at most [`llm.max_tool_rounds`](configuration.md#llm) rounds of them, then gives a verdict:
 `anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, and next checks.
 
-The prompt has a version, such as `triage/10`; every finding records the one that judged it, the overview compares
+The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
+answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools
+when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the
+schema.
+
+The prompt has a version, such as `triage/11`; every finding records the one that judged it, the overview compares
 them, and [`detective eval`](tuning.md#comparing-models-and-prompts) tries a new one against the labelled findings
 before it goes live.
 
@@ -65,7 +70,8 @@ model for it, and `llm.classify_extra_body` settings of its own, such as less th
 Every LLM request is counted in `detective_llm_requests_total` and its tokens in `detective_llm_tokens_total`
 ([metrics](metrics.md)); the dashboard shows them a day.
 
-- **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default).
+- **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default),
+  and one more when its answer isn't in the verdict's form or needs a repair.
 - **A candidate** is judged once, and again up to three times when new signals join it.
 - **Classification** is one request for each batch of new templates; there are many in the first days, few after.
 - **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.

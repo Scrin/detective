@@ -4229,7 +4229,7 @@
     {
       "type": "timeseries",
       "title": "How triages ended, per day",
-      "description": "forced_final: the model used all its tool rounds and was asked for its verdict. A growing share of it, or of repaired, means the prompt or the tools need work.",
+      "description": "asked: the model stopped calling tools with an answer that wasn't the verdict, which was then asked for, a request more. forced_final: it was still calling tools when its rounds ran out. A growing share of either, or of repaired, means the prompt or the tools need work.",
       "id": 55,
       "datasource": {
         "type": "prometheus",
@@ -4307,6 +4307,21 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "#d95926"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "asked"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9085e9"
                 }
               }
             ]

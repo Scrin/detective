@@ -94,6 +94,48 @@ func TestTriageWithATool(t *testing.T) {
 	}
 }
 
+// TestTriageAsksForTheVerdict checks that the model is told the verdict's form when it has tool rounds, and that an
+// answer in prose after them is kept and turned into the verdict, rather than dropped and judged afresh.
+func TestTriageAsksForTheVerdict(t *testing.T) {
+	prose := "The disk on web1 fills because usage rose from 10 to 40: an anomaly."
+	answer := `{"verdict":"anomaly","severity":"warning","confidence":"high","title":"Disk on web1 filling",` +
+		`"summary":"The root disk on web1 is 91.2% full.","causes":[],"next_checks":[]}`
+	c := &calls{fake: fake{replies: []string{prose, answer}}, toolName: "query_metrics", toolArgs: `{"query":"node_filesystem_avail_bytes","hours":3}`}
+	tr := triager(t, c, config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema})
+	o := &observed{}
+	tr.Observer = o
+	cs, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.reqs) != 3 || !slices.Equal(o.endings, []string{agent.EndingAsked}) || cs.Verdict.Verdict != "anomaly" {
+		t.Fatalf("%d requests, endings %q, verdict %+v: want a tool round, the prose, and the verdict asked for", len(c.reqs), o.endings, cs.Verdict)
+	}
+	if system := c.reqs[0].Messages[0].Content; !strings.Contains(system, "answer with only your verdict") || !strings.Contains(system, `"next_checks"`) {
+		t.Errorf("the system prompt doesn't give the verdict's form: %q", system)
+	}
+	last := c.reqs[2]
+	n := len(last.Messages)
+	if last.Messages[n-2].Role != "assistant" || last.Messages[n-2].Content != prose || last.Messages[n-1].Content != "Give that judgement as the verdict object." {
+		t.Errorf("the last request must hold the prose and ask for it as the verdict: %+v", last.Messages[n-2:])
+	}
+	if last.ResponseFormat == nil || last.ResponseFormat.Type != "json_schema" || len(last.Tools) != 0 {
+		t.Errorf("the last request has response format %+v and %d tools: want the schema and no tools", last.ResponseFormat, len(last.Tools))
+	}
+
+	// Without tool rounds, the one request asks for the verdict in its schema, and the prompt needn't describe it.
+	f := &fake{replies: []string{answer}}
+	r, _ := redact.New(nil, nil)
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: series{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	tr = agent.NewTriager(f, &config.LLM{Model: "m", Features: config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema}}, tools, r, "")
+	if _, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reqs) != 1 || strings.Contains(f.reqs[0].Messages[0].Content, "answer with only your verdict") {
+		t.Errorf("%d requests, system prompt %q: want one, without the verdict's form", len(f.reqs), f.reqs[0].Messages[0].Content)
+	}
+}
+
 func TestTriageRepairsAnAnswer(t *testing.T) {
 	bad := `{"verdict":"broken","severity":"warning","confidence":"high","title":"x","summary":"One. Two. Three. Four.","causes":[],"next_checks":[]}`
 	good := `{"verdict":"expected","severity":"warning","confidence":"medium","title":"Nightly backup","summary":"A backup fills the disk. It runs nightly. It ends by six. Nothing else.","causes":[],"next_checks":[]}`

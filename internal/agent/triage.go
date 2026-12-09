@@ -28,10 +28,10 @@ var triagePrompt string
 var investigatePrompt string
 
 // InvestigatePrompt names the investigation prompt's version.
-const InvestigatePrompt = "investigate/2"
+const InvestigatePrompt = "investigate/3"
 
 // TriagePrompt names the triage prompt's version. Every finding records it.
-const TriagePrompt = "triage/10"
+const TriagePrompt = "triage/11"
 
 // maxCallsPerRound caps the tool calls run from one answer, and maxToolResult the characters of one result.
 const (
@@ -146,7 +146,8 @@ const (
 // How a triage's conversation ended.
 const (
 	EndingAnswered    = "answered"     // the model gave its verdict
-	EndingForcedFinal = "forced_final" // it was asked for its verdict after the tool rounds ran out, or after an answer that wasn't one
+	EndingAsked       = "asked"        // it stopped calling tools with an answer that wasn't the verdict, and was asked for it
+	EndingForcedFinal = "forced_final" // it was still calling tools when the rounds ran out, and was asked for its verdict
 	EndingRepaired    = "repaired"     // its verdict was unusable, and one repair fixed it
 	EndingFailed      = "failed"       // no usable verdict: the LLM failed, or the repair didn't fix it
 )
@@ -179,9 +180,7 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		system += "\nAbout this environment:\n" + t.redact.String(t.card)
 	}
 	native := t.features.Tools == config.ToolsNative && t.tools != nil
-	if !native && t.tools != nil && t.rounds > 0 {
-		system += "\n" + promptTools(t.tools.Definitions())
-	}
+	system += t.toolsPrompt(native, t.rounds)
 	cs.Transcript = []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: "The candidate: " + t.redact.String(c.Title) + "\n\nThe evidence:\n\n" + p.String()},
@@ -197,24 +196,27 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 	v, ending, err := t.converse(ctx, cs, native)
 	if err != nil {
 		cs.Error = err.Error()
-		t.ended(EndingFailed)
+		t.ended(ctx, cs, EndingFailed)
 		return cs, err
 	}
 	repaired, err := t.verify(ctx, cs, v, p, c, maxLLM)
 	switch {
 	case err != nil:
 		cs.Error = err.Error()
-		t.ended(EndingFailed)
+		t.ended(ctx, cs, EndingFailed)
 		return cs, err
 	case repaired:
-		t.ended(EndingRepaired)
+		t.ended(ctx, cs, EndingRepaired)
 	default:
-		t.ended(ending)
+		t.ended(ctx, cs, ending)
 	}
 	return cs, nil
 }
 
-func (t *Triager) ended(ending string) {
+// ended logs how a triage's conversation ended, and tells the observer.
+func (t *Triager) ended(ctx context.Context, cs *Case, ending string) {
+	t.log().DebugContext(ctx, "triage ended", "candidate", cs.Candidate, "ending", ending, "requests", cs.Usage.Requests,
+		"tool_calls", cs.ToolCalls)
 	if t.Observer != nil {
 		t.Observer.Ended(ending)
 	}
@@ -271,9 +273,7 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 		system += "\nAbout this environment:\n" + t.redact.String(t.card)
 	}
 	native := t.features.Tools == config.ToolsNative && t.tools != nil
-	if !native && t.tools != nil {
-		system += "\n" + promptTools(t.tools.Definitions())
-	}
+	system += t.toolsPrompt(native, rounds)
 	cs.Transcript = []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: "The question: " + t.redact.String(question) + "\n\nWhat Detective knows:\n\n" + p.String()},
@@ -304,10 +304,11 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 	return cs, nil
 }
 
-// converse runs the tool rounds and returns the model's verdict, and whether the model gave it or was asked for it
-// when the rounds ran out.
+// converse runs the tool rounds and returns the model's verdict, and how the conversation ended: with the verdict in
+// the model's own answer, or asked for after an answer that wasn't one or after the rounds ran out.
 func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict, string, error) {
 	ending := EndingAnswered // without tool rounds, the one answer is the model's own
+	ask := "Give your judgement now."
 	for round := 0; round < t.rounds && t.tools != nil; round++ {
 		ending = EndingForcedFinal
 		req := llm.Request{Model: t.model, Messages: cs.Transcript, Extra: t.extra, Purpose: purpose(cs)}
@@ -330,9 +331,17 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 		}
 		if len(calls) == 0 {
 			var v Verdict
-			if resp.Choices[0].FinishReason != "length" && decodeObject(msg.Content, &v) == nil && v.Verdict != "" {
+			cut := resp.Choices[0].FinishReason == "length"
+			if !cut && decodeObject(msg.Content, &v) == nil && v.Verdict != "" {
 				cs.Transcript = append(cs.Transcript, msg)
 				return &v, EndingAnswered, nil
+			}
+			// It has judged, but not in the verdict's form: keep what it said, so the last word puts that judgement
+			// in the form rather than judging afresh. An answer cut off is left out.
+			ending = EndingAsked
+			if !cut && strings.TrimSpace(msg.Content) != "" {
+				cs.Transcript = append(cs.Transcript, msg)
+				ask = "Give that judgement as the verdict object."
 			}
 			break
 		}
@@ -354,7 +363,7 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 	// The last word, in the verdict's schema and without tools.
 	req := llm.Request{
 		Model: t.model, Extra: t.extra, Purpose: purpose(cs),
-		Messages: append(cs.Transcript, llm.Message{Role: "user", Content: "Give your judgement now."}),
+		Messages: append(cs.Transcript, llm.Message{Role: "user", Content: ask}),
 	}
 	var v Verdict
 	if err := answer(ctx, t.llm, t.features, req, "verdict", verdictSchema, &v, &cs.Usage); err != nil {
@@ -441,6 +450,27 @@ func (t *Triager) repair(ctx context.Context, cs *Case, problems []string) (*Ver
 	cs.Transcript = req.Messages
 	return &fixed, nil
 }
+
+// toolsPrompt is what the system prompt gains when the model has tool rounds: without native tool calling, how to
+// call the tools; and the verdict's form, so the answer that ends the rounds can be the verdict itself.
+func (t *Triager) toolsPrompt(native bool, rounds int) string {
+	if t.tools == nil || rounds <= 0 {
+		return ""
+	}
+	s := "\n" + promptVerdict
+	if !native {
+		s = "\n" + promptTools(t.tools.Definitions()) + s
+	}
+	return s
+}
+
+// promptVerdict tells the model the verdict's form from the start. Without it, a model with native tools ends its
+// rounds in prose, which has to be asked for again in the form: a request more for every triage.
+var promptVerdict = func() string {
+	schema, _ := json.Marshal(verdictSchema)
+	return "When you have judged, stop calling tools and answer with only your verdict: one JSON object and nothing " +
+		"else, matching this JSON schema:\n" + string(schema) + "\n"
+}()
 
 // promptTools describes the tools for an endpoint without native tool calling.
 func promptTools(defs []llm.Tool) string {

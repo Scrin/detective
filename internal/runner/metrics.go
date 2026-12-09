@@ -189,7 +189,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"tool", "outcome"}),
 		triageEndings: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_triage_endings_total",
-			Help: "How triage conversations ended: answered, forced_final (asked for the verdict when the tool rounds ran out), repaired or failed.",
+			Help: "How triage conversations ended: answered, asked (for the verdict, after an answer that wasn't one), forced_final (asked for the verdict when the tool rounds ran out), repaired or failed.",
 		}, []string{"ending"}),
 		verifierCauses: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_verifier_causes_total", Help: "Causes the verifier checked, by outcome: kept or dropped.",
@@ -504,7 +504,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	})
 	zeroCounters(m.evidenceMissing, []string{"series", "context", "fields", "breakdown", "alerts", "silences", "past"})
 	zeroCounters(m.redactions, []string{"secret", "ip", "email", "url"})
-	zeroCounters(m.triageEndings, []string{agent.EndingAnswered, agent.EndingForcedFinal, agent.EndingRepaired, agent.EndingFailed})
+	zeroCounters(m.triageEndings, []string{agent.EndingAnswered, agent.EndingAsked, agent.EndingForcedFinal, agent.EndingRepaired, agent.EndingFailed})
 	zeroCounters(m.verifierCauses, []string{"kept", "dropped"})
 	zeroCounters(m.verifierDrops, []string{agent.DropCitation, agent.DropNoEvidence, agent.DropQuote, agent.DropNumber})
 	zeroCounters(m.verifierAdded, []string{"quote", "time", "number"})
