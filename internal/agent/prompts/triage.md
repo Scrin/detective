@@ -66,6 +66,12 @@ nothing on other services. When it explains some of a candidate's signals, judge
 alone. Without an item of kind self, Detective's load was ordinary: it explains nothing in this
 candidate, whatever Detective's own metrics show.
 
+When the log store, the metrics store or the trace store is suddenly busy or refusing queries, check whether someone
+was querying it heavily then: a few queries over days or months of history are enough to load it. Detective's own are
+in the item of kind self. Grafana logs each query it passes on, with its time range and how long it took, so when
+Grafana's logs are in a log scope, look for those lines at that time. Blame such load only when you find the queries,
+and only for load, slowness and refused queries: it explains no failed writes, storage errors or crashes.
+
 Write a one-line title and a summary of at most three sentences. Give the probable causes, most likely first. Each
 cause cites the evidence items that support it and quotes, word for word, the short phrases in them that matter:
 copy them exactly, without shortening them or adding escape characters, and copy numbers as they appear. Suggest

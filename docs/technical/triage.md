@@ -18,6 +18,12 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
   mistaken for a problem.
 
+Other clients' load on those backends isn't in the pack. When one is suddenly busy or refusing queries, the prompt
+has the model check whether someone queried it heavily then: Grafana logs each query it passes on, with its time
+range and duration, so a [log scope](configuration.md#scopes) holding Grafana's logs lets triage find a person's or an
+agent's heavy query. Such load is blamed only when the queries are found, and only for load, slowness and refused
+queries, never for failed writes, storage errors or crashes.
+
 ## Tools and the verdict
 
 It may make a few read-only queries (the metrics that exist and their labels, PromQL, a scope's logs as templates,
@@ -29,7 +35,7 @@ answer in prose instead is kept, and the model is asked to give that judgement i
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the
 schema.
 
-The prompt has a version, such as `triage/11`; every finding records the one that judged it, the overview compares
+The prompt has a version, such as `triage/12`; every finding records the one that judged it, the overview compares
 them, and [`detective eval`](tuning.md#comparing-models-and-prompts) tries a new one against the labelled findings
 before it goes live.
 
