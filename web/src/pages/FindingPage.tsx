@@ -396,7 +396,8 @@ const choices: { feedback: Feedback; key: string; style: string; active: string 
 const meanings: Record<Feedback, string> = {
   useful: 'It deserved someone’s attention, whatever the verdict says.',
   noise: 'It didn’t deserve anyone’s attention.',
-  'wrong-cause': 'Something real happened, but the explanation is wrong.',
+  'wrong-cause':
+    'Something real happened, but the explanation is wrong. Say in the note what really caused it, if you know.',
 }
 
 /** Whether this finding needs a verdict, from whether it notifies people. */
@@ -460,7 +461,9 @@ function FeedbackPanel({
           </p>
           <p>
             The next triage of the same problem sees the labels of up to five earlier findings, so labelling recurring
-            ones teaches Detective your environment. The note is for people; the LLM doesn’t see it.
+            ones teaches Detective your environment. The note is for people; the LLM doesn’t see it. On a wrong cause,
+            write the real one there: <code className="text-zinc-300">detective eval</code> shows it beside a model’s
+            new explanation, so you can tell whether that one is right.
           </p>
         </div>
       )}
@@ -484,7 +487,11 @@ function FeedbackPanel({
         value={note}
         onChange={(e) => setNote(e.target.value)}
         rows={2}
-        placeholder="Note (optional): why, or what it missed"
+        placeholder={
+          f.feedback === 'wrong-cause'
+            ? 'Note: what really caused it, if you know'
+            : 'Note (optional): why, or what it missed'
+        }
         className="mt-3 w-full resize-y rounded-md bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-200 ring-1 ring-zinc-800 placeholder:text-zinc-600 focus:ring-violet-500/60 focus:outline-none"
       />
       <div className="mt-2 flex min-h-6 items-center justify-between gap-2 text-xs">

@@ -35,9 +35,14 @@ configuration, with an end date and a reason.
 ## Comparing models and prompts
 
 `detective eval` takes the findings people gave feedback on and asks each variant to judge them again. Useful findings
-should notify; noise and wrong-cause ones shouldn't. For each variant it reports how many useful findings would
-notify, how many of the others would, the useful share (of the answers that would notify, how many are on useful
-findings), the tokens, cost and time it took; then every case's answers side by side. The cost is at
+should notify; noise ones shouldn't. For each variant it reports how many useful, noise and wrong-cause findings would
+notify, the useful share (of the answers that would notify, how many are on useful findings), the tokens, cost and
+time it took; then every case's answers side by side.
+
+A wrong-cause label judged the explanation given then, and a variant may now give the right one: a notification with
+it isn't a wrong one. So the useful share, which counts every wrong-cause notification against the variant, is the
+lower bound, and the report ends with each answer that would notify on a wrong-cause case, its title and first cause
+beside the explanation labelled wrong and the note people wrote with the label, to read. The cost is at
 [`llm.prices`](configuration.md#llm) or as the provider reported it, so on OpenRouter variants compare by what they
 actually cost.
 

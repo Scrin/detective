@@ -417,13 +417,15 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 	}
 	fmt.Fprintf(w, "Judged %d cases (%d useful, %d noise, %d wrong cause, %d without feedback) from %s, %d %s each.\n",
 		len(cases), labels[finding.Useful], labels[finding.Noise], labels[finding.WrongCause], labels[""], mode, runs, plural(runs, "run", "runs"))
-	fmt.Fprintln(w, "Useful findings should notify; noise and wrong-cause ones shouldn't. The useful share: of the answers that would notify, how many are on useful findings.")
+	fmt.Fprintln(w, "Useful findings should notify; noise ones shouldn't. A wrong-cause label judged the explanation given then, so a "+
+		"wrong-cause case that notifies may have the right one now: those answers are listed at the end, to read.")
+	fmt.Fprintln(w, "The useful share: of the answers that would notify, how many are on useful findings, counting wrong-cause ones against it.")
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOT USEFUL NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tCOST\tMEDIAN TIME")
+	fmt.Fprintln(tw, "\nVARIANT\tUSEFUL NOTIFIED\tNOISE NOTIFIED\tWRONG CAUSE NOTIFIED\tUSEFUL SHARE\tUNSTEADY CASES\tFAILED\tTOKENS\tCOST\tMEDIAN TIME")
 	unpriced := false
 	for _, v := range set {
-		var useful, usefulN, other, otherN, failed, tokens int
+		var useful, usefulN, noise, noiseN, wrong, wrongN, failed, tokens int
 		var usage agent.Usage
 		costed := 0
 		var took []time.Duration
@@ -449,16 +451,21 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 				if a.Notify {
 					usefulN++
 				}
-			case finding.Noise, finding.WrongCause:
-				other++
+			case finding.Noise:
+				noise++
 				if a.Notify {
-					otherN++
+					noiseN++
+				}
+			case finding.WrongCause:
+				wrong++
+				if a.Notify {
+					wrongN++
 				}
 			}
 		}
 		share := "-"
-		if usefulN+otherN > 0 {
-			share = fmt.Sprintf("%.0f%%", 100*float64(usefulN)/float64(usefulN+otherN))
+		if n := usefulN + noiseN + wrongN; n > 0 {
+			share = fmt.Sprintf("%.0f%%", 100*float64(usefulN)/float64(n))
 		}
 		unsteady := "-"
 		if runs > 1 {
@@ -483,8 +490,8 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 				unpriced = true
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%d of %d\t%d of %d\t%s\t%s\t%d\t%s\t%s\t%s\n", v.Name, usefulN, useful, otherN, other, share, unsteady, failed,
-			formatTokens(tokens), cost, median)
+		fmt.Fprintf(tw, "%s\t%d of %d\t%d of %d\t%d of %d\t%s\t%s\t%d\t%s\t%s\t%s\n", v.Name, usefulN, useful, noiseN, noise, wrongN, wrong,
+			share, unsteady, failed, formatTokens(tokens), cost, median)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -522,13 +529,60 @@ func writeEval(w io.Writer, cases []evalCase, set []evalVariant, answers []evalA
 			}
 			row += "\t" + strings.Join(cells, " ")
 		}
-		title := f.Verdict.Title
-		if len(title) > 60 {
-			title = title[:60] + "…"
-		}
-		fmt.Fprintln(tw, row+"\t"+title)
+		fmt.Fprintln(tw, row+"\t"+clip(f.Verdict.Title, 60))
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	return writeWrongCause(w, cases, set, answers)
+}
+
+// writeWrongCause lists the answers that would notify on wrong-cause cases, each with its explanation beside the one
+// labelled wrong and the person's note, so a person can tell a corrected explanation from the old one again.
+func writeWrongCause(w io.Writer, cases []evalCase, set []evalVariant, answers []evalAnswer) error {
+	header := false
+	for _, c := range cases {
+		f := c.finding
+		if f.Feedback != finding.WrongCause {
+			continue
+		}
+		var lines []string
+		for _, v := range set {
+			for _, a := range answers {
+				if a.Variant != v.Name || a.Finding != c.name || !a.Notify || a.Verdict == nil {
+					continue
+				}
+				line := fmt.Sprintf("  %s, run %d: %s", v.Name, a.Run, clip(a.Verdict.Title, 120))
+				if len(a.Verdict.Causes) > 0 {
+					line += " — " + clip(a.Verdict.Causes[0].Text, 200)
+				}
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		if !header {
+			fmt.Fprintln(w, "\nWrong-cause cases that would notify: is the explanation right now? Each answer's title and first cause:")
+			header = true
+		}
+		fmt.Fprintf(w, "\n%s, labelled wrong: %s\n", c.name, clip(f.Verdict.Title, 120))
+		if f.FeedbackNote != "" {
+			fmt.Fprintf(w, "  the note: %s\n", clip(f.FeedbackNote, 200))
+		}
+		for _, line := range lines {
+			fmt.Fprintln(w, line)
+		}
+	}
+	return nil
+}
+
+// clip cuts s to at most n characters, marking the cut.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 // short writes a verdict for the grid, such as anomaly/warning!, with ! when it would notify.

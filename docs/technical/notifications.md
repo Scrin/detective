@@ -63,7 +63,9 @@ the tag `detective`.
 People mark a finding `useful`, `noise` or `wrong-cause`, with an optional note, in the [web UI](web-ui.md), with
 [`detective feedback`](cli.md) or through the [API](api.md#findings-and-candidates). Triage of the same problem later,
 the same signal on the same thing by any detector, sees the label, not the note. Feedback is also what
-[`detective eval`](tuning.md) scores models and prompts against, and what suggests suppression rules.
+[`detective eval`](tuning.md#comparing-models-and-prompts) scores models and prompts against, and what suggests
+suppression rules. On a wrong cause, the note is the place for the real one, if you know it: `detective eval` shows it
+beside a model's new explanation of the same finding.
 
 ## Suppression rules
 

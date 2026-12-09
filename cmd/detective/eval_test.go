@@ -79,10 +79,11 @@ func TestEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t0 := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Minute)
-	for i, c := range []struct{ name, summary, feedback string }{
-		{"disk", "disk use on web1 far above its usual level", finding.Useful},
-		{"logs", "log lines from web1 far above its usual rate", finding.Noise},
-		{"cpu", "CPU of web1 far above its usual level", ""},
+	for i, c := range []struct{ name, summary, feedback, note string }{
+		{"disk", "disk use on web1 far above its usual level", finding.Useful, ""},
+		{"logs", "log lines from web1 far above its usual rate", finding.Noise, ""},
+		{"cpu", "CPU of web1 far above its usual level", "", ""},
+		{"mem", "memory of web1 far above its usual level", finding.WrongCause, "a backup ran"},
 	} {
 		start := t0.Add(time.Duration(i) * time.Hour)
 		cand := correlate.Candidate{
@@ -99,7 +100,7 @@ func TestEval(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.feedback != "" {
-			if err := st.SetFeedback(ctx, cand.ID, c.feedback, "", start.Add(time.Hour)); err != nil {
+			if err := st.SetFeedback(ctx, cand.ID, c.feedback, c.note, start.Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -115,13 +116,15 @@ func TestEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(strings.Fields(out.String()), " ")
-	// The labelled cases only: careful notifies the useful one and not the noise; b notifies both.
+	// The labelled cases only: careful notifies the useful one and neither the noise nor the wrong cause; b notifies all
+	// three, and its answers on the wrong-cause case are listed with the explanation labelled wrong and the note.
 	for _, want := range []string{
-		"Judged 2 cases (1 useful, 1 noise, 0 wrong cause, 0 without feedback) from the stored evidence, judged again, 2 runs each.",
-		// careful's model a has a price: 1,000 prompt and 100 completion tokens at 1 and 2 a million, four times; b's none.
-		"careful 2 of 2 0 of 2 100% 0 of 2 0 4400 0.0048 EUR (0.0012 a triage)",
-		"b 2 of 2 2 of 2 50% 0 of 2 0 4400 -",
+		"Judged 3 cases (1 useful, 1 noise, 1 wrong cause, 0 without feedback) from the stored evidence, judged again, 2 runs each.",
+		// careful's model a has a price: 1,000 prompt and 100 completion tokens at 1 and 2 a million, six times; b's none.
+		"careful 2 of 2 0 of 2 0 of 2 100% 0 of 3 0 6600 0.0072 EUR (0.0012 a triage)",
+		"b 2 of 2 2 of 2 2 of 2 33% 0 of 3 0 6600 -",
 		"noise anomaly/warning! expected/info expected/info anomaly/warning! anomaly/warning! logs anomaly",
+		"labelled wrong: mem anomaly the note: a backup ran b, run 1: judged — As the signal says. b, run 2: judged",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q:\n%s", want, got)
@@ -131,7 +134,11 @@ func TestEval(t *testing.T) {
 		t.Errorf("an unlabelled finding was judged:\n%s", got)
 	}
 
-	if len(llm.evidence) != 8 || !strings.Contains(llm.evidence[0], "E1 [signal] disk use on web1") {
+	if strings.Contains(got, "careful, run") {
+		t.Errorf("an answer that doesn't notify is listed under wrong cause:\n%s", got)
+	}
+
+	if len(llm.evidence) != 12 || !strings.Contains(llm.evidence[0], "E1 [signal] disk use on web1") {
 		t.Errorf("%d requests; first evidence %q", len(llm.evidence), llm.evidence[0])
 	}
 
