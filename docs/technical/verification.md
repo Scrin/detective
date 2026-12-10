@@ -8,6 +8,11 @@ finding never says more than the evidence holds, whatever the model wrote.
   holds it as well.
 - **`critical` needs deterministic evidence,** such as a full disk; the LLM's judgement alone stops at `warning`
   ([`notify.alertmanager.llm_max_severity`](configuration.md#notify)).
+- **A failure in itself is at least `warning` when it's judged an anomaly:** a candidate with a signature hit for
+  the OOM killer ending a process, a full disk, a disk I/O or filesystem error, or a kernel panic. What failed may
+  have restarted, but its work was lost and it fails again until something changes. An `expected` or `inconclusive`
+  verdict stays as it is, so feedback, earlier findings marked noise and suppression rules still quiet one, and
+  evidence outsiders wrote still can't carry it.
 - **Low-confidence findings are stored, not notified.**
 
 What the verifier dropped or changed is kept with the finding: the web UI shows it beside the verdict, and

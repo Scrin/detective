@@ -169,3 +169,15 @@ func TestFields(t *testing.T) {
 		}
 	}
 }
+
+// TestFault names the signatures that are failures in themselves.
+func TestFault(t *testing.T) {
+	for name, want := range map[string]bool{
+		"oom_kill": true, "disk_full": true, "io_error": true, "filesystem_error": true, "kernel_panic": true,
+		"tls_expired": false, "log_suppression": false, "segfault": false, "no_such_signature": false,
+	} {
+		if got := logmine.Fault(name); got != want {
+			t.Errorf("Fault(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

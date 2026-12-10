@@ -55,7 +55,8 @@ For the [log scopes](configuration.md#scopes) you list:
 - volume per entity, through the same detectors;
 - a template miner ([Drain](https://doi.org/10.1109/ICWS.2017.13)) that flags error messages never seen before and
   error templates far above their usual rate;
-- curated signatures, such as a full disk, I/O errors and the OOM killer.
+- curated signatures, such as a full disk, I/O errors and the OOM killer. Some are failures in themselves, and an
+  anomaly with one is at least `warning` ([verification](verification.md)).
 
 The LLM classifies each new log template once, as `error`, `warning`, `info` or `debug`, in batches, so the template
 detectors know which ones are errors; see [Triage](triage.md#classifying-log-templates).

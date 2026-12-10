@@ -10,6 +10,8 @@ import (
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/logmine"
 )
 
 // maxSummarySentences is the most sentences a summary may have.
@@ -83,12 +85,13 @@ func quantities(s string) []quantity {
 }
 
 // Verification is what the verifier did to one answer, for metrics: how many causes it kept, why it dropped the
-// others, the citations it added and why it lowered the severity, each as one of the constants below.
+// others, the citations it added and why it lowered or raised the severity, each as one of the constants below.
 type Verification struct {
 	Kept    int
 	Drops   []string
 	Added   []string
 	Lowered []string
+	Raised  []string
 }
 
 // Why the verifier drops a cause.
@@ -114,11 +117,17 @@ const (
 	LoweredUntrusted        = "untrusted"         // everything it cites is text outsiders control
 )
 
+// Why the verifier raises a severity.
+const (
+	RaisedFault = "fault" // an anomaly below warning on a candidate with a signature hit that's a failure in itself
+)
+
 // Verify checks a verdict against the evidence and the candidate, the model proposing and code disposing. It drops
 // causes whose citations, quotes or numbers the evidence doesn't bear out, after adding the items holding quotes and
 // numbers a cause cited from the wrong item. It caps the severity: critical only on deterministic evidence, no
-// higher than maxLLM otherwise, and info when everything cited is text outsiders control. It returns what's kept and
-// notes on what wasn't.
+// higher than maxLLM otherwise, and info when everything cited is text outsiders control; and it sets a floor: an
+// anomaly with a signature hit that's a failure in itself, such as the OOM killer ending a process, is at least
+// warning. It returns what's kept and notes on what wasn't.
 func Verify(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (Verdict, []string) {
 	kept, notes, _ := verifyAll(v, p, c, maxLLM)
 	return kept, notes
@@ -150,6 +159,13 @@ func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity
 		v.Severity = string(config.SeverityInfo)
 		did.Lowered = append(did.Lowered, LoweredNotAnomaly)
 	}
+	if v.Verdict == "anomaly" && rank(v.Severity) < rank(string(config.SeverityWarning)) {
+		if s, ok := faultSignal(c); ok {
+			notes = append(notes, fmt.Sprintf("severity %s raised to warning: signal %s (%s) is a failure in itself", v.Severity, s.Name, s.Detector))
+			v.Severity = string(config.SeverityWarning)
+			did.Raised = append(did.Raised, RaisedFault)
+		}
+	}
 	if v.Severity == string(config.SeverityCritical) && !c.Critical {
 		notes = append(notes, fmt.Sprintf("severity critical lowered to %s: no signal justifies critical on its own", maxLLM))
 		v.Severity = string(maxLLM)
@@ -166,6 +182,17 @@ func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity
 		did.Lowered = append(did.Lowered, LoweredUntrusted)
 	}
 	return v, notes, did
+}
+
+// faultSignal returns a signal of c's that's a failure in itself: a signature hit such as the OOM killer ending a
+// process, which is deterministic and stays a failure though what failed may have restarted.
+func faultSignal(c correlate.Candidate) (detect.Signal, bool) {
+	for _, s := range c.Signals {
+		if s.Detector == detect.DetectorSignature && logmine.Fault(s.Name) {
+			return s, true
+		}
+	}
+	return detect.Signal{}, false
 }
 
 func rank(severity string) int {

@@ -13,6 +13,10 @@ type Signature struct {
 	Description string
 	// Critical means a hit justifies critical severity on its own.
 	Critical bool
+	// Fault means a hit is a failure in itself, whatever came after it: a process killed, a write refused, a disk or
+	// the kernel failing. A candidate with one that's judged an anomaly is at least a warning, though what failed
+	// may have restarted.
+	Fault bool
 	// HostWide means the hit is about the whole host, whichever program's log reported it.
 	HostWide bool
 	// hints are lower-case words one of which every match contains, so most lines skip the regexp.
@@ -24,19 +28,19 @@ type Signature struct {
 // more trust than a miss, which the template and volume detectors may still catch.
 var Signatures = []Signature{
 	{
-		Name: "disk_full", hints: []string{"no space left", "quota exceeded", "enospc"}, Description: "a write failed because a disk is full", Critical: true, HostWide: true,
+		Name: "disk_full", hints: []string{"no space left", "quota exceeded", "enospc"}, Description: "a write failed because a disk is full", Critical: true, Fault: true, HostWide: true,
 		re: regexp.MustCompile(`(?i)no space left on device|disk quota exceeded|(?-i:\bENOSPC\b)`),
 	},
 	{
-		Name: "io_error", hints: []string{"i/o error", "ata", "nvme"}, Description: "the kernel reported a disk I/O error", Critical: true, HostWide: true,
+		Name: "io_error", hints: []string{"i/o error", "ata", "nvme"}, Description: "the kernel reported a disk I/O error", Critical: true, Fault: true, HostWide: true,
 		re: regexp.MustCompile(`(?i)blk_update_request: (I/O|critical medium) error|Buffer I/O error on dev|\bI/O error, dev \w+|ata\d+(\.\d+)?: (failed command|exception Emask)|nvme\d+n?\d*: (I/O \d+ QID|controller is down|Abort status)`),
 	},
 	{
-		Name: "filesystem_error", hints: []string{"ext4-fs", "xfs", "btrfs", "read-only", "erofs"}, Description: "a filesystem reported corruption or went read-only", Critical: true, HostWide: true,
+		Name: "filesystem_error", hints: []string{"ext4-fs", "xfs", "btrfs", "read-only", "erofs"}, Description: "a filesystem reported corruption or went read-only", Critical: true, Fault: true, HostWide: true,
 		re: regexp.MustCompile(`(?i)EXT4-fs error|XFS \(\S+\): (Corruption|metadata I/O error)|BTRFS (error|critical)|remounting filesystem read-only|Read-only file system|(?-i:\bEROFS\b)`),
 	},
 	{
-		Name: "oom_kill", hints: []string{"out of memory", "oom"}, Description: "the OOM killer ended a process", HostWide: true,
+		Name: "oom_kill", hints: []string{"out of memory", "oom"}, Description: "the OOM killer ended a process", Fault: true, HostWide: true,
 		re: regexp.MustCompile(`(?i)out of memory: Kill(ed)? process \d+|invoked oom-killer: gfp_mask|oom-kill:constraint=|\bOOMKilled\b`),
 	},
 	{
@@ -60,9 +64,14 @@ var Signatures = []Signature{
 		re: regexp.MustCompile(`(?i)task \S+ blocked for more than \d+ seconds|hung_task_timeout_secs`),
 	},
 	{
-		Name: "kernel_panic", hints: []string{"kernel panic", "bug"}, Description: "the kernel panicked or hit a bug", Critical: true, HostWide: true,
+		Name: "kernel_panic", hints: []string{"kernel panic", "bug"}, Description: "the kernel panicked or hit a bug", Critical: true, Fault: true, HostWide: true,
 		re: regexp.MustCompile(`(?i)Kernel panic - not syncing|\bkernel BUG at\b|\bBUG: (unable to handle|soft lockup)`),
 	},
+}
+
+// Fault reports whether the signature called name is a failure in itself.
+func Fault(name string) bool {
+	return slices.ContainsFunc(Signatures, func(s Signature) bool { return s.Name == name && s.Fault })
 }
 
 // MatchSignatures returns the signatures raw matches.

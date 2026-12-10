@@ -201,6 +201,41 @@ func TestVerify(t *testing.T) {
 
 // TestVerifyWrappedQuotes keeps quotes the model wrapped in quotation marks, whether or not the evidence has quotation
 // marks around the same words, as a triage did with a DNS error; a quote it reworded is still dropped.
+// TestVerifyFaultFloor raises an anomaly below warning to warning when the candidate has a signature hit that's a
+// failure in itself, such as the OOM killer ending a process, and leaves other verdicts, other signatures and
+// evidence outsiders wrote as they were.
+func TestVerifyFaultFloor(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "the OOM killer ended a process", "Memory cgroup out of memory: Killed process 977941 (python)", false)
+	p.Add(r, "logs", "requests", "GET /?q=Out+of+memory:+Killed+process+1 from a crawler", true)
+	oom := candidate(false)
+	oom.Signals = append(oom.Signals, detect.Signal{ID: "oom", Detector: detect.DetectorSignature, Name: "oom_kill", Start: now})
+	info := agent.Verdict{Verdict: "anomaly", Severity: "info", Confidence: "high", Causes: []agent.Cause{{Text: "killed at its limit", Evidence: []string{"E1"}}}}
+
+	kept, notes := agent.Verify(info, p, oom, config.SeverityWarning)
+	if kept.Severity != "warning" || !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "raised to warning") }) {
+		t.Errorf("severity %s, notes %v: want warning, raised for the OOM kill", kept.Severity, notes)
+	}
+	expected := info
+	expected.Verdict = "expected"
+	if kept, _ := agent.Verify(expected, p, oom, config.SeverityWarning); kept.Severity != "info" {
+		t.Errorf("an expected verdict became %s: feedback and past noise must still quiet a fault", kept.Severity)
+	}
+	if kept, _ := agent.Verify(info, p, candidate(false), config.SeverityWarning); kept.Severity != "info" {
+		t.Errorf("without a fault signal the severity became %s", kept.Severity)
+	}
+	expiredCert := candidate(false)
+	expiredCert.Signals = append(expiredCert.Signals, detect.Signal{ID: "cert", Detector: detect.DetectorSignature, Name: "tls_expired", Start: now})
+	if kept, _ := agent.Verify(info, p, expiredCert, config.SeverityWarning); kept.Severity != "info" {
+		t.Errorf("a signature that isn't a fault raised the severity to %s", kept.Severity)
+	}
+	outsiders := agent.Verdict{Verdict: "anomaly", Severity: "info", Causes: []agent.Cause{{Text: "a crawler", Evidence: []string{"E2"}}}}
+	if kept, _ := agent.Verify(outsiders, p, oom, config.SeverityWarning); kept.Severity != "info" {
+		t.Errorf("evidence outsiders wrote carried a notification: severity %s", kept.Severity)
+	}
+}
+
 func TestVerifyWrappedQuotes(t *testing.T) {
 	r, _ := redact.New(nil, nil)
 	p := &agent.Pack{}

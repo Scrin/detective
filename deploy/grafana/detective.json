@@ -4744,8 +4744,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Citations added and severities lowered, per day",
-      "description": "Citations the verifier added, finding a cause's quote, time or number in an item it didn't cite; and severities code lowered, by why.",
+      "title": "Citations added and severities lowered or raised, per day",
+      "description": "Citations the verifier added, finding a cause's quote, time or number in an item it didn't cite; and severities code lowered or raised, by why.",
       "id": 59,
       "datasource": {
         "type": "prometheus",
@@ -4779,6 +4779,18 @@
           "expr": "sum by (reason) (increase(detective_verifier_severity_lowered_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
           "legendFormat": "lowered: {{reason}}",
           "refId": "B",
+          "range": true,
+          "instant": false,
+          "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(detective_verifier_severity_raised_total{job=\"$job\", instance=~\"$instance\"}[1d]))",
+          "legendFormat": "raised: {{reason}}",
+          "refId": "C",
           "range": true,
           "instant": false,
           "interval": "1d"

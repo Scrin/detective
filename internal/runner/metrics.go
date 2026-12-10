@@ -76,6 +76,7 @@ type metrics struct {
 	verifierDrops    *prometheus.CounterVec
 	verifierAdded    *prometheus.CounterVec
 	verifierLowered  *prometheus.CounterVec
+	verifierRaised   *prometheus.CounterVec
 	judgements       *prometheus.CounterVec
 	notifyDecisions  *prometheus.CounterVec
 	suppressed       *prometheus.CounterVec
@@ -204,6 +205,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		verifierLowered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_verifier_severity_lowered_total",
 			Help: "Severities the verifier lowered, by reason: not_anomaly, not_deterministic, llm_cap or untrusted.",
+		}, []string{"reason"}),
+		verifierRaised: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_verifier_severity_raised_total",
+			Help: "Severities the verifier raised, by reason: fault (an anomaly below warning with a signature hit that's a failure in itself).",
 		}, []string{"reason"}),
 		judgements: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_judgements_total",
@@ -386,6 +391,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.verifierDrops)
 	f(m.verifierAdded)
 	f(m.verifierLowered)
+	f(m.verifierRaised)
 	f(m.judgements)
 	f(m.notifyDecisions)
 	f(m.suppressed)
@@ -509,6 +515,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.verifierDrops, []string{agent.DropCitation, agent.DropNoEvidence, agent.DropQuote, agent.DropNumber})
 	zeroCounters(m.verifierAdded, []string{"quote", "time", "number"})
 	zeroCounters(m.verifierLowered, []string{agent.LoweredNotAnomaly, agent.LoweredNotDeterministic, agent.LoweredLLMCap, agent.LoweredUntrusted})
+	zeroCounters(m.verifierRaised, []string{agent.RaisedFault})
 
 	// The verdicts and severities a finding can have: an expected or inconclusive one is info, an untriaged one
 	// critical; and only an anomaly can notify.
@@ -570,6 +577,9 @@ func (m *metrics) Verified(v agent.Verification) {
 	}
 	for _, r := range v.Lowered {
 		m.verifierLowered.WithLabelValues(r).Inc()
+	}
+	for _, r := range v.Raised {
+		m.verifierRaised.WithLabelValues(r).Inc()
 	}
 }
 

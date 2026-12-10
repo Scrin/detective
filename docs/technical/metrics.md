@@ -97,6 +97,7 @@ compares with `detective_memory_limit_bytes`.
 | `detective_verifier_drops_total` | counter | `reason`: `citation` (cites an item that doesn't exist), `no_evidence`, `quote` (a quote isn't in what it cites), `number` (a number isn't) | Why the verifier dropped causes |
 | `detective_verifier_citations_added_total` | counter | `by`: `quote`, `time`, `number` | Citations the verifier added, having found a cause's quote, time or number in an item it didn't cite |
 | `detective_verifier_severity_lowered_total` | counter | `reason`: `not_anomaly`, `not_deterministic` (critical without a signal critical on its own), `llm_cap` (above `llm_max_severity`), `untrusted` (all its evidence is text outsiders control) | Severities the verifier lowered |
+| `detective_verifier_severity_raised_total` | counter | `reason`: `fault` (an anomaly below `warning` with a signature hit that's a failure in itself, such as the OOM killer ending a process) | Severities the verifier raised. A steady share of the anomalies means the model rates such failures lower than the floor: worth reading which, and the feedback they get |
 | `detective_feedback_total` | counter | `feedback`: `useful`, `noise`, `wrong-cause` | Feedback given in the web UI or with `detective feedback` |
 
 ## The LLM
