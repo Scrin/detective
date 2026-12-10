@@ -498,8 +498,17 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
         <span className="text-zinc-400">
           ; {formatCount(ml.raised.open)} promoted
           {ml.cap_per_day > 0 && `, ${formatCount(ml.raised.capped)} held back by the cap of ${ml.cap_per_day} a day`}
+          {ml.habitual_days > 0 && `, ${formatCount(ml.raised.habitual)} joining only as their family is habitual`}
         </span>
       </Row>
+      {ml.habitual_days > 0 && (
+        <Row label="Habitual families">
+          {formatCount(ml.habitual_families)}
+          <span className="text-zinc-400">
+            : their signals came on {ml.habitual_days} or more of the 7 days before on their entity, so they only join
+          </span>
+        </Row>
+      )}
       <Row label="Candidates they took part in">
         {formatCount(ml.candidates.alone + ml.candidates.led + ml.candidates.joined)}
         <span className="text-zinc-400">

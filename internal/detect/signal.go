@@ -40,6 +40,9 @@ type Signal struct {
 	// JoinOnly marks a signal that may join other signals' candidates, as evidence, but never opens one or keeps one
 	// open, such as a learned model's that's too common to stand on its own. Sent again without it, it may.
 	JoinOnly bool `json:"join_only,omitempty"`
+	// HabitualDays, for a learned model's signal, is on how many of the 7 days before its family's signals were active
+	// on its entity, when that's often enough to make it habitual there: it then only joins others' candidates.
+	HabitualDays int `json:"habitual_days,omitempty"`
 	// Series are the series behind a learned model's signal, worst first: a few of the entity's series of its family
 	// that behaved unlike they have lately.
 	Series []SeriesNote `json:"series,omitempty"`

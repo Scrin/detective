@@ -299,6 +299,10 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 // learned describes a learned model's signal's series, each against the range its models saw.
 func (b *Builder) learned(s detect.Signal) string {
 	var t strings.Builder
+	if s.HabitualDays > 0 {
+		fmt.Fprintf(&t, "This family was anomalous on %d of the 7 days before on this entity: that's usual for it here, "+
+			"so it only joins other signals' candidates, as context.\n", s.HabitualDays)
+	}
 	t.WriteString("Each series as modelled, against the range its models saw over the last two days:\n")
 	for _, n := range s.Series {
 		how := "moving unlike it has"

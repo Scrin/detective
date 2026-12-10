@@ -429,7 +429,7 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 		s.unscored(ti, x)
 		return
 	}
-	nd, trim := s.judge(cfg, x, v)
+	nd, trim := s.judge(cfg, x, v, s.levelMode(t, x))
 	s.last = verdict{t: ti, x: x, scored: true, ruling: nd}
 	s.tapeKM, s.tapeLV = s.tapeKM<<1, s.tapeLV<<1
 	if nd.kmeans {
@@ -482,11 +482,34 @@ func (s *series) score(d *Detector, t time.Time, x float64, v vec) {
 	}
 }
 
+// levelMode is how a value is checked against its models' ranges.
+type levelMode uint8
+
+const (
+	levelBoth  levelMode = iota // below or above the range is unusual
+	levelAbove                  // only above it: an age, where younger means a more recent refresh
+	levelNone                   // not at all: a timestamp that hasn't been refreshed in the models' span
+)
+
+// levelMode is how x, the value at t, is checked against the models' ranges. An age is unusual only for being older
+// than its models saw: a younger one means the timestamp was refreshed more recently, as when a restart refreshes
+// them all at once. And a timestamp last refreshed before the oldest model's window has no usual age to compare
+// with: it grows past every range, so it isn't judged by its level.
+func (s *series) levelMode(t time.Time, x float64) levelMode {
+	if s.kind != KindAge {
+		return levelBoth
+	}
+	if refreshed := float64(t.UnixMilli())/1000 - x; len(s.models) > 0 && refreshed < float64(s.models[0].from) {
+		return levelNone
+	}
+	return levelAbove
+}
+
 // judge rules on x and its vector v under Netdata's rule and the trimmed rule: the k-means bit when every model
-// that doesn't abstain finds v unusual, and the level bit when x is outside every model's range, once the ring covers
-// LevelMinSpan. Each model's distance to v is measured once, for both.
-func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
-	levels := time.Duration(s.models[len(s.models)-1].to-s.models[0].from)*time.Second >= cfg.LevelMinSpan
+// that doesn't abstain finds v unusual, and the level bit, as lv says, when x is outside every model's range, once
+// the ring covers LevelMinSpan. Each model's distance to v is measured once, for both.
+func (s *series) judge(cfg *Config, x float64, v vec, lv levelMode) (nd, trim ruling) {
+	levels := lv != levelNone && time.Duration(s.models[len(s.models)-1].to-s.models[0].from)*time.Second >= cfg.LevelMinSpan
 	var out [2]ruling
 	voters := 0
 	for i := range out {
@@ -510,7 +533,7 @@ func (s *series) judge(cfg *Config, x float64, v vec) (nd, trim ruling) {
 				}
 			}
 			if levels {
-				out[i].lvRatio = min(out[i].lvRatio, m.levelRatio(x, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, rule))
+				out[i].lvRatio = min(out[i].lvRatio, m.levelRatio(x, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, rule, lv == levelAbove))
 			}
 		}
 	}

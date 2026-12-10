@@ -203,6 +203,14 @@ func TestLearnedSeries(t *testing.T) {
 	if !strings.Contains(signal.Text, "context only") {
 		t.Errorf("the join-only signal's item %q doesn't say it's context only", signal.Text)
 	}
+
+	// A habitual family's signal says how habitual it is, before its series.
+	c.Signals[1].HabitualDays = 5
+	for _, it := range b.Build(t.Context(), c, nil, t0.Add(10*time.Minute)).Items {
+		if it.Kind == "learned" && !strings.HasPrefix(it.Text, "This family was anomalous on 5 of the 7 days before on this entity") {
+			t.Errorf("a habitual family's learned item %q doesn't open by saying so", it.Text)
+		}
+	}
 }
 
 // TestKnownNoise checks that a signal a suppression rule matches says so in its item, with the rule's reason, and

@@ -32,6 +32,10 @@ type MetricML struct {
 	// several families' signals of one event on one entity take one each. Over it, they only join. 0 means
 	// no cap.
 	MaxCandidatesPerDay int `yaml:"max_candidates_per_day"`
+	// HabitualDays is on how many of the 7 days before a family's signals must have been active on an entity for the
+	// family to be habitual there: anomalous that often, it's part of the entity's ordinary life, and its signals only
+	// join others' candidates there, never open one. 0 turns it off.
+	HabitualDays int `yaml:"habitual_days"`
 	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
 	Workers int `yaml:"workers"`
 	// KeepIntervals is how long the spans each series was anomalous in stay in the store, for its page in the web UI;
@@ -91,6 +95,7 @@ func DefaultMetricML() MetricML {
 		},
 		CloseAfter:          model.Duration(30 * time.Minute),
 		MaxCandidatesPerDay: 10,
+		HabitualDays:        4,
 		Push:                MetricMLPush{MaxSeries: 20000, Failover: model.Duration(90 * time.Second)},
 		KeepIntervals:       model.Duration(7 * 24 * time.Hour),
 		ForgetAfter:         model.Duration(24 * time.Hour),
@@ -154,6 +159,9 @@ func (m *MetricML) validate() error {
 	}
 	if m.MaxCandidatesPerDay < 0 {
 		errs = append(errs, errors.New("max_candidates_per_day must not be negative (0 means no cap)"))
+	}
+	if m.HabitualDays < 0 || m.HabitualDays > 7 {
+		errs = append(errs, errors.New("habitual_days must be 0 (off) to 7, of the 7 days before"))
 	}
 	if m.Workers < 0 {
 		errs = append(errs, errors.New("workers must not be negative (0 means one per CPU)"))

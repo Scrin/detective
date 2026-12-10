@@ -153,6 +153,52 @@ func TestTransform(t *testing.T) {
 	}
 }
 
+// TestAgeJudgedOneWay: an age is unusual for being older than its models saw, never younger; and a timestamp not
+// refreshed in the models' span isn't judged by its level, as it grows past every range.
+func TestAgeJudgedOneWay(t *testing.T) {
+	labels := map[string]string{"__name__": "backup_last_success_timestamp_seconds", "host": "h1", "job": "app"}
+	anomalous := func(d *Detector, at time.Time) bool {
+		gs := d.Groups(at, RuleNetdata)
+		return len(gs) > 0 && len(gs[0].Anomalous) > 0
+	}
+
+	// Refreshed every half hour, then not at all: anomalous once it's older than its models saw.
+	d := New(DefaultConfig(), compose(), nil)
+	stop := t0.Add(60 * time.Hour)
+	stale := false
+	run(d, labels, t0, stop.Add(3*time.Hour), func(at time.Time) float64 {
+		if at.After(stop) {
+			at = stop
+		}
+		return float64(at.Truncate(30 * time.Minute).Unix())
+	}, func(at time.Time) {
+		stale = stale || at.After(stop.Add(2*time.Hour)) && anomalous(d, at)
+	})
+	if !stale {
+		t.Error("a timestamp no longer refreshed isn't anomalous 2 hours on")
+	}
+
+	// Last refreshed before the models' span, then refreshed at once, as by a restart: neither its age growing past
+	// every range nor the young age after the refresh is unusual. The moment of the refresh may be, by its shape.
+	d = New(DefaultConfig(), compose(), nil)
+	static, refresh := t0.Add(-10*24*time.Hour), t0.Add(60*time.Hour)
+	var flagged []string
+	run(d, labels, t0, refresh.Add(6*time.Hour), func(at time.Time) float64 {
+		if at.Before(refresh) {
+			return float64(static.Unix())
+		}
+		return float64(refresh.Unix())
+	}, func(at time.Time) {
+		quiet := at.After(t0.Add(50*time.Hour)) && at.Before(refresh) || at.After(refresh.Add(30*time.Minute))
+		if quiet && anomalous(d, at) {
+			flagged = append(flagged, at.Sub(refresh).String())
+		}
+	})
+	if len(flagged) > 0 {
+		t.Errorf("anomalous at %d steps, the first %s after the refresh: want none", len(flagged), flagged[0])
+	}
+}
+
 func TestPairs(t *testing.T) {
 	d := New(trimmedConfig(), compose(), nil)
 	pt := []query.Point{{T: t0, V: 1}}
@@ -253,11 +299,11 @@ func TestFlatModelVotes(t *testing.T) {
 	flat := Model{Lo: 0, Hi: 0}
 	s := &series{models: []Model{growth, flat}}
 	var zero vec
-	if nd, trim := s.judge(&cfg, 0, zero); nd.kmeans || trim.kmeans {
+	if nd, trim := s.judge(&cfg, 0, zero, levelBoth); nd.kmeans || trim.kmeans {
 		t.Errorf("constant after growth: k-means bits %v / %v, want none: the flat model votes normal", nd.kmeans, trim.kmeans)
 	}
 	jump := vec{9, 9, 9, 9, 9, 9}
-	if nd, _ := s.judge(&cfg, 0, jump); !nd.kmeans {
+	if nd, _ := s.judge(&cfg, 0, jump, levelBoth); !nd.kmeans {
 		t.Error("a jump the growth model finds unusual: no k-means bit, want one: the flat model abstains")
 	}
 }
@@ -659,6 +705,77 @@ func TestTiers(t *testing.T) {
 	}
 }
 
+// TestTiersHabitual: a family whose signals came on its entity on 4 of the 7 days before is habitual there: its
+// signal opens join-only, saying so, and isn't promoted though it meets the open conditions, nor counted against the
+// cap; another entity's first anomaly still is promoted; and a restart carries the days over.
+func TestTiersHabitual(t *testing.T) {
+	ent := func(h string) inventory.Entity {
+		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: h}, Group: inventory.Ref{Label: "job", Value: "app"}}
+	}
+	bad := func(h string) Group {
+		var vs []SeriesView
+		for i := range 3 {
+			vs = append(vs, SeriesView{Key: h + strconv.Itoa(i), Labels: gauge(h), Ratio: 2, Since: t0, KMeans: true, Established: 48 * time.Hour})
+		}
+		return Group{Entity: ent(h), Family: "queue_depth", Scored: 4, Anomalous: vs}
+	}
+	open := DefaultRollup()
+	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
+	ts := NewTiers(DefaultRollup(), open, 10).Habitual(4)
+	// day runs a 12-minute anomaly on the hosts at noon of day d, then lets the signals close, and returns what was sent.
+	day := func(ts *Tiers, d int, hosts ...string) []detect.Signal {
+		noon := t0.Add(time.Duration(d)*24*time.Hour + 12*time.Hour)
+		var sent []detect.Signal
+		for m := range 12 {
+			var groups []Group
+			for _, h := range hosts {
+				groups = append(groups, bad(h))
+			}
+			o, _ := ts.Step(noon.Add(time.Duration(m)*time.Minute), groups)
+			sent = append(sent, o...)
+		}
+		ts.Step(noon.Add(3*time.Hour), nil)
+		return sent
+	}
+	promotedOn := func(sent []detect.Signal, h string) (promoted bool, habitual int) {
+		for _, s := range sent {
+			if s.Entity.Scope.Value == h {
+				promoted = promoted || !s.JoinOnly
+				habitual = max(habitual, s.HabitualDays)
+			}
+		}
+		return promoted, habitual
+	}
+	for d := range 4 {
+		if p, _ := promotedOn(day(ts, d, "h1"), "h1"); !p {
+			t.Fatalf("day %d: h1 not promoted, with %d days before it", d, d)
+		}
+	}
+	sent := day(ts, 4, "h1", "h2")
+	if p, n := promotedOn(sent, "h1"); p || n != 4 {
+		t.Errorf("day 4: h1 promoted %v, habitual days %d; want held back, habitual on 4 days", p, n)
+	}
+	if p, _ := promotedOn(sent, "h2"); !p {
+		t.Error("day 4: h2's first anomaly not promoted")
+	}
+	if st := ts.Stats(); st.Promoted != 5 || st.Habitual != 1 || st.HabitualFamilies != 1 {
+		t.Errorf("stats %+v: want 5 promotions (h1 four days, h2 once), 1 held back, h1 habitual", st)
+	}
+
+	// A restart carries the days over: h1 stays habitual on day 5.
+	after := NewTiers(DefaultRollup(), open, 10).Habitual(4)
+	after.Restore(ts.State(), t0.Add(5*24*time.Hour))
+	if p, n := promotedOn(day(after, 5, "h1"), "h1"); p || n != 5 {
+		t.Errorf("after a restart, day 5: h1 promoted %v, habitual days %d; want held back, habitual on 5 days", p, n)
+	}
+	// Off by default: the same history promotes.
+	off := NewTiers(DefaultRollup(), open, 10)
+	off.Restore(ts.State(), t0.Add(5*24*time.Hour))
+	if p, _ := promotedOn(day(off, 5, "h1"), "h1"); !p {
+		t.Error("with the rule off, h1 isn't promoted")
+	}
+}
+
 // TestTiersRestore: tiers restored from an earlier run's state carry on with its cap. The signal it promoted opens
 // again sent as promoted, without counting again; the one its cap held back stays join-only though the cap has room
 // now; the day's promotion still counts against the cap; a restored signal that doesn't open again within the grace
@@ -931,8 +1048,8 @@ func TestWallAndJury(t *testing.T) {
 		m := s.models[i]
 		in, out := jm.TolHi-1e-9*max(1, jm.TolHi), jm.TolHi+1e-9*max(1, jm.TolHi)
 		if !(jm.TolLo < jm.Lo && jm.TolHi > jm.Hi) ||
-			m.levelRatio(in, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata) >= 1 ||
-			m.levelRatio(out, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata) < 1 {
+			m.levelRatio(in, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata, false) >= 1 ||
+			m.levelRatio(out, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata, false) < 1 {
 			t.Errorf("model %d: tolerance %v–%v around %v–%v doesn't match the level check", i, jm.TolLo, jm.TolHi, jm.Lo, jm.Hi)
 		}
 	}

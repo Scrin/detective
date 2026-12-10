@@ -450,9 +450,13 @@ export interface MetricMLStats {
   anomalous: number
   /** Signals open now, by tier: join and open. */
   open: Record<'join' | 'open', number>
-  /** Signals since the start: join, open (promoted) and capped (held back by cap_per_day; 0 is no cap). */
-  raised: Record<'join' | 'open' | 'capped', number>
+  /** Signals since the start: join, open (promoted), capped (held back by cap_per_day; 0 is no cap) and habitual
+   * (held back as their family's habitual on its entity). */
+  raised: Record<'join' | 'open' | 'capped' | 'habitual', number>
   cap_per_day: number
+  /** metricml.habitual_days (0: off), and the families habitual now, each on its entity. */
+  habitual_days: number
+  habitual_families: number
   /** Closed candidates their signals took part in since the start, by role: alone, led or joined. */
   candidates: Record<'alone' | 'led' | 'joined', number>
   /** How long the models took at the last evaluation, reads included. */

@@ -167,15 +167,15 @@ func (m *Model) shapeRatio(d, threshold float64, rule Rule) (ratio float64, ok b
 // levelRatio is how far x lies outside the rule's range of the model, in units of its tolerance: 1 or more is
 // outside it. The tolerance is a margin of the range's width, but at least a share of its level, and for whole
 // numbers the spread of a count of that size, so a constant series' 1 → 2 isn't a huge ratio. A range of exactly 0
-// has no tolerance.
-func (m *Model) levelRatio(x, margin, relFloor, countK float64, rule Rule) float64 {
+// has no tolerance. With above, only a value above the range counts.
+func (m *Model) levelRatio(x, margin, relFloor, countK float64, rule Rule, above bool) float64 {
 	lo, hi := m.Lo, m.Hi
 	if rule == RuleTrimmed {
 		lo, hi = m.trimRange()
 	}
 	var beyond float64
 	switch {
-	case x < lo:
+	case x < lo && !above:
 		beyond = lo - x
 	case x > hi:
 		beyond = x - hi

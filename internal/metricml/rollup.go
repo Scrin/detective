@@ -145,33 +145,48 @@ func meets(cfg RollupConfig, t time.Time, g Group) string {
 
 // Tiers raises signals in two tiers. The join rollup's signals only join other detectors' candidates, as evidence;
 // one whose family also meets the open conditions for their hold is promoted: sent again without JoinOnly, so it may
-// open a candidate of its own. At most cap a day are promoted; the rest stay join-only.
+// open a candidate of its own. At most cap a day are promoted; the rest stay join-only. And a family habitual on its
+// entity, its signals active there on habitual of the habitualWindow days before, isn't promoted at all: anomalous
+// that often, it's part of the entity's ordinary life there, and its signals only join others' candidates.
 type Tiers struct {
-	join *Rollup
-	open RollupConfig
-	cap  int
+	join     *Rollup
+	open     RollupConfig
+	cap      int
+	habitual int
+	// seen is the days, numbered from the epoch in UTC, each family's signal was active on its entity, by the
+	// signal's ID: the last habitualWindow of them and today.
+	seen map[string][]int32
 	// pending is since when each open signal's family has met the open conditions; promoted and capped, the
 	// signals promoted and those the cap held back, by ID; promotions, when each promotion of the last day was.
 	pending    map[string]time.Time
 	promoted   map[string]bool
 	capped     map[string]bool
+	held       map[string]bool
 	promotions []time.Time
 	stats      TierStats
 	// restoredAt is when Restore put back an earlier run's promoted and capped signals: those that haven't opened
 	// again by restoreGrace after it are forgotten, as their episodes ended while nothing watched.
 	restoredAt time.Time
+	// last is the time of the last Step.
+	last time.Time
 }
 
 // restoreGrace is how long a signal an earlier run promoted or capped has to open again after a restart to stay so:
 // long enough for the rollup to raise it again from the series as they stood at the stop.
 const restoreGrace = time.Hour
 
+// habitualWindow is the days before today a family's signals are counted over, to tell whether it's habitual.
+const habitualWindow = 7
+
 // TierState is where the tiers' daily cap stands, for a restart to carry on from: when each promotion of the last day
-// was, and the open signals promoted and those the cap held back.
+// was, the open signals promoted, those the cap held back and those held back as habitual, and the days each family's
+// signals were active, by signal ID.
 type TierState struct {
-	Promotions []time.Time `json:"promotions"`
-	Promoted   []string    `json:"promoted,omitempty"`
-	Capped     []string    `json:"capped,omitempty"`
+	Promotions []time.Time        `json:"promotions"`
+	Promoted   []string           `json:"promoted,omitempty"`
+	Capped     []string           `json:"capped,omitempty"`
+	Habitual   []string           `json:"habitual,omitempty"`
+	Seen       map[string][]int32 `json:"seen,omitempty"`
 }
 
 // State returns where the tiers' cap stands.
@@ -183,8 +198,18 @@ func (ts *Tiers) State() TierState {
 	for id := range ts.capped {
 		s.Capped = append(s.Capped, id)
 	}
+	for id := range ts.held {
+		s.Habitual = append(s.Habitual, id)
+	}
+	if len(ts.seen) > 0 {
+		s.Seen = make(map[string][]int32, len(ts.seen))
+		for id, days := range ts.seen {
+			s.Seen[id] = slices.Clone(days)
+		}
+	}
 	slices.Sort(s.Promoted)
 	slices.Sort(s.Capped)
+	slices.Sort(s.Habitual)
 	return s
 }
 
@@ -205,13 +230,67 @@ func (ts *Tiers) Restore(s TierState, now time.Time) {
 	for _, id := range s.Capped {
 		ts.capped[id] = true
 	}
+	for _, id := range s.Habitual {
+		ts.held[id] = true
+	}
+	today := dayOf(now)
+	for id, days := range s.Seen {
+		days = slices.DeleteFunc(slices.Clone(days), func(d int32) bool { return d < today-habitualWindow || d > today })
+		if len(days) > 0 {
+			ts.seen[id] = days
+		}
+	}
 	ts.restoredAt = now
+}
+
+// Habitual sets the days of the last habitualWindow a family's signals must have been active on its entity for the
+// family to count as habitual there, and not be promoted; 0, the default, turns it off. It returns ts.
+func (ts *Tiers) Habitual(days int) *Tiers {
+	ts.habitual = days
+	return ts
+}
+
+// dayOf is t's day, numbered from the epoch in UTC.
+func dayOf(t time.Time) int32 { return int32(t.Unix() / 86400) } //nolint:gosec // days since the epoch fit an int32
+
+// habitualDays is how many of the habitualWindow days before t's the signal id's family was active on, and whether
+// that makes it habitual.
+func (ts *Tiers) habitualDays(id string, t time.Time) (int, bool) {
+	if ts.habitual <= 0 {
+		return 0, false
+	}
+	today, n := dayOf(t), 0
+	for _, d := range ts.seen[id] {
+		if d >= today-habitualWindow && d < today {
+			n++
+		}
+	}
+	return n, n >= ts.habitual
+}
+
+// see records that the open signals were active at t, and forgets the days past the window.
+func (ts *Tiers) see(t time.Time) {
+	if ts.habitual <= 0 {
+		return
+	}
+	today := dayOf(t)
+	for id := range ts.join.open {
+		days := ts.seen[id]
+		if n := len(days); n > 0 && days[n-1] == today {
+			continue
+		}
+		days = slices.DeleteFunc(days, func(d int32) bool { return d < today-habitualWindow })
+		ts.seen[id] = append(days, today)
+	}
 }
 
 // TierStats count what the tiers did.
 type TierStats struct {
-	// Opened counts the join tier's signals, Promoted those promoted, and Capped those the cap held back.
-	Opened, Promoted, Capped int
+	// Opened counts the join tier's signals, Promoted those promoted, Capped those the cap held back, and Habitual
+	// those held back as their family's habitual on its entity.
+	Opened, Promoted, Capped, Habitual int
+	// HabitualFamilies counts the families habitual now, each on its entity.
+	HabitualFamilies int
 	// Open and OpenPromoted are the signals open now, and those of them promoted.
 	Open, OpenPromoted int
 }
@@ -222,20 +301,33 @@ func NewTiers(join, open RollupConfig, capPerDay int) *Tiers {
 	join.JoinOnly = true
 	return &Tiers{
 		join: NewRollup(join), open: open, cap: capPerDay,
-		pending: map[string]time.Time{}, promoted: map[string]bool{}, capped: map[string]bool{},
+		pending: map[string]time.Time{}, promoted: map[string]bool{}, capped: map[string]bool{}, held: map[string]bool{},
+		seen: map[string][]int32{},
 	}
 }
 
 // Step takes the groups at t and returns the signals that opened, including those promoted, sent again, and those
 // that closed.
 func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Signal) {
+	ts.last = t
 	opened, closed = ts.join.Step(t, groups)
 	ts.stats.Opened += len(opened)
 	for _, c := range closed {
 		delete(ts.pending, c.ID)
 		delete(ts.promoted, c.ID)
 		delete(ts.capped, c.ID)
+		delete(ts.held, c.ID)
 	}
+	// A signal of a habitual family says so as it opens, for the evidence it joins.
+	for i, s := range opened {
+		if n, ok := ts.habitualDays(s.ID, t); ok {
+			opened[i].HabitualDays = n
+			if o := ts.join.open[s.ID]; o != nil {
+				o.sig.HabitualDays = n
+			}
+		}
+	}
+	ts.see(t)
 	cut := t.Add(-24 * time.Hour)
 	ts.promotions = slices.DeleteFunc(ts.promotions, func(p time.Time) bool { return p.Before(cut) })
 	// A signal an earlier run promoted, open again after the restart, is sent as promoted, as it was: its candidate
@@ -257,12 +349,17 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 				delete(ts.capped, id)
 			}
 		}
+		for id := range ts.held {
+			if ts.join.open[id] == nil {
+				delete(ts.held, id)
+			}
+		}
 		ts.restoredAt = time.Time{}
 	}
 	for _, g := range groups {
 		id := signalID(g)
 		o := ts.join.open[id]
-		if o == nil || ts.promoted[id] || ts.capped[id] {
+		if o == nil || ts.promoted[id] || ts.capped[id] || ts.held[id] {
 			continue
 		}
 		if meets(ts.open, t, g) == "" {
@@ -278,6 +375,12 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 			continue
 		}
 		delete(ts.pending, id)
+		if n, ok := ts.habitualDays(id, t); ok {
+			ts.held[id] = true
+			ts.stats.Habitual++
+			o.sig.HabitualDays = n
+			continue
+		}
 		if ts.cap > 0 && len(ts.promotions) >= ts.cap {
 			ts.capped[id] = true
 			ts.stats.Capped++
@@ -307,6 +410,11 @@ func (ts *Tiers) Stats() TierStats {
 	for id := range ts.promoted {
 		if ts.join.open[id] != nil {
 			s.OpenPromoted++
+		}
+	}
+	for id := range ts.seen {
+		if _, ok := ts.habitualDays(id, ts.last); ok {
+			s.HabitualFamilies++
 		}
 	}
 	return s

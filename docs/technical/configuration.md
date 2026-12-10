@@ -388,6 +388,7 @@ conditions mean.
 | `metricml.open.hold` | `15m` | As `join.hold`, to open a candidate. |
 | `metricml.close_after` | `30m` | How long a signal's family must not meet the `join` conditions before the signal ends. |
 | `metricml.max_candidates_per_day` | `10` | The most `metricml` signals promoted to open candidates in 24 hours, counted by signal, not candidate, and across restarts; over it, they only join others ([signals](learned-models.md#signals)). `0` means no cap. |
+| `metricml.habitual_days` | `4` | A family whose signals were active on an entity on this many of the 7 days before is habitual there: its signals only join others' candidates, never open one ([signals](learned-models.md#signals)). `0` to `7`; `0` turns it off. |
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
 | `metricml.keep_intervals` | `7d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI: about 4 KB a series at the default. At least `6h`; `0` keeps them for good. |
 | `metricml.forget_after` | `24h` | How long a series may send nothing, while the rest of its data comes, before its models are let go; an HA cluster that sends nothing for a week, or this if longer, goes with its series ([forgetting](learned-models.md#forgetting)). At least `1h`; `0` keeps every series, up to `push.max_series`. |

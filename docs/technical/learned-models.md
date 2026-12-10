@@ -21,6 +21,11 @@ what replaced it.
   its shape, one trained every three hours on the last six, at a time of its own in the three hours so the series
   don't all train at once, and a check of its usual range. A sample is unusual in shape when every model finds it far
   from what it learned, and out of range when it's outside every model's range.
+- **What's modelled:** a gauge's value; a counter's rate; a histogram's or summary's mean, its `_sum` over its
+  `_count`; and a timestamp, named like `*_timestamp_seconds` or `last_seen`, as its age, the seconds since it. An age
+  is out of range only for being older than its models saw: a younger one means a more recent refresh, as when a
+  restart refreshes them all at once. A timestamp not refreshed in its models' span isn't judged by its range at all,
+  as its age grows past every one.
 - **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
   in a paced queue, so it's scored within minutes rather than learning for days.
 - **[Signals](#signals):** an entity's anomalous series of one metric family make a `metricml` signal, which joins
@@ -138,6 +143,13 @@ when its family also meets the `open` conditions. Triage sees the series against
   join others (`detective_metricml_signals_total{tier="capped"}`). A restart carries on where the cap stood, saved with
   each checkpoint: the last day's promotions still count, a signal promoted before it is still promoted, and one the
   cap held back still waits.
+- **Habitual families:** a family whose signals were active on an entity on `metricml.habitual_days` (4) of the 7 days
+  before is habitual there: anomalous that often, it's part of the entity's ordinary life, such as a cache that gives
+  memory back whenever something takes it. Its signals there still join other detectors' candidates, as evidence, and
+  say how habitual the family is; they're never promoted, and don't count against the cap
+  (`detective_metricml_signals_total{tier="habitual"}`). The family is judged per entity, so it may be habitual on one
+  host and not another, and it stops being habitual once it calms down. Nothing is left out of the models. The days
+  are saved with the cap, so a restart carries them over; a new routine takes about four days to become habitual.
 - **Anomalous spans:** the spans each series was anomalous in stay in the store for `metricml.keep_intervals`, for its
   page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a
   day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a

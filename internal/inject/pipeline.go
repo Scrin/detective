@@ -23,11 +23,12 @@ type Outcome struct {
 
 // MetricML runs the learned models beside the detectors, as `detective run` does with metricml.enabled: on the
 // world's metrics named, with their signals in two tiers, Join's that only join candidates and Open's that open
-// their own, at most Cap a day.
+// their own, at most Cap a day, none of a family habitual on its entity on Habitual of the 7 days before (0: off).
 type MetricML struct {
 	Metrics    []string
 	Join, Open metricml.RollupConfig
 	Cap        int
+	Habitual   int
 }
 
 // mlHistory is the history the learned models are fed before `from`: what they remember, as a full ring's worth.
@@ -50,7 +51,7 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 	if ml != nil {
 		var err error
 		live, err = metricml.NewLive(metricml.LiveOptions{
-			Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: mapping, Tiers: metricml.NewTiers(ml.Join, ml.Open, ml.Cap),
+			Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: mapping, Tiers: metricml.NewTiers(ml.Join, ml.Open, ml.Cap).Habitual(ml.Habitual),
 		})
 		if err != nil {
 			return Outcome{}, err

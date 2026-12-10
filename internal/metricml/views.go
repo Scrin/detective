@@ -636,6 +636,8 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 	if haveVec {
 		vec = newest(s.recent)
 	}
+	// As the score judged it: an age only above its range, a timestamp not refreshed in the models' span not at all.
+	lv := s.levelMode(l.t.asTime(), l.x)
 	for i := range s.models {
 		m := &s.models[i]
 		pad := m.levelPad(m.Lo, m.Hi, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK)
@@ -650,7 +652,9 @@ func (cfg *Config) jury(s *series, pixel, version int, why string) JuryView {
 				}
 			}
 		}
-		jm.Level = m.levelRatio(l.x, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata)
+		if lv != levelNone {
+			jm.Level = m.levelRatio(l.x, cfg.LevelMargin, cfg.LevelRelFloor, cfg.LevelCountK, RuleNetdata, lv == levelAbove)
+		}
 		if jm.Level >= 1 {
 			v.Verdict.LevelAgree++
 		}

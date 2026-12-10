@@ -42,10 +42,10 @@ type mlState struct {
 	bf       backfillState
 	// started is when the models were set up; restored, the series whose models the start restored, and resumed,
 	// those it put back where they stood at the last stop.
-	started   time.Time
-	restored  int
-	resumed   int
-	capPerDay int
+	started                 time.Time
+	restored                int
+	resumed                 int
+	capPerDay, habitualDays int
 	// mu guards the models between the loop, which steps them each evaluation, the pushes, which feed them, and the
 	// displays, which read them; and stopping, set at a stop, from when pushes are refused.
 	mu       sync.RWMutex
@@ -146,7 +146,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	cfg := metricml.DefaultConfig()
 	cfg.Workers = mc.Workers
 	closeAfter := time.Duration(mc.CloseAfter)
-	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay)
+	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay).Habitual(mc.HabitualDays)
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
 		ForgetAfter: time.Duration(mc.ForgetAfter), OnSeries: r.learnSeries,
@@ -158,7 +158,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		return err
 	}
 	ml := &mlState{
-		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay,
+		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay, habitualDays: mc.HabitualDays,
 		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
 		forgetAfter: time.Duration(mc.ForgetAfter), maxSeries: mc.Push.MaxSeries,
 	}
@@ -623,10 +623,14 @@ type MetricMLStats struct {
 	Models    int       `json:"models"`
 	Anomalous int       `json:"anomalous"`
 	// Open is the signals open now, by tier: join and open. Raised counts them since the start: join, open (those
-	// promoted) and capped (held back by CapPerDay; 0 is no cap).
+	// promoted), capped (held back by CapPerDay; 0 is no cap) and habitual (held back as their family's habitual).
 	Open      map[string]int `json:"open"`
 	Raised    map[string]int `json:"raised"`
 	CapPerDay int            `json:"cap_per_day"`
+	// HabitualDays is metricml.habitual_days (0: off), and HabitualFamilies the families habitual now, each on its
+	// entity.
+	HabitualDays     int `json:"habitual_days"`
+	HabitualFamilies int `json:"habitual_families"`
 	// Candidates counts the closed candidates their signals took part in since the start, by role: alone (only
 	// theirs), led (one of theirs opened it) and joined (they joined another detector's).
 	Candidates map[string]int `json:"candidates"`
@@ -664,8 +668,9 @@ func (ml *mlState) stats() *MetricMLStats {
 		Started: ml.started, Restored: ml.restored, Resumed: ml.resumed,
 		Series: t.Series, Models: t.Models, Anomalous: t.Anomalous,
 		Open:      map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
-		Raised:    map[string]int{"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped},
-		CapPerDay: ml.capPerDay, SavedAt: ml.lastSave, Saved: ml.savedSeries,
+		Raised:    map[string]int{"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped, "habitual": ts.Habitual},
+		CapPerDay: ml.capPerDay, HabitualDays: ml.habitualDays, HabitualFamilies: ts.HabitualFamilies,
+		SavedAt: ml.lastSave, Saved: ml.savedSeries,
 		Candidates: map[string]int{correlate.RoleAlone: 0, correlate.RoleLed: 0, correlate.RoleJoined: 0},
 	}
 	maps.Copy(st.Candidates, ml.candidates)
@@ -845,6 +850,7 @@ func (ml *mlState) Jury(display metricml.Display, pin metricml.Pin) (metricml.Ju
 
 type mlMetrics struct {
 	ready, evalSeconds, series, models, anomalous, restored, resumed prometheus.Gauge
+	habitual                                                         prometheus.Gauge
 	backfillWaiting, backfillOldest, backfillRemaining               prometheus.Gauge
 	backfilled, forgotten                                            *prometheus.CounterVec
 	backfillPoints, backfillQueries                                  prometheus.Counter
@@ -902,8 +908,11 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_retyped_total", Help: "Series retyped by how they behaved: to rate (a counter typed as a gauge) or back to gauge.",
 		}, []string{"to"}),
 		signals: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted) or capped (held back by the daily cap).",
+			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted), capped (held back by the daily cap) or habitual (held back as their family's anomalous most days on its entity).",
 		}, []string{"tier"}),
+		habitual: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "detective_metricml_habitual_families", Help: "Families habitual now, each on its entity: their signals active there on metricml.habitual_days of the 7 days before, so they only join.",
+		}),
 		candidates: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_metricml_candidates_total",
 			Help: "Closed candidates the models' signals took part in, by role: alone (only theirs), led (one of theirs opened it) or joined (they joined another detector's).",
@@ -929,14 +938,14 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 	}
 	reg.MustRegister(m.ready, m.evalSeconds, m.series, m.models, m.anomalous, m.restored, m.resumed, m.backfillWaiting, m.backfillOldest, m.backfillRemaining,
 		m.backfilled, m.backfillPoints, m.backfillQueries, m.samples, m.saved, m.forgotten, m.bits,
-		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
+		m.trainings, m.retyped, m.signals, m.candidates, m.open, m.habitual, m.pushSamples, m.pushBytes, m.pushSeconds, m.pushSeries, m.pushFailovers)
 	// At 0 from the start, as the runner's are (zeroCounters).
 	zeroCounters(m.pushSamples, metricml.PushResults)
 	zeroCounters(m.pushBytes, []string{"compressed", "decoded"})
 	zeroCounters(m.backfilled, []string{"found", "empty", "not_found", "failed"})
 	zeroCounters(m.forgotten, []string{"silent", "full"})
 	zeroCounters(m.candidates, []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined})
-	zeroCounters(m.signals, []string{"join", "open", "capped"})
+	zeroCounters(m.signals, []string{"join", "open", "capped", "habitual"})
 	zeroCounters(m.bits, []string{"kmeans", "level"})
 	zeroCounters(m.trainings, []string{"trained", "absorbed", "kept_old", "too_few"})
 	zeroCounters(m.retyped, []string{"rate", "gauge"})
@@ -965,6 +974,8 @@ func (m *mlMetrics) observe(was, t metricml.Totals, wasTiers, ts metricml.TierSt
 	add(m.signals.WithLabelValues("join"), ts.Opened, wasTiers.Opened)
 	add(m.signals.WithLabelValues("open"), ts.Promoted, wasTiers.Promoted)
 	add(m.signals.WithLabelValues("capped"), ts.Capped, wasTiers.Capped)
+	add(m.signals.WithLabelValues("habitual"), ts.Habitual, wasTiers.Habitual)
+	m.habitual.Set(float64(ts.HabitualFamilies))
 	m.open.WithLabelValues("join").Set(float64(ts.Open - ts.OpenPromoted))
 	m.open.WithLabelValues("open").Set(float64(ts.OpenPromoted))
 }
