@@ -67,7 +67,9 @@ actually cost.
 - `-cases` names findings to judge, labelled or not; `-since` keeps the recent ones; `-out` writes every answer as
   JSON lines.
 - **A finding judged again** is a case for each judgement that got feedback: its earlier ones are named with `#n`,
-  such as `5705f316#1`, with the candidate as that judgement saw it.
+  such as `5705f316#1`, with the candidate as that judgement saw it. `-live` replays a judgement made again at the
+  time it was made, with the evidence item that says what joined since the judgement before, as the live loop gave
+  it; feedback on that earlier judgement is in it only if it was given by then.
 
 The evidence goes to every variant's endpoint, redacted again with the config's current masks, which may cover more
 than when it was stored. Labelling findings in the web UI over time is what gives the comparison its weight.

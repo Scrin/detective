@@ -61,6 +61,8 @@ AI models can be confidently wrong, so Detective doesn't take the verdict on tru
 - every reason the model gives must point at real evidence, quote it exactly and get its numbers right, or it's
   removed;
 - only hard evidence, such as a disk about to fill, can make a problem critical; the model's opinion alone can't;
+- a failure in itself, such as a program the system killed for lack of memory, is at least a warning when the model
+  calls it a problem, even if the program came back;
 - a verdict the model isn't confident about is kept, but not sent to anyone.
 
 The checks confirm the facts the model cites, not its reasoning: a cause built on real evidence can still be the wrong
