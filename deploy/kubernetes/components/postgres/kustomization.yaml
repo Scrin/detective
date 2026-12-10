@@ -1,0 +1,8 @@
+# A single PostgreSQL for Detective's store, for trying it out: add it to a kustomization of your own that takes
+# deploy/kubernetes/base as a resource. In production, use a managed PostgreSQL 15 or newer or an operator, with backups:
+# docs/technical/operations.md#the-store.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - statefulset.yaml
+  - service.yaml

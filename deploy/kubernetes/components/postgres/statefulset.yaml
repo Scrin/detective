@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: detective-postgres
+spec:
+  serviceName: detective-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: detective-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: detective-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # the image's postgres user
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:18.7
+          env:
+            - name: POSTGRES_USER
+              value: detective
+            - name: POSTGRES_DB
+              value: detective
+            # Set when the database is first created, from the same Secret Detective reads store.password_file from.
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres_password
+          ports:
+            - name: postgres
+              containerPort: 5432
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "detective", "-d", "detective"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "detective", "-d", "detective"]
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql # PostgreSQL 18 keeps its data in a directory of its version under it
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: secrets
+          secret:
+            secretName: detective
+            items:
+              - key: postgres_password
+                path: postgres_password
+            defaultMode: 0440
+  # Findings, feedback and the history Detective saves for restarts: keep it, and back it up.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 10Gi

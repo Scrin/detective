@@ -1,0 +1,187 @@
+# deploy/prometheus/detective-rules.yaml as a PrometheusRule; a test keeps the two the same, so change that file
+# and copy it here.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: detective
+spec:
+  groups:
+    - name: detective
+      rules:
+        - alert: DetectiveStalled
+          # The gauge is 0 until the first evaluation after a start finishes, which takes minutes when the baseline
+          # history is read whole. Until then the time counts from the process's start, with half an hour's grace;
+          # otherwise 0 would read as an evaluation in 1970, and a slow start would fire.
+          expr: |
+            max by (job, instance) (
+              (time() - detective_last_evaluation_timestamp_seconds > 600 and detective_last_evaluation_timestamp_seconds > 0)
+              or
+              (time() - process_start_time_seconds > 1800 and on (job, instance) detective_last_evaluation_timestamp_seconds == 0)
+            )
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective has stopped evaluating
+            description: "{{ $labels.instance }} hasn't finished an evaluation in {{ $value | humanizeDuration }}. Its log says why: usually a source it can't reach."
+
+        - alert: DetectiveLLMFailing
+          # unless … > 0 also fires when no request has ever succeeded.
+          expr: |
+            sum by (job, instance) (increase(detective_llm_requests_total{result="error"}[1h])) > 5
+            unless sum by (job, instance) (increase(detective_llm_requests_total{result="ok"}[1h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's LLM requests are all failing
+            description: "{{ $labels.instance }} had {{ $value | humanize }} failed LLM requests in the last hour and none succeeded. Candidates wait for triage and expire untriaged after 6 hours. Check the endpoint with `detective probe`."
+
+        - alert: DetectiveLLMSpendLimit
+          expr: sum by (job, instance) (increase(detective_llm_errors_total{class="quota"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's LLM provider says its spending limit or credit is spent
+            description: "{{ $labels.instance }}'s LLM requests are refused for the account's spending limit or credit. Raise the limit, or add credit, with the provider; Detective tries again every 15 minutes, and meanwhile candidates wait for triage."
+
+        - alert: DetectiveTriageBehind
+          expr: max by (job, instance) (detective_triage_oldest_pending_seconds) > 1800
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's triage is falling behind
+            description: "A candidate on {{ $labels.instance }} has waited {{ $value | humanizeDuration }} for triage. The LLM endpoint may be down, slow or rate-limited; candidates expire untriaged after 6 hours."
+
+        - alert: DetectiveLogsBehind
+          expr: max by (job, instance, scope) (detective_log_read_lag_seconds) > 900
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's log reads are falling behind
+            description: "{{ $labels.instance }} last read scope {{ $labels.scope }}'s logs up to {{ $value | humanizeDuration }} ago, so its log signals are late or missing. Its log's `reads failing` line says why: usually Loki refusing or timing out."
+
+        - alert: DetectiveClassificationBehind
+          expr: max by (job, instance) (detective_unclassified_oldest_seconds) > 3600
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: Detective's template classification is behind
+            description: "A log template on {{ $labels.instance }} has waited {{ $value | humanizeDuration }} for the classifier. New templates are decided by keywords meanwhile, which is rougher; the LLM may be failing or busy with triage."
+
+        - alert: DetectiveQueriesFailing
+          expr: sum by (job, instance) (increase(detective_evaluations_total{result="error"}[30m])) > 10
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's queries are failing
+            description: "{{ $labels.instance }} had {{ $value | humanize }} evaluations with failed queries in 30 minutes. Run `detective check`."
+
+        - alert: DetectiveMemoryNearlyFull
+          # The heap left after a collection, against the soft limit Detective set from the memory it's given.
+          expr: max by (job, instance) (go_gc_heap_live_bytes) / max by (job, instance) (detective_memory_limit_bytes > 0) > 0.8
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective is nearly out of memory
+            description: "{{ $labels.instance }} holds {{ $value | humanizePercentage }} of its memory limit after a collection. Near the limit the collector runs harder, and past it Detective may be killed for want of memory. Send fewer series (Prometheus's write_relabel_configs, or metricml.push.max_series), or give it more memory."
+
+        - alert: DetectiveStoreFailing
+          expr: sum by (job, instance) (increase(detective_store_errors_total[30m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective can't write to its store
+            description: "{{ $labels.instance }} had {{ $value | humanize }} failed store operations in 30 minutes. What it couldn't save, such as candidates and findings, is lost at its next restart. Check its database and the connection to it."
+
+        - alert: DetectiveAnnotationsOff
+          # The gauge is absent when annotations aren't configured, so this fires only when Grafana refused them.
+          expr: max by (job, instance) (detective_annotations_enabled) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective stopped writing Grafana annotations
+            description: "Grafana refused {{ $labels.instance }}'s credential for annotations, so it stopped writing them. Give sources.grafana.annotations_http_config a token with the Editor role, and restart Detective."
+
+        - alert: DetectiveNotificationsFailing
+          expr: max by (job, instance) (detective_notifications_unsent) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective can't send notifications
+            description: "{{ $value }} findings on {{ $labels.instance }} couldn't be sent to Alertmanager for half an hour; Detective tries again each evaluation. Run `detective check` to see which Alertmanager fails."
+
+        - alert: DetectiveErrorsLogged
+          expr: sum by (job, instance) (increase(detective_logged_lines_total{level=~"ERROR|CRITICAL"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective logged errors
+            description: "{{ $labels.instance }} logged {{ $value | humanize }} ERROR or CRITICAL lines in 15 minutes: a part of it stopped working. Their component and msg say which."
+
+        - alert: DetectiveAuthGuessing
+          expr: sum by (job, instance) (rate(detective_auth_refused_total{reason="wrong credential"}[5m])) > 0.2
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective refuses many wrong credentials
+            description: "{{ $labels.instance }} refuses {{ $value | humanize }} wrong credentials a second: someone guessing the password, or a client with an old one. Its log's `wrong credentials` lines say from where."
+
+        - alert: DetectiveUnknownHost
+          expr: sum by (job, instance) (increase(detective_auth_refused_total{reason="unknown host"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective refuses requests to a name that isn't its own
+            description: "{{ $labels.instance }} refused {{ $value | humanize }} requests in 15 minutes to a host that isn't one of its names: a client that reaches it by a name missing from server.allowed_hosts, or a web page trying to reach it through someone's browser. Its log's `unknown hosts` lines name the host and the client."
+
+        - alert: DetectiveDailyCapHit
+          expr: sum by (job, instance) (increase(detective_notify_decisions_total{decision="daily_cap"}[1d])) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: Detective held findings back at its daily cap
+            description: "notify.alertmanager.max_per_day held back {{ $value | humanize }} findings on {{ $labels.instance }} in the last day. They're in the web UI, not in Alertmanager; many at once usually share a cause."
+
+        # The learned models, with metricml.enabled; their metrics are absent without it, so these never fire then.
+        - alert: DetectiveMetricMLPushSilent
+          expr: sum by (job, instance) (increase(detective_metricml_push_samples_total{result="accepted"}[10m])) == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's learned models take no pushed samples
+            description: "{{ $labels.instance }}'s learned models have taken no pushed samples for 15 minutes, so they learn nothing new and raise no signals. Prometheus's remote_write to /api/v1/write may be failing (its prometheus_remote_storage_* metrics say why), or its write_relabel_configs send no series."
+
+        - alert: DetectiveMetricMLSlow
+          # Half the default interval of a minute; with a longer one, raise it.
+          expr: max by (job, instance) (detective_metricml_evaluation_seconds) > 30
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective's learned models are slow
+            description: "{{ $labels.instance }}'s learned models take {{ $value | humanizeDuration }} an evaluation, so evaluations may fall behind. Send them fewer series (Prometheus's write_relabel_configs, or metricml.push.max_series), or give Detective more CPUs."
+
+        - alert: DetectiveMetricMLBackfillFailing
+          expr: sum by (job, instance) (increase(detective_metricml_backfilled_series_total{result="failed"}[30m])) > 0 and sum by (job, instance) (increase(detective_metricml_backfilled_series_total{result=~"found|not_found"}[30m])) == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Detective can't read new series' history
+            description: "{{ $labels.instance }}'s backfill has failed to read new series' history from the metrics store for an hour, so they learn from their pushes alone, for days. Its Status page says why; the prometheus backend's connection may be failing, or its queries timing out."
+
+        - alert: DetectiveMetricMLCapHit
+          expr: sum by (job, instance) (increase(detective_metricml_signals_total{tier="capped"}[1d])) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: Detective's learned models held signals back at their daily cap
+            description: "metricml.max_candidates_per_day held back {{ $value | humanize }} of the learned models' signals on {{ $labels.instance }} in the last day: they joined other detectors' candidates but opened none. Many days like this: metricml.open's conditions are too loose for the cap."

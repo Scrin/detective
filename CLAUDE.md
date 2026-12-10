@@ -98,4 +98,5 @@ A change updates the docs that describe it, in the same commit: what it changes 
 | `internal/check`, `internal/inventory`, `internal/conn`, `internal/source` | `technical/compatibility.md`, `quickstart.md` |
 | `cmd/detective` | `technical/cli.md`; `backtest` and `eval` in `technical/tuning.md` |
 | `.github/workflows`, `Dockerfile`, `deploy/dev` | `technical/development.md`, the image in `technical/operations.md`, what CI tests in `technical/compatibility.md` |
+| `deploy/kubernetes` | Kubernetes in `technical/operations.md`; a shipped alert rule's change is copied into its PrometheusRule (`TestKubernetesManifests` checks) |
 | A new package | `technical/architecture.md` and this file's layout |

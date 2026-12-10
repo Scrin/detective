@@ -25,6 +25,10 @@ Every connection takes Prometheus's `http_config`: Basic auth, Bearer tokens, mT
 **Entities:** the presets cover Kubernetes, Docker Compose and plain Prometheus labels
 ([`entities`](configuration.md#entities)); `detective discover` suggests a configuration from what's in your stack.
 
+**Running it:** with Docker Compose ([quickstart](../quickstart.md)) or on Kubernetes, from the manifests in
+`deploy/kubernetes` ([Operations](operations.md#kubernetes)). The manifests are checked by a test against the image
+and the configuration, not on a cluster in CI.
+
 **What CI tests:** every commit runs the unit tests against PostgreSQL 15 and 18, and integration tests against
 [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (Grafana, Loki, Prometheus and Tempo in one
 container), fed by `detective inject`'s synthetic shop,

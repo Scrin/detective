@@ -1,0 +1,13 @@
+# /healthz, /metrics for Prometheus, the API and, with server.web_ui, the web UI (put your authenticating ingress or
+# server.auth in front: see docs/technical/web-ui.md), and /api/v1/write for the learned models' pushes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: detective
+spec:
+  selector:
+    app.kubernetes.io/name: detective
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

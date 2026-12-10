@@ -14,6 +14,34 @@ Images are tagged by release (`v0.2.0`), by release line (`0.2`) and by commit (
 `main`, the next release's candidate, and `edge` the newest on `dev`, where development happens. Run a release or a
 release line; `rc` and `edge` are for trying what's next.
 
+## Kubernetes
+
+[`deploy/kubernetes/base`](../../deploy/kubernetes/base/kustomization.yaml) is a
+[kustomize](https://kubectl.docs.kubernetes.io/references/kustomize/) base, which `kubectl` builds itself:
+
+- **What's in it:** a Deployment of one replica, recreated on an upgrade rather than rolled, as there's one
+  `detective run` per database; hardened as the image allows: not root, a read-only root, no capabilities, no
+  service-account token. A Service on port 8080 for `/metrics`, the API and web UI, and the learned models' pushes. The
+  configuration, `detective.yaml` and the system card, as a ConfigMap whose name changes with its content, so a change
+  restarts the pod.
+- **Secrets:** a Secret named `detective` that you create, its files mounted at `/run/secrets`
+  ([how](../../deploy/kubernetes/secrets.example/README.md)). Updating it rotates them without a restart.
+- **To try it:** create the Secret, edit `deploy/kubernetes/base/detective.yaml`, and
+  `kubectl apply -k deploy/kubernetes/example`, which adds a PostgreSQL of its own. Check every connection with
+  `kubectl -n detective exec deploy/detective -- detective check --config /etc/detective/detective.yaml`.
+- **In production:** a kustomization of your own, with `namespace:` set (the components' objects take it from there),
+  that takes `deploy/kubernetes/base` as a resource, with your configuration
+  and a managed PostgreSQL or an operator's rather than the example's ([The store](#the-store)), and your cluster's kind
+  of ingress in front, with `server.auth` or an authenticating proxy ([Web UI](web-ui.md#authentication)): none is
+  included, as clusters differ. `components/prometheus-operator` adds a ServiceMonitor and a PrometheusRule with the
+  shipped alert rules.
+- **Memory:** the limit is 512 MiB, of which Detective takes 90% as its soft limit ([Memory](#memory)). With the
+  learned models, add about 8 KB a series modelled.
+- **Health:** `/healthz` answers 503 once no evaluation has run for 10 minutes; the liveness probe restarts the pod
+  after three more minutes of it.
+- **Upgrading:** the image's tag is the release line in `kustomization.yaml`; follow [Upgrading](#upgrading). The old
+  pod stops before the new one starts.
+
 ## The store
 
 The store is a PostgreSQL database (15 or newer) of Detective's own: candidates, findings, feedback, log templates and

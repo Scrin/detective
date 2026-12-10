@@ -1,0 +1,26 @@
+# Detective on Kubernetes, the base (docs/technical/operations.md#kubernetes). It expects a Secret named detective in
+# the namespace, with the files detective.yaml names under /run/secrets: create it first
+# (../secrets.example/README.md). Take this directory as a resource in a kustomization of your own, outside it, to
+# change it, and add ../components/postgres or ../components/prometheus-operator there; ../example is one.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: detective
+labels:
+  - pairs:
+      app.kubernetes.io/name: detective
+      app.kubernetes.io/part-of: detective
+    includeSelectors: true
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+# The configuration, mounted at /etc/detective. A change to either file gives the ConfigMap a new name, which rolls the
+# pod: Detective reads its configuration at start.
+configMapGenerator:
+  - name: detective
+    files:
+      - detective.yaml
+      - system-card.md
+images:
+  - name: ghcr.io/scrin/detective
+    newTag: "0.3" # a release line: 0.x minor releases may change the configuration, so read the release notes first

@@ -70,7 +70,8 @@ docker compose -f deploy/dev/compose.yaml up --build
 ```
 
 **Run it on your stack:** the [quickstart](docs/quickstart.md) goes from a first configuration and `detective check`,
-through a backtest and shadow mode, to notifications.
+through a backtest and shadow mode, to notifications, with Docker Compose; on Kubernetes,
+[`deploy/kubernetes`](docs/technical/operations.md#kubernetes) has the manifests.
 
 ## Documentation
 

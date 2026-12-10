@@ -1,0 +1,8 @@
+# For clusters with the Prometheus Operator: a ServiceMonitor scraping Detective's /metrics and a PrometheusRule with
+# the shipped alert rules. Add it to a kustomization of your own that takes deploy/kubernetes/base as a resource; your
+# Prometheus's serviceMonitorSelector and ruleSelector may need labels of their own on these.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - servicemonitor.yaml
+  - prometheusrule.yaml

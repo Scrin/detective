@@ -39,7 +39,9 @@ shows what it detects as candidates; to see triage too, uncomment the `llm` bloc
     candidates, but nothing judges them and nothing notifies.
 - **PostgreSQL 15 or newer** for Detective's store: findings, feedback and the history it saves for restarts. The
   Compose file below runs one; a managed database works too, with its URL in `store.url`.
-- **Docker with Compose.** The image is `ghcr.io/scrin/detective`, for amd64 and arm64.
+- **Docker with Compose.** The image is `ghcr.io/scrin/detective`, for amd64 and arm64. On Kubernetes, the
+  manifests in `deploy/kubernetes` take this guide's place for running it ([Operations](technical/operations.md#kubernetes));
+  the steps from a first configuration on are the same.
 
 ## 2. Credentials
 

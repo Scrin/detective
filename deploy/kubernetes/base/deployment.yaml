@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: detective
+spec:
+  # One `detective run` per database: a second would only wait for the first's lock.
+  replicas: 1
+  # The old pod stops before the new one starts: it finishes its evaluation and saves where the learned models stood.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: detective
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: detective
+    spec:
+      serviceAccountName: detective
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # the image's user
+        runAsGroup: 65532
+        fsGroup: 65532 # the secrets' files are readable by this group, not by everyone
+        seccompProfile:
+          type: RuntimeDefault
+      # A stop saves the learned models' positions and stops taking pushes, which takes up to a minute.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: detective
+          image: ghcr.io/scrin/detective # the tag is kustomization.yaml's
+          args: ["run", "--config", "/etc/detective/detective.yaml"]
+          ports:
+            - name: http
+              containerPort: 8080 # server.listen
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true # Detective writes nothing to disk: its state is in the database
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              # Detective takes 90% of it as its soft memory limit (GOMEMLIMIT overrides). With the learned models,
+              # add about 8 KB a series modelled: docs/technical/operations.md#memory.
+              memory: 512Mi
+          # /healthz answers 503 once no evaluation has run for 10 minutes, and 200 until then, startup included. With
+          # server.tls, add `scheme: HTTPS` to each probe.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/detective
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: detective
+        # Detective reads its secrets from files and again when they change: a Secret updated in place rotates them
+        # without a restart.
+        - name: secrets
+          secret:
+            secretName: detective
+            defaultMode: 0440

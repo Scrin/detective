@@ -33,7 +33,11 @@ The tests in `internal/config` also check the docs: the configuration reference 
 shipped signal, the metrics reference every metric and its labels, the pages that name the parts of something every
 one of them (alert rules, commands, API routes, packages, the Status page's problems), and every relative link in the
 markdown must lead to a file and a heading that exist. A change updates the docs that describe it, in the same commit;
-[`CLAUDE.md`](../../CLAUDE.md) maps the code to its pages.
+[`CLAUDE.md`](../../CLAUDE.md) maps the code to its pages. They check the Kubernetes manifests too
+(`TestKubernetesManifests`): each kustomization names files that exist, none a directory it's inside (kustomize
+refuses the cycle), their `detective.yaml` loads, the container's
+port, probes, user and mounts match the image and the configuration, the Secret's instructions cover every file the
+configuration reads, and the PrometheusRule is `deploy/prometheus/detective-rules.yaml`'s rules.
 
 Links to other sites are checked once a week by the Links workflow, which runs `TestExternalLinks` with
 `DETECTIVE_TEST_EXTERNAL_LINKS=1`; it's skipped otherwise, as tests run without the network.

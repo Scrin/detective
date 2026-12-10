@@ -1,0 +1,47 @@
+# Detective's configuration on Kubernetes, mounted at /etc/detective with system-card.md: a starting point, in shadow
+# mode. deploy/detective.example.yaml has the common keys with comments, docs/technical/configuration.md every key,
+# and docs/quickstart.md the steps from here: `detective check`, `detective discover`, a backtest, shadow mode.
+# Secrets are files in the detective Secret, mounted at /run/secrets; Detective reads them again when they change.
+# Backends in the cluster can be reached by their Service names, such as http://query-frontend.monitoring.svc:8080.
+
+timezone: UTC # where your schedules run, for seasonal baselines
+
+store: # components/postgres's database; in production, a managed PostgreSQL 15 or newer, with TLS in the URL
+  url: postgres://detective@detective-postgres:5432/detective?sslmode=disable
+  password_file: /run/secrets/postgres_password
+
+system_card: system-card.md # your services, what depends on what, schedules, known noise; the LLM reads it
+
+server:
+  listen: ":8080" # the Service's port: /healthz, /metrics, /api, and the web UI with web_ui
+  # web_ui: true   # behind server.auth or an authenticating ingress: docs/technical/web-ui.md
+  # external_url: https://detective.example.com   # where people reach the web UI, for links in notifications
+
+entities:
+  preset: kubernetes # scope cluster, group namespace, workload container, pod or service
+
+sources:
+  prometheus: # the long-term store's query API (Mimir, Thanos, ...), not a short-retention Prometheus
+    url: https://metrics.example.com/prometheus
+    http_config:
+      basic_auth: { username: detective, password_file: /run/secrets/metrics_password }
+  # loki:
+  #   url: https://logs.example.com
+  #   http_config: { basic_auth: { username: detective, password_file: /run/secrets/logs_password } }
+  # tempo:
+  #   url: https://traces.example.com
+  grafana:
+    url: https://grafana.example.com
+    http_config: # a Viewer token; an Editor one of its own for annotations (docs/quickstart.md, credentials)
+      authorization: { credentials_file: /run/secrets/grafana_token }
+
+alertmanagers: # every member of the cluster
+  - url: https://alertmanager.example.com/
+
+llm:
+  base_url: https://inference.example.com/v1
+  api_key_file: /run/secrets/llm_api_key
+  model: example-model
+
+notify:
+  shadow: true # findings go to Grafana and the store, not Alertmanager, until you turn it off

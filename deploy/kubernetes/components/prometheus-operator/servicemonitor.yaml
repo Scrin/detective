@@ -1,0 +1,14 @@
+# With server.auth, /metrics needs the credential too unless server.metrics_auth is false: give the endpoint
+# authorization or basicAuth from a Secret, or set metrics_auth: false.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: detective
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: detective
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 60s

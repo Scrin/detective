@@ -1,0 +1,10 @@
+# Detective with a PostgreSQL of its own, for trying it out: create the Secret (../secrets.example/README.md), edit
+# ../base/detective.yaml, then kubectl apply -k deploy/kubernetes/example. For production, a kustomization like this one
+# with your own changes, and a managed database instead of the component: docs/technical/operations.md#kubernetes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: detective
+resources:
+  - ../base
+components:
+  - ../components/postgres
