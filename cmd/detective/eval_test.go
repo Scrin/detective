@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -196,7 +197,7 @@ func TestEvalCasesJudgedAgain(t *testing.T) {
 	pack := &agent.Pack{Candidate: cand.ID, Items: []agent.Evidence{{ID: "E1", Kind: "signal", Text: "memory high"}}}
 	first := &agent.Case{Candidate: cand.ID, Pack: pack, Verdict: &agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "high", Title: "usual"}}
 	f := finding.New(cand, first)
-	f.Judgement, f.Signals = 1, []string{"mem"}
+	f.Judgement, f.Signals, f.JudgedAt = 1, []string{"mem"}, t0.Add(3*time.Minute)
 	if err := st.SaveFinding(ctx, f, first, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +206,7 @@ func TestEvalCasesJudgedAgain(t *testing.T) {
 	}
 	again := &agent.Case{Candidate: cand.ID, Pack: pack, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "OOM"}}
 	f2 := finding.New(cand, again)
-	f2.Judgement, f2.Signals = 2, []string{"mem", "oom"}
+	f2.Judgement, f2.Signals, f2.Added, f2.JudgedAt = 2, []string{"mem", "oom"}, []string{"oom"}, t0.Add(65*time.Minute)
 	if err := st.Rejudged(ctx, f2, again, t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -214,11 +215,30 @@ func TestEvalCasesJudgedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cases) != 1 || cases[0].name != f.Short()+"#1" || cases[0].finding.Feedback != finding.WrongCause || len(cases[0].cand.Signals) != 1 ||
-		cases[0].stored.Verdict.Title != "usual" {
+		cases[0].stored.Verdict.Title != "usual" || !cases[0].at.IsZero() || cases[0].again != nil {
 		t.Fatalf("cases = %+v", cases)
 	}
+	// The judgement made again replays at its own time, with what the live loop's evidence said of the first: when it
+	// was made, the signal that joined since, and the feedback given on it before.
 	named, _, err := evalCases(ctx, st, 0, f.Short())
 	if err != nil || len(named) != 1 || named[0].name != f.Short() || len(named[0].cand.Signals) != 2 {
 		t.Fatalf("named = %+v, %v", named, err)
+	}
+	a := named[0].again
+	if !named[0].at.Equal(f2.JudgedAt) || a == nil || !a.Since.Equal(f.JudgedAt) || !slices.Equal(a.Added, []string{"oom"}) || a.Feedback != finding.WrongCause {
+		t.Errorf("judged again at %v with %+v: want its own time, the first's time, oom added and the wrong-cause feedback", named[0].at, a)
+	}
+}
+
+// TestAgainAfter leaves out feedback given after the judgement being replayed, which the live loop couldn't have seen,
+// and works out the signals that joined when the judgement didn't record them.
+func TestAgainAfter(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	prev := finding.Finding{Start: t0, JudgedAt: t0.Add(3 * time.Minute), Signals: []string{"mem"}, Feedback: finding.Noise, FeedbackAt: t0.Add(2 * time.Hour)}
+	f := finding.Finding{JudgedAt: t0.Add(time.Hour)}
+	cand := correlate.Candidate{Signals: []detect.Signal{{ID: "mem"}, {ID: "oom"}}}
+	a := againAfter(prev, f, cand)
+	if a.Feedback != "" || !slices.Equal(a.Added, []string{"oom"}) || !a.Since.Equal(prev.JudgedAt) {
+		t.Errorf("again = %+v: want no feedback (given later), oom added, since the first judgement", a)
 	}
 }

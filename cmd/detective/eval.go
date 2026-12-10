@@ -41,6 +41,10 @@ type evalCase struct {
 	finding finding.Finding
 	stored  *agent.Case
 	cand    correlate.Candidate
+	// at and again are, for a judgement made after the first, when it was made and what the live loop's evidence said
+	// of the judgement before, so a live triage replays it as it was made; zero and nil for a first triage.
+	at    time.Time
+	again *agent.Again
 }
 
 // evalAnswer is one variant's judgement of one case in one run.
@@ -232,7 +236,8 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 		return f.Feedback != ""
 	}
 	var cases []evalCase
-	add := func(name string, f finding.Finding, cs *agent.Case) error {
+	// add adds judgement f, made after prev when it isn't the first.
+	add := func(name string, f finding.Finding, cs *agent.Case, prev *finding.Finding) error {
 		c, err := st.Candidate(ctx, f.ID)
 		if errors.Is(err, store.ErrNotFound) || cs == nil || cs.Pack == nil {
 			fmt.Fprintf(os.Stderr, "eval: skipping %s: its candidate or evidence isn't stored\n", name)
@@ -246,10 +251,15 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 			// The candidate as this judgement saw it, without the signals that joined later.
 			cand.Signals = slices.DeleteFunc(slices.Clone(cand.Signals), func(s detect.Signal) bool { return !slices.Contains(f.Signals, s.ID) })
 		}
-		cases = append(cases, evalCase{name: name, finding: f, stored: cs, cand: cand})
+		ec := evalCase{name: name, finding: f, stored: cs, cand: cand}
+		if prev != nil && !f.JudgedAt.IsZero() {
+			ec.at, ec.again = f.JudgedAt, againAfter(*prev, f, cand)
+		}
+		cases = append(cases, ec)
 		return nil
 	}
 	for _, f := range found {
+		var prev *finding.Finding
 		if f.Judgements() > 1 {
 			earlier, err := st.Judgements(ctx, f.ID)
 			if err != nil {
@@ -257,10 +267,11 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 			}
 			for i, j := range earlier {
 				if name := fmt.Sprintf("%s#%d", f.Short(), i+1); want(name, j.Finding) {
-					if err := add(name, j.Finding, j.Case); err != nil {
+					if err := add(name, j.Finding, j.Case, prev); err != nil {
 						return nil, nil, err
 					}
 				}
+				prev = &earlier[i].Finding
 			}
 		}
 		if !want(f.Short(), f) {
@@ -270,7 +281,7 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := add(f.Short(), f, cs); err != nil {
+		if err := add(f.Short(), f, cs, prev); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -284,6 +295,28 @@ func evalCases(ctx context.Context, st *store.Store, since time.Duration, only s
 		all = append(all, c.Candidate)
 	}
 	return cases, all, nil
+}
+
+// againAfter is what the live loop's evidence said, when it made judgement f, of prev, the judgement before: when that
+// was made, the signals that joined since, and the feedback given on it by then.
+func againAfter(prev, f finding.Finding, cand correlate.Candidate) *agent.Again {
+	since := prev.JudgedAt
+	if since.IsZero() {
+		since = prev.Start
+	}
+	added := f.Added
+	if len(added) == 0 {
+		for _, id := range finding.SignalIDs(cand) {
+			if !slices.Contains(prev.Signals, id) && !slices.Contains(added, id) {
+				added = append(added, id)
+			}
+		}
+	}
+	a := &agent.Again{Since: since, Added: added}
+	if prev.Feedback != "" && !prev.FeedbackAt.IsZero() && prev.FeedbackAt.Before(f.JudgedAt) {
+		a.Feedback, a.Note = prev.Feedback, prev.FeedbackNote
+	}
+	return a
 }
 
 // setUpVariants makes each variant's judge. Asking again needs only the model; a live triage connects to the stack.
@@ -323,7 +356,7 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 				rp.triager.UsePrompt(prompt, promptName)
 			}
 			ev.judge = func(ctx context.Context, c evalCase, all []correlate.Candidate) (*agent.Case, time.Duration, error) {
-				r := rp.triage(ctx, c.cand, all)
+				r := rp.triageAt(ctx, c.cand, all, c.at, c.again)
 				if r.Error != "" {
 					return r.Case, r.Took, errors.New(r.Error)
 				}

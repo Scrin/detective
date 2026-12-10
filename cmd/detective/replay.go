@@ -122,12 +122,20 @@ func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, so
 	return r, nil
 }
 
-// triage triages c as it looked when the live loop would have triaged it. Of all, those open then are its
+// triage triages c as it looked when the live loop would have triaged it first. Of all, those open then are its
 // neighbours.
 func (rp *replayer) triage(ctx context.Context, c correlate.Candidate, all []correlate.Candidate) replayed {
-	at := c.Start.Add(replaySettle)
-	if !c.End.IsZero() && c.End.Before(at) {
-		at = c.End
+	return rp.triageAt(ctx, c, all, time.Time{}, nil)
+}
+
+// triageAt triages c as it looked at `at`: a judgement made later than the first triage, after signals joined it,
+// with again saying what the live loop's evidence said of the judgement before. A zero at is the first triage's time.
+func (rp *replayer) triageAt(ctx context.Context, c correlate.Candidate, all []correlate.Candidate, at time.Time, again *agent.Again) replayed {
+	if at.IsZero() {
+		at = c.Start.Add(replaySettle)
+		if !c.End.IsZero() && c.End.Before(at) {
+			at = c.End
+		}
 	}
 	rp.at = at
 	c = asOf(c, at)
@@ -140,7 +148,12 @@ func (rp *replayer) triage(ctx context.Context, c correlate.Candidate, all []cor
 	started := time.Now()
 	tctx, span := rp.triager.StartTriage(ctx, c)
 	rp.builder.Self = rp.selfAt(tctx, at)
-	pack := rp.builder.Build(tctx, c, others, at)
+	var pack *agent.Pack
+	if again != nil {
+		pack = rp.builder.BuildAgain(tctx, c, others, at, *again)
+	} else {
+		pack = rp.builder.Build(tctx, c, others, at)
+	}
 	cs, err := rp.triager.Triage(tctx, c, pack, rp.cfg.Notify.Alertmanager.LLMMaxSeverity)
 	agent.EndTriage(span, cs, err)
 	r := replayed{Candidate: c.ID, At: at, Case: cs, Took: time.Since(started)}
