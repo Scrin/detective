@@ -2,6 +2,7 @@ package inject_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,13 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inject"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 )
 
 // The evaluation scenarios, staged in a small synthetic stack: one host running a shop (api, worker), a
@@ -422,6 +427,122 @@ func TestVersionBumpThenCrashLoop(t *testing.T) {
 	if !has(c, "restart", "start") || !hasChange(c, detect.ChangeVersion) {
 		t.Errorf("want the crash loop tied to the version bump: signals %+v, changes %+v", c.Signals, c.Changes)
 	}
+}
+
+func TestCrashJoinsHarmlessCandidate(t *testing.T) {
+	// The worker gets busy at 15:00, which its first triage takes for a busy hour; at 15:40 it starts crash-looping.
+	// The crash joins the candidate already judged, and judging it again puts the crash before the model, which
+	// makes the candidate notify.
+	at := day.Add(15 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "worker")
+	usual := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		if !t.Before(at) && t.Before(at.Add(2*time.Hour)) {
+			return 1.2 + 0.02*inject.Noise(t, "busy"), true
+		}
+		return usual(t)
+	}
+	starts := []time.Time{start}
+	for _, m := range []time.Duration{40, 44, 49, 55, 62} {
+		starts = append(starts, at.Add(m*time.Minute))
+	}
+	series(w, "start", "worker").F = func(t time.Time) (float64, bool) {
+		cur := starts[0]
+		for _, s := range starts {
+			if !s.After(t) {
+				cur = s
+			}
+		}
+		return float64(cur.Unix()), true
+	}
+	out := pipeline(t, w, day, day.Add(20*time.Hour))
+	c := only(t, out, at, at.Add(3*time.Hour))
+	i := slices.IndexFunc(c.Signals, func(s detect.Signal) bool { return s.Detector == "restart" && s.Name == "start" })
+	if !has(c, "deviation", "cpu") || i < 0 {
+		t.Fatalf("want the busy worker and its crash loop in one candidate: %+v", c.Signals)
+	}
+	crash := c.Signals[i]
+
+	// The first triage, as the live loop makes it at most 15 minutes after the candidate opens: before the crash.
+	ctx := context.Background()
+	judged := c.Start.Add(15 * time.Minute)
+	if !crash.Start.After(judged) {
+		t.Fatalf("the crash started at %s, before the first triage at %s", crash.Start.In(loc).Format("15:04"), judged.In(loc).Format("15:04"))
+	}
+	r, _ := redact.New(nil, nil)
+	b := &agent.Builder{Sources: detect.Sources{Metrics: w, Logs: w}, Redact: r, Location: loc}
+	model := &crashJudge{}
+	tr := agent.NewTriager(model, &config.LLM{Model: "m", Features: config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema}}, nil, r, "")
+	first := asOf(c, judged)
+	cs, err := tr.Triage(ctx, first, b.Build(ctx, first, nil, judged), config.SeverityWarning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := finding.New(first, cs); f.Notifiable(config.SeverityWarning) {
+		t.Fatalf("the first triage notifies: %+v", f.Verdict)
+	}
+
+	// Judged again 10 minutes into the crash, with what joined since the first judgement.
+	now := crash.Start.Add(10 * time.Minute)
+	grown := asOf(c, now)
+	var added []string
+	for _, s := range grown.Signals {
+		if !slices.ContainsFunc(first.Signals, func(f detect.Signal) bool { return f.ID == s.ID }) {
+			added = append(added, s.ID)
+		}
+	}
+	pack := b.BuildAgain(ctx, grown, nil, now, agent.Again{Since: judged, Added: added})
+	if len(pack.Items) == 0 || pack.Items[0].Kind != "again" || !strings.Contains(pack.Items[0].Text, crash.Summary) {
+		t.Fatalf("the evidence must open with what joined, the crash among it: %+v", pack.Items)
+	}
+	cs, err = tr.Triage(ctx, grown, pack, config.SeverityWarning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := finding.New(grown, cs); !f.Notifiable(config.SeverityWarning) {
+		t.Errorf("judged again, the crash doesn't notify: %+v, problems %v", f.Verdict, cs.Problems)
+	}
+}
+
+// asOf is c as it looked at t: the signals that had started, open if they hadn't ended.
+func asOf(c correlate.Candidate, t time.Time) correlate.Candidate {
+	out := c
+	out.Signals = nil
+	for _, s := range c.Signals {
+		if s.Start.After(t) {
+			continue
+		}
+		if s.End.After(t) {
+			s.End = time.Time{}
+		}
+		out.Signals = append(out.Signals, s)
+	}
+	return out
+}
+
+// crashJudge stands in for the model: a busy worker is expected, but restarts that joined after a judgement are an
+// anomaly, citing the item that says so.
+type crashJudge struct{}
+
+func (crashJudge) Chat(_ context.Context, req llm.Request) (*llm.Response, error) {
+	evidence := req.Messages[1].Content
+	v := map[string]any{
+		"verdict": "expected", "severity": "info", "confidence": "high", "title": "The worker's busy hour",
+		"summary": "The worker is busier than usual.", "causes": []any{}, "next_checks": []string{},
+	}
+	if strings.Contains(evidence, "E1 [again]") && strings.Contains(evidence, "restarted") {
+		v = map[string]any{
+			"verdict": "anomaly", "severity": "warning", "confidence": "high", "title": "The worker is crash-looping",
+			"summary": "The worker began restarting after the earlier judgement.", "next_checks": []string{"Read the worker's log before each restart."},
+			"causes": []any{map[string]any{"text": "The worker keeps restarting since the earlier judgement", "evidence": []string{"E1"}, "quotes": []string{"restarted"}}},
+		}
+	}
+	content, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: string(content)}, FinishReason: "stop"}}}, nil
 }
 
 func TestNewErrorAtLowVolume(t *testing.T) {
