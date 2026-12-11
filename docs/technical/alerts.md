@@ -69,9 +69,10 @@ Without an LLM, alerts still open and join candidates, which the web UI and the 
 ## When an alert ends
 
 - **Resolved:** Alertmanager sends it as resolved (`send_resolved`, the default for webhooks).
-- **Gone:** no Alertmanager in [`alertmanagers`](configuration.md#alertmanagers) lists it any more, five minutes after
-  it was last heard of, so a resolve that was lost doesn't keep it open. Alertmanagers that don't answer are left out;
-  when none answers, nothing ends this way.
+- **Gone:** an Alertmanager in [`alertmanagers`](configuration.md#alertmanagers) listed it, and none lists it any more,
+  five minutes after it was last heard of, so a resolve that was lost doesn't keep it open. Alertmanagers that don't
+  answer are left out; when none answers, nothing ends this way. An alert they never listed, such as one from
+  Grafana's own alerting or from an Alertmanager Detective doesn't read, doesn't end this way either.
 - **Forgotten:** it hasn't been heard of for [`alerts.forget_after`](configuration.md#alerts), 25 hours by default.
   Alertmanager sends a firing alert's group again every `repeat_interval`, 4 hours by default.
 

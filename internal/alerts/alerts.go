@@ -45,7 +45,7 @@ const (
 // Why a held alert ended, for Observer.Ended.
 const (
 	EndedResolved  = "resolved"  // Alertmanager sent it as resolved
-	EndedGone      = "gone"      // no Alertmanager's API lists it any more
+	EndedGone      = "gone"      // an Alertmanager's API listed it, and none does any more
 	EndedForgotten = "forgotten" // unheard for alerts.forget_after
 )
 
@@ -173,10 +173,12 @@ type Intake struct {
 	taken []time.Time
 }
 
-// held is an alert firing and whether its signal has gone out.
+// held is an alert firing, whether its signal has gone out, and whether an Alertmanager's API has listed it: only
+// then can its absence from them end it. An alert from Grafana's own alerting, or from an Alertmanager Detective
+// doesn't read, is never listed.
 type held struct {
 	Alert
-	opened bool
+	opened, listed bool
 }
 
 // New returns an intake for cfg. obs and log may be nil.
@@ -311,15 +313,20 @@ func (in *Intake) end(h *held, end time.Time, why string) {
 	in.obs.Ended(why)
 }
 
-// Reconcile ends the alerts held as firing that the Alertmanagers no longer list, listed being the fingerprints of
-// those they do, read at now. Only alerts last heard of more than goneGrace before are ended: a cluster's members
-// learn of an alert a moment apart.
+// Reconcile ends the alerts held as firing that the Alertmanagers listed before and no longer do, listed being the
+// fingerprints of those they hold, read at now. Alerts they never listed, such as Grafana's own, are left to their
+// resolve and to alerts.forget_after. Only alerts last heard of more than goneGrace before are ended: a cluster's
+// members learn of an alert a moment apart.
 func (in *Intake) Reconcile(ctx context.Context, listed map[string]bool, now time.Time) error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	var changed []Alert
 	for _, h := range in.sorted() {
-		if !listed[h.Fingerprint] && now.Sub(h.LastSeen) > goneGrace {
+		if listed[h.Fingerprint] {
+			h.listed = true
+			continue
+		}
+		if h.listed && now.Sub(h.LastSeen) > goneGrace {
 			in.end(h, now, EndedGone)
 			changed = append(changed, h.Alert)
 		}

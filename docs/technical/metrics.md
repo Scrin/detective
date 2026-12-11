@@ -173,7 +173,7 @@ With `alerts.enabled` ([Investigating alerts](alerts.md)).
 | `detective_alerts_received_total` | counter | `status`: `firing`, `resolved`; `outcome`: `taken`, `own` (Detective's own alerts), `ignored` (by `alerts.ignore`), `unknown` (a resolve of an alert not held) | Alerts in the webhook's notifications. Flat while alerts fire: Alertmanager's route doesn't reach Detective. Many `own`: a route sends Detective's alerts back to it |
 | `detective_alerts_firing` | gauge | — | Alerts held as firing |
 | `detective_alerts_signals_total` | counter | `as`: `open` (may open a candidate of its own), `join_only` (beyond `alerts.max_per_day`) | Signals the alerts made. Any `join_only`: an alert storm, or a cap too low for the alerts you route |
-| `detective_alerts_ended_total` | counter | `why`: `resolved` (Alertmanager sent the resolve), `gone` (no Alertmanager's API lists it), `forgotten` (unheard for `alerts.forget_after`) | Alerts held that ended. Many `gone` or `forgotten`: resolves aren't reaching Detective, such as `send_resolved: false` |
+| `detective_alerts_ended_total` | counter | `why`: `resolved` (Alertmanager sent the resolve), `gone` (an Alertmanager's API listed it, and none does any more), `forgotten` (unheard for `alerts.forget_after`) | Alerts held that ended. Many `gone` or `forgotten`: resolves aren't reaching Detective, such as `send_resolved: false` |
 
 ## The store, the server and Detective's own telemetry
 

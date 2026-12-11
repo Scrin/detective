@@ -230,29 +230,35 @@ func TestCap(t *testing.T) {
 	}
 }
 
-// TestEnding: an alert no Alertmanager lists any more ends, once it's been unheard of for the grace; one unheard for
-// forget_after ends anyway; one firing again with a later start ends the earlier episode.
+// TestEnding: an alert an Alertmanager listed that none lists any more ends, once it's been unheard of for the grace;
+// one never listed, as Grafana's own are, doesn't end that way; one unheard for forget_after ends anyway; one firing
+// again with a later start ends the earlier episode.
 func TestEnding(t *testing.T) {
 	ctx := context.Background()
 	in, _, c := intake(t, defaults())
 	a, b := firing("A", t0, "host", "h1"), firing("B", t0, "host", "h2")
-	if err := in.Receive(ctx, message(a, b), t0); err != nil {
+	grafanas := firing("FromGrafana", t0, "host", "h3")
+	if err := in.Receive(ctx, message(a, b, grafanas), t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := in.Evaluate(ctx, t0.Add(time.Minute), t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	if err := in.Reconcile(ctx, map[string]bool{a.Fingerprint: true, b.Fingerprint: true}, t0.Add(time.Minute)); err != nil || in.Firing() != 3 {
+		t.Fatalf("all listed: %d firing, %v", in.Firing(), err)
+	}
 	listed := map[string]bool{b.Fingerprint: true}
-	if err := in.Reconcile(ctx, listed, t0.Add(2*time.Minute)); err != nil || in.Firing() != 2 {
+	if err := in.Reconcile(ctx, listed, t0.Add(2*time.Minute)); err != nil || in.Firing() != 3 {
 		t.Errorf("within the grace: %d firing, %v", in.Firing(), err)
 	}
-	if err := in.Reconcile(ctx, listed, t0.Add(10*time.Minute)); err != nil || in.Firing() != 1 || c.ended[alerts.EndedGone] != 1 {
+	// A is gone from the list; Grafana's alert was never in it, and stays.
+	if err := in.Reconcile(ctx, listed, t0.Add(10*time.Minute)); err != nil || in.Firing() != 2 || c.ended[alerts.EndedGone] != 1 {
 		t.Errorf("gone: %d firing, %v", in.Firing(), err)
 	}
 	if _, closed, _ := in.Evaluate(ctx, t0.Add(11*time.Minute), t0.Add(11*time.Minute)); len(closed) != 1 || closed[0].Name != "A" || !closed[0].End.Equal(t0.Add(10*time.Minute)) {
 		t.Errorf("closed %v", closed)
 	}
-	if _, closed, _ := in.Evaluate(ctx, t0.Add(25*time.Hour), t0.Add(25*time.Hour)); len(closed) != 1 || closed[0].Name != "B" || c.ended[alerts.EndedForgotten] != 1 {
+	if _, closed, _ := in.Evaluate(ctx, t0.Add(25*time.Hour), t0.Add(25*time.Hour)); len(closed) != 2 || c.ended[alerts.EndedForgotten] != 2 {
 		t.Errorf("forgotten: closed %v", closed)
 	}
 	// The same labels firing again, from a later start, without a resolve between.
