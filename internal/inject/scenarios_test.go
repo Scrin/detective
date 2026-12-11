@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -399,6 +400,62 @@ func TestDiskFills(t *testing.T) {
 	}
 	if !c.Critical {
 		t.Error("two hours from full, the forecast should justify critical")
+	}
+}
+
+// alert is an alert of the stack's own rules, firing from start to end (zero: still firing).
+func alert(name string, start, end time.Time, ls ...string) alerts.Alert {
+	labels := map[string]string{"alertname": name}
+	for i := 0; i+1 < len(ls); i += 2 {
+		labels[ls[i]] = ls[i+1]
+	}
+	return alerts.Alert{Fingerprint: alerts.Fingerprint(labels), Labels: labels, StartsAt: start, EndsAt: end}
+}
+
+// TestAlertJoinsDiskFill: the people's own rule fires as the disk nears full: its alert joins Detective's forecast of
+// the disk filling, rather than opening a candidate of its own.
+func TestAlertJoinsDiskFill(t *testing.T) {
+	fill := day.AddDate(0, 0, -1)
+	w := world()
+	w.Metrics["disk"][0].F = func(t time.Time) (float64, bool) {
+		v := 0.55
+		if t.After(fill) {
+			v += 0.01 * t.Sub(fill).Hours()
+		}
+		return min(v, 1), true
+	}
+	full := fill.Add(45 * time.Hour)
+	w.Alerts = []alerts.Alert{alert("DiskAlmostFull", fill.Add(40*time.Hour), time.Time{}, "host", "web1", "mountpoint", "/data", "severity", "critical")}
+	c := only(t, pipeline(t, w, fill, full.Add(-2*time.Hour)), fill, full)
+	if !has(c, "saturation", "disk") || !has(c, alerts.DetectorName, "DiskAlmostFull") {
+		t.Errorf("want the forecast and the alert in one candidate: %+v", c.Signals)
+	}
+}
+
+// TestAlertAlone: an alert on a quiet stack, where Detective saw nothing, opens a candidate of its own.
+func TestAlertAlone(t *testing.T) {
+	w := world()
+	w.Alerts = []alerts.Alert{alert("BackupLate", day.Add(3*time.Hour), day.Add(4*time.Hour), "host", "web1", "job", "backup")}
+	c := only(t, pipeline(t, w, day, day.Add(24*time.Hour)), day, day.Add(24*time.Hour))
+	if len(c.Signals) != 1 || !has(c, alerts.DetectorName, "BackupLate") {
+		t.Errorf("want the alert alone: %+v", c.Signals)
+	}
+}
+
+// TestAlertStorm: beyond alerts.max_per_day, alerts only join; with nothing open on their entities, they open
+// nothing.
+func TestAlertStorm(t *testing.T) {
+	w := world()
+	w.AlertsMaxPerDay = 2
+	for i := range 6 {
+		host := fmt.Sprintf("edge%d", i)
+		w.Alerts = append(w.Alerts, alert("Unreachable", day.Add(2*time.Hour+time.Duration(i)*time.Minute), day.Add(3*time.Hour), "host", host))
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	if len(out.Candidates) != 2 {
+		for _, c := range out.Candidates {
+			t.Errorf("%s %s", c.Start.In(loc).Format("15:04"), c.Title)
+		}
 	}
 }
 

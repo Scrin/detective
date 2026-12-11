@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -36,7 +37,8 @@ const mlHistory = 54 * time.Hour
 
 // Pipeline runs the detectors, the log intake and the correlator over w from `from` to `to`, a day at a time, as a
 // backtest does over real history. Log templates are learned from seed before `from`. With ml, the learned models
-// run too, fed the world's samples a step at a time as pushes would, after the history before `from`.
+// run too, fed the world's samples a step at a time as pushes would, after the history before `from`. The world's
+// alerts come in as the webhook would have taken them, as `detective backtest -alerts` replays them.
 func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping inventory.Mapping, signals []config.Signal, scopes []config.Scope, from, to time.Time, seed time.Duration, ml *MetricML) (Outcome, error) {
 	signals = append(signals, detect.ScopeSignals(scopes)...)
 	engine := detect.New(set, detect.Sources{Metrics: w, Logs: w}, mapping, signals, nil)
@@ -59,6 +61,14 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		if err := live.FeedHistory(ctx, named{w}, ml.Metrics, from.Add(-mlHistory), from); err != nil {
 			return Outcome{}, err
 		}
+	}
+	var replay *alerts.Replay
+	if len(w.Alerts) > 0 {
+		cfg := config.DefaultAlerts()
+		if w.AlertsMaxPerDay > 0 {
+			cfg.MaxPerDay = w.AlertsMaxPerDay
+		}
+		replay = alerts.NewReplay(cfg, mapping, w.Alerts)
 	}
 	corr := correlate.New(set.Location)
 	var out Outcome
@@ -83,6 +93,11 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			res.Opened = append(res.Opened, mr.Opened...)
 			res.Closed = append(res.Closed, mr.Closed...)
 		}
+		if replay != nil {
+			opened, closed := replay.Evaluate(cur, next)
+			res.Opened = append(res.Opened, opened...)
+			res.Closed = append(res.Closed, closed...)
+		}
 		if len(res.Errors) > 0 {
 			return out, errors.Join(res.Errors...)
 		}
@@ -101,6 +116,9 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		}
 		if live != nil {
 			active = append(active, live.Active()...)
+		}
+		if replay != nil {
+			active = append(active, replay.Active(next)...)
 		}
 		corr.Refresh(active)
 		out.Candidates = append(out.Candidates, closed...)

@@ -31,7 +31,7 @@ var investigatePrompt string
 const InvestigatePrompt = "investigate/3"
 
 // TriagePrompt names the triage prompt's version. Every finding records it.
-const TriagePrompt = "triage/12"
+const TriagePrompt = "triage/13"
 
 // maxCallsPerRound caps the tool calls run from one answer, and maxToolResult the characters of one result.
 const (

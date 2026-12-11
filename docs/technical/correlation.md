@@ -12,6 +12,8 @@ workload, a scope and a group; `detective discover` suggests it.
 
 - **Signals related only by their host,** such as two containers' problems on one machine, join only when they start
   within 10 minutes of each other, so unrelated problems on a busy host don't share a candidate.
+- **An alert** from the [webhook](alerts.md) and a signal on exactly the same entity join for as long as the
+  candidate is open, however far apart they started: the alert is people's view of what Detective is tracking there.
 - **Evidence that only joins,** such as the learned models' signals, draws nothing else in.
 - **A signal without a host,** such as a trace service's latency, is about a workload that may run on several hosts. It
   brings no host into its candidate, and joins a candidate of the same workload on one host only when the two start

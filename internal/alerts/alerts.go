@@ -414,10 +414,13 @@ func cmpTime(a, b time.Time, tie int) int {
 // summaryMax is the most characters of an alert's own summary a signal's summary carries.
 const summaryMax = 200
 
-// signal is the signal of a: its entity from its labels, as a series' would be; one whose labels name no entity is
+// signal is the signal of a; see Signal.
+func (in *Intake) signal(a Alert) detect.Signal { return Signal(in.mapping, a) }
+
+// Signal is the signal of a: its entity from its labels, as a series' would be; one whose labels name no entity is
 // its alertname's, so it opens a candidate of its own, or joins one of the same alert.
-func (in *Intake) signal(a Alert) detect.Signal {
-	ent := in.mapping.Resolve(inventory.SourceAlerts, a.Labels)
+func Signal(mapping inventory.Mapping, a Alert) detect.Signal {
+	ent := mapping.Resolve(inventory.SourceAlerts, a.Labels)
 	if ent.Scope.Value == "" && ent.Group.Value == "" && ent.Workload.Value == "" {
 		ent.Workload = inventory.Ref{Label: "alertname", Value: a.Name()}
 	}

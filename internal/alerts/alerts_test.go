@@ -15,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
 )
 
 // memStore keeps alerts by fingerprint and start, as the store does.
@@ -358,5 +359,69 @@ func TestStoreFails(t *testing.T) {
 	st.fail = errors.New("connection refused")
 	if err := in.Receive(context.Background(), message(firing("A", t0)), t0); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("Receive: %v", err)
+	}
+}
+
+// TestEpisodes: ALERTS' samples make one alert for each run without a gap longer than two steps, ending a step after
+// its last sample, or still firing when it runs to the end; alertstate and the metric's name aren't labels.
+func TestEpisodes(t *testing.T) {
+	step := time.Minute
+	at := func(ms ...int) []query.Point {
+		var ps []query.Point
+		for _, m := range ms {
+			ps = append(ps, query.Point{T: t0.Add(time.Duration(m) * time.Minute), V: 1})
+		}
+		return ps
+	}
+	series := []query.Series{
+		{Labels: map[string]string{"__name__": "ALERTS", "alertstate": "firing", "alertname": "A", "host": "h"}, Points: at(0, 1, 2, 10, 11)},
+		{Labels: map[string]string{"__name__": "ALERTS", "alertstate": "firing", "alertname": "B"}, Points: at(5, 6, 7, 8, 9)},
+		{Labels: map[string]string{"__name__": "ALERTS", "alertstate": "firing"}, Points: at(1)},
+	}
+	got := alerts.Episodes(series, t0.Add(10*time.Minute), step)
+	if len(got) != 3 {
+		t.Fatalf("episodes: %+v", got)
+	}
+	a1, b, a2 := got[0], got[1], got[2]
+	if a1.Name() != "A" || !a1.StartsAt.Equal(t0) || !a1.EndsAt.Equal(t0.Add(3*time.Minute)) || a1.Labels["alertstate"] != "" || a1.Labels["__name__"] != "" ||
+		a1.Fingerprint != alerts.Fingerprint(map[string]string{"alertname": "A", "host": "h"}) {
+		t.Errorf("A's first: %+v", a1)
+	}
+	if b.Name() != "B" || !b.EndsAt.IsZero() || a2.Name() != "A" || !a2.StartsAt.Equal(t0.Add(10*time.Minute)) || !a2.EndsAt.IsZero() {
+		t.Errorf("B, still firing at the end, and A's second: %+v, %+v", b, a2)
+	}
+}
+
+// TestReplay: an episode's signal opens in the evaluation it started in and closes in the one it ended in, is active
+// between; beyond the cap in 24 hours, counted by start, episodes only join; ignored and own ones aren't replayed.
+func TestReplay(t *testing.T) {
+	cfg := defaults()
+	cfg.MaxPerDay = 1
+	cfg.Ignore = []string{`alertname="Watchdog"`}
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose"})
+	ep := func(name string, start, end time.Time) alerts.Alert {
+		ls := map[string]string{"alertname": name, "host": "h"}
+		return alerts.Alert{Fingerprint: alerts.Fingerprint(ls), Labels: ls, StartsAt: start, EndsAt: end}
+	}
+	r := alerts.NewReplay(cfg, mapping, []alerts.Alert{
+		ep("A", t0, t0.Add(2*time.Hour)), ep("B", t0.Add(time.Hour), time.Time{}),
+		ep("Watchdog", t0, time.Time{}), ep(alerts.FindingAlertName, t0, time.Time{}),
+	})
+	if r.Len() != 2 {
+		t.Fatalf("replayed %d", r.Len())
+	}
+	opened, closed := r.Evaluate(t0, t0.Add(90*time.Minute))
+	if len(opened) != 2 || opened[0].Name != "A" || opened[0].JoinOnly || opened[1].Name != "B" || !opened[1].JoinOnly || len(closed) != 0 {
+		t.Errorf("first: opened %+v, closed %+v", opened, closed)
+	}
+	if active := r.Active(t0.Add(90 * time.Minute)); len(active) != 2 {
+		t.Errorf("active: %+v", active)
+	}
+	opened, closed = r.Evaluate(t0.Add(90*time.Minute), t0.Add(3*time.Hour))
+	if len(opened) != 0 || len(closed) != 1 || closed[0].Name != "A" || !closed[0].End.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("second: opened %+v, closed %+v", opened, closed)
+	}
+	if active := r.Active(t0.Add(3 * time.Hour)); len(active) != 1 || active[0].Name != "B" {
+		t.Errorf("active after: %+v", active)
 	}
 }

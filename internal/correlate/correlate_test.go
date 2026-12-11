@@ -355,6 +355,38 @@ func TestHostWindow(t *testing.T) {
 	}
 }
 
+// TestAlertOnTheSameEntity: an alert joins the candidate open on exactly its entity however long after it started,
+// and a signal joins an alert's candidate so too; another signal on that host, or the alert on a neighbour, still joins
+// only when they start together.
+func TestAlertOnTheSameEntity(t *testing.T) {
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}}
+	disk := detect.Signal{ID: "disk", Detector: "saturation", Name: "disk", Entity: host, Start: t0}
+	later := t0.Add(19 * time.Hour)
+	for _, tc := range []struct {
+		name        string
+		first, then detect.Signal
+		joins       bool
+	}{
+		{"an alert on the host, 19 hours on", disk, detect.Signal{ID: "alert/DiskFull/x", Detector: "alert", Name: "DiskFull", Entity: host, Start: later}, true},
+		{
+			"the disk, 19 hours after an alert",
+			detect.Signal{ID: "alert/HostSlow/x", Detector: "alert", Name: "HostSlow", Entity: host, Start: t0},
+			detect.Signal{ID: "disk", Detector: "saturation", Name: "disk", Entity: host, Start: later},
+			true,
+		},
+		{"another signal on the host, 19 hours on", disk, detect.Signal{ID: "cpu", Detector: "deviation", Name: "cpu", Entity: host, Start: later}, false},
+		{"an alert on a container of the host, 19 hours on", disk, detect.Signal{ID: "alert/Down/x", Detector: "alert", Name: "Down", Entity: ent("web1", "shop", "api"), Start: later}, false},
+	} {
+		c := correlate.New(time.UTC)
+		c.Update(detect.Result{Opened: []detect.Signal{tc.first}}, tc.first.Start)
+		c.Refresh([]detect.Signal{tc.first})
+		opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{tc.then}}, tc.then.Start)
+		if joined := len(opened) == 0; joined != tc.joins {
+			t.Errorf("%s: joined %v, want %v", tc.name, joined, tc.joins)
+		}
+	}
+}
+
 // TestJoinOnly: a signal that only joins opens no candidate on its own; it waits while it's live, and joins one that
 // opens on its workload, or one already open there; it doesn't keep a candidate open; and sent again without the
 // flag, it opens a candidate.

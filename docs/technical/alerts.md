@@ -46,6 +46,10 @@ links. Detective never silences, changes or answers for the alert itself. It's o
 4. **Check it:** `detective check` has an "alerts" section saying how the webhook is protected and when an alert was
    last heard of.
 
+Before turning it on, `detective backtest -alerts` replays the alerts your rules fired over the last week, from the
+metrics store's `ALERTS` series, and shows which candidates they would have joined or opened; with `-triage N`, what
+their enrichments would have said ([Tuning](tuning.md#what-it-would-have-found-detective-backtest)).
+
 Without an LLM, alerts still open and join candidates, which the web UI and the API show, untriaged.
 
 ## What's taken
@@ -53,6 +57,9 @@ Without an LLM, alerts still open and join candidates, which the web UI and the 
 - **Every alert of a notification,** firing or resolved, but Detective's own (`DetectiveFinding`,
   `DetectiveEnrichment`), so a route that sends everything to Detective can't loop, and those
   [`alerts.ignore`](configuration.md#alerts) matches, such as `alertname="Watchdog"`.
+- **An alert joins** the candidate open on exactly its entity however long ago that started, and other candidates as
+  any signal would, when it starts with them on a related entity
+  ([Correlation](correlation.md)).
 - **An alert becomes a signal:** detector `alert`, named by its `alertname`, on the entity its labels name, as a
   series' would (the `alerts` source of [`entities.sources`](configuration.md#entities), by default the metrics
   source's labels, then the log source's the metrics source lacks). An alert whose labels name no entity, such as one

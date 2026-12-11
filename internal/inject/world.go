@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
+
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -35,6 +37,10 @@ type Stream struct {
 type World struct {
 	Metrics map[string][]Series
 	Streams []Stream
+	// Alerts are the alerts the stack's own rules fired, each from its start to its end, as Alertmanager would send
+	// them to Detective's webhook; AlertsMaxPerDay is alerts.max_per_day for them, 0 the default.
+	Alerts          []alerts.Alert
+	AlertsMaxPerDay int
 }
 
 // Range answers a range query: a metric by name, or a log-volume LogQL query over the streams.

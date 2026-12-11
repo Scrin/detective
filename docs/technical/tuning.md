@@ -10,6 +10,11 @@ signals, run it in shadow mode, label what it finds, and use the labels to hold 
 candidates they would have raised, per day. `-triage N` also triages N of them with the LLM, spread over the period,
 each as it looked when it opened. Ten to twenty candidates a day on a small stack is usual.
 
+`-alerts` replays the alerts your Prometheus or Mimir rules fired, from the `ALERTS` series in the metrics store, as
+the [alerts webhook](alerts.md) would have taken them: it lists each with the candidate it joined or opened, and with
+`-triage N` judges the candidates holding alerts, whose verdicts are what their enrichments would have said. Grafana's
+own alerts aren't in `ALERTS`.
+
 ## Changing the signals
 
 - **Skip one:** if one signal makes most of the candidates, skip it ([`detect.disable`](configuration.md#detect)) or

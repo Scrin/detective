@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
@@ -39,6 +40,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	seed := fs.Duration("seed", 48*time.Hour, "log history read before -from to learn the usual templates; 0 skips logs' templates")
 	output := fs.String("output", "text", "text or json")
 	triage := fs.Int("triage", 0, "triage up to this many of the candidates, spread over the period, with the LLM as the live loop would")
+	withAlerts := fs.Bool("alerts", false, "replay the alerts the metrics store's ALERTS series say fired, as Alertmanager's webhook would have sent them; with -triage, judge the candidates holding them")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -129,6 +131,15 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 
 	bt := backtest{From: from, To: to, Interval: set.Interval, BaselineDays: set.BaselineDays, Skipped: skipped, Signals: engine.Names(), Queries: load}
 	progress := os.Stderr
+	var replay *alerts.Replay
+	if *withAlerts {
+		series, err := src.Range(ctx, alerts.FiringQuery, from, to, set.Interval)
+		if err != nil {
+			return fmt.Errorf("-alerts: reading %s from the metrics store: %w", alerts.FiringQuery, err)
+		}
+		replay = alerts.NewReplay(cfg.Alerts, mapping, alerts.Episodes(series, to, set.Interval))
+		fmt.Fprintf(progress, "replaying %d alerts from %s\n", replay.Len(), alerts.FiringQuery)
+	}
 	fmt.Fprintf(progress, "backtest %s → %s over %d signals, every %s, with %d days of history for baselines\n",
 		from.In(cfg.Location).Format(time.DateTime), to.In(cfg.Location).Format(time.DateTime), len(bt.Signals), set.Interval, set.BaselineDays)
 	open := map[string]detect.Signal{}
@@ -153,6 +164,11 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 			res.Closed = append(res.Closed, lr.Closed...)
 			res.Errors = append(res.Errors, lr.Errors...)
 		}
+		if replay != nil {
+			opened, closed := replay.Evaluate(cur, next)
+			res.Opened = append(res.Opened, opened...)
+			res.Closed = append(res.Closed, closed...)
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -173,6 +189,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if intake != nil {
 			active = append(active, intake.Active()...)
 		}
+		if replay != nil {
+			active = append(active, replay.Active(next)...)
+		}
 		corr.Refresh(active)
 		bt.Candidates = append(bt.Candidates, closed...)
 		fmt.Fprintf(progress, "  %s: %d signals and %d candidates started, %d changes (%s)\n", cur.In(cfg.Location).Format(time.DateOnly),
@@ -188,14 +207,21 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	sort.Slice(bt.Found, func(i, j int) bool { return bt.Found[i].Start.Before(bt.Found[j].Start) })
 	bt.Candidates = append(bt.Candidates, corr.Open()...)
 	sort.Slice(bt.Candidates, func(i, j int) bool { return bt.Candidates[i].Start.Before(bt.Candidates[j].Start) })
+	judge := bt.Candidates
+	if replay != nil {
+		bt.Alerts = alertsIn(bt.Found, bt.Candidates)
+		judge = slices.DeleteFunc(slices.Clone(bt.Candidates), func(c correlate.Candidate) bool {
+			return !slices.ContainsFunc(c.Signals, func(s detect.Signal) bool { return s.Detector == alerts.DetectorName })
+		})
+	}
 
 	if *triage > 0 {
-		fmt.Fprintf(os.Stderr, "triaging %d of %d candidates\n", min(*triage, len(bt.Candidates)), len(bt.Candidates))
+		fmt.Fprintf(os.Stderr, "triaging %d of %d candidates\n", min(*triage, len(judge)), len(judge))
 		var lineSrc detect.LineSource
 		if logs != nil {
 			lineSrc = logs
 		}
-		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, bt.Candidates, *triage, os.Stderr)
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, judge, *triage, os.Stderr)
 		if err != nil {
 			return err
 		}
@@ -252,6 +278,44 @@ type backtest struct {
 	TruncatedReads int        `json:"truncated_reads,omitempty"`
 	Queries        *queryLoad `json:"queries"`
 	Triage         []replayed `json:"triage,omitempty"`
+	// Alerts are the alerts -alerts replayed, each with the candidate it took part in.
+	Alerts []backtestAlert `json:"alerts,omitempty"`
+}
+
+// backtestAlert is a replayed alert's signal, with the candidate it opened or joined and the other detectors' signals
+// in it; none when it only joins and nothing was open on its entity.
+type backtestAlert struct {
+	Signal    detect.Signal `json:"signal"`
+	Candidate string        `json:"candidate,omitempty"`
+	Title     string        `json:"title,omitempty"`
+	With      []string      `json:"with,omitempty"`
+}
+
+// alertsIn returns the alerts' signals among found, each with the candidate it's in.
+func alertsIn(found []detect.Signal, cands []correlate.Candidate) []backtestAlert {
+	var out []backtestAlert
+	for _, s := range found {
+		if s.Detector != alerts.DetectorName {
+			continue
+		}
+		a := backtestAlert{Signal: s}
+		for _, c := range cands {
+			if !slices.ContainsFunc(c.Signals, func(o detect.Signal) bool { return o.Key() == s.Key() }) {
+				continue
+			}
+			a.Candidate, a.Title = c.ID, c.Title
+			for _, o := range c.Signals {
+				if o.Detector != alerts.DetectorName {
+					if w := o.Detector + " " + o.Name; !slices.Contains(a.With, w) {
+						a.With = append(a.With, w)
+					}
+				}
+			}
+			break
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // queryLoad is what a backtest asked of each backend, including seeding and baselines.
@@ -330,7 +394,7 @@ func (bt *backtest) writeText(w io.Writer, loc *time.Location) error {
 	for _, k := range order {
 		dc, n := days[k], cands[k]
 		var parts []string
-		for _, det := range append(slices.Clone(config.Detectors), detect.DetectorSignature, detect.DetectorTemplate) {
+		for _, det := range append(slices.Clone(config.Detectors), detect.DetectorSignature, detect.DetectorTemplate, alerts.DetectorName) {
 			if c := dc.by[det]; c > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d", det, c))
 			}
@@ -382,6 +446,31 @@ func (bt *backtest) writeText(w io.Writer, loc *time.Location) error {
 			tag = " [" + strings.Join(tags, "; ") + "]"
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s%s\n", c.Start.In(loc).Format("01-02 15:04"), dur, c.Title, tag)
+	}
+	if len(bt.Alerts) > 0 {
+		alone, with, none := 0, 0, 0
+		for _, a := range bt.Alerts {
+			switch {
+			case a.Candidate == "":
+				none++
+			case len(a.With) == 0:
+				alone++
+			default:
+				with++
+			}
+		}
+		fmt.Fprintf(tw, "\nAlerts: %d replayed; %d with Detective's own signals, %d in candidates of their own, %d only joining and with nothing to join\n",
+			len(bt.Alerts), with, alone, none)
+		for _, a := range bt.Alerts {
+			where := "only joining, beyond alerts.max_per_day, and nothing open on its entity"
+			switch {
+			case a.Candidate != "" && len(a.With) == 0:
+				where = "alone: " + a.Title
+			case a.Candidate != "":
+				where = "with " + strings.Join(a.With, ", ") + ": " + a.Title
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", a.Signal.Start.In(loc).Format("01-02 15:04"), a.Signal.Name, a.Signal.Entity, where)
+		}
 	}
 	return tw.Flush()
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
@@ -189,6 +190,7 @@ const (
 	LinkRelatedEntity = "related_entity"
 	LinkHostLevel     = "host_level"
 	LinkWave          = "wave"
+	LinkAlert         = "alert"
 )
 
 // linkReasons names what link says.
@@ -199,6 +201,7 @@ var linkReasons = map[string]string{
 	"a related entity within the join window":                      LinkRelatedEntity,
 	"a signal on the same host within the host window":             LinkHostLevel,
 	"the same signal starting together on the same scope or group": LinkWave,
+	"an alert on the same entity":                                  LinkAlert,
 }
 
 // Refusal says that a signal would have joined an open candidate through its member Through, and why it didn't: one
@@ -771,12 +774,17 @@ func (c *Correlator) earlierSelf(cand *Candidate, s detect.Signal) (detect.Signa
 
 // link says why signal s belongs with o, or "" when it doesn't. The same workload links for as long as the
 // candidate is open; a workload without a scope and the same one on a scope, only when they start together, as the
-// one without a scope names it on every scope.
+// one without a scope names it on every scope. An alert from the people's own rules and a signal on exactly the same
+// entity link for as long as the candidate is open too: the alert is their view of what Detective is tracking there.
 func link(o, s detect.Signal) string {
 	d := s.Start.Sub(o.Start)
 	together := d <= JoinWindow && d >= -JoinWindow
 	if sameWorkload(o.Entity, s.Entity) && (o.Entity.Scope.Value == s.Entity.Scope.Value || together) {
 		return "the same workload"
+	}
+	if (o.Detector == alerts.DetectorName || s.Detector == alerts.DetectorName) && o.Entity == s.Entity &&
+		(o.Entity.Scope.Value != "" || o.Entity.Group.Value != "" || o.Entity.Workload.Value != "") {
+		return "an alert on the same entity"
 	}
 	if !together {
 		return ""
