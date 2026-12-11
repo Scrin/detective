@@ -150,6 +150,9 @@ func TestParseErrors(t *testing.T) {
 		{"allowed host with a scheme", "server: { allowed_hosts: ['https://detective.example.com'] }\n", "allowed_hosts: \"https://detective.example.com\": want a host name"},
 		{"allowed host with a port", "server: { allowed_hosts: [detective.example.com, 'detective.example.com:8080'] }\n", "without a scheme or port"},
 		{"allowed host empty", "server: { allowed_hosts: [''] }\n", "allowed_hosts"},
+		{"push credential of neither kind", "sources: { prometheus: { url: https://p } }\nmetricml: { enabled: true }\nserver: { push_auth: {} }\n", "push_auth: set either basic_auth or bearer_token_file"},
+		{"push credential without a password", "sources: { prometheus: { url: https://p } }\nmetricml: { enabled: true }\nserver: { push_auth: { basic_auth: { username: prometheus } } }\n", "push_auth.basic_auth: username and password_file are both required"},
+		{"push credential without the learned models", "server: { push_auth: { bearer_token_file: push } }\n", "server.push_auth: only pushes to the learned models take it"},
 		{"match-all scope", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".*\"}' }]\n", "would match every stream"},
 		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
 		{"mask pattern matching nothing", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: 'x*' } }]\n", "matches empty text"},
@@ -348,7 +351,7 @@ func TestWebUIAccess(t *testing.T) {
 	}
 }
 
-// TestPushAccess: push is protected by server.auth or client certificates, and open without either.
+// TestPushAccess: push is protected by server.push_auth, server.auth or client certificates, and open without any.
 func TestPushAccess(t *testing.T) {
 	bearer := &config.ServerAuth{BearerTokenFile: "token"}
 	certs := &config.ServerTLS{CertFile: "c", KeyFile: "k", ClientCAFile: "ca"}
@@ -361,10 +364,32 @@ func TestPushAccess(t *testing.T) {
 		{config.Server{Auth: bearer}, "server.auth's credential"},
 		{config.Server{TLS: certs}, "client certificates"},
 		{config.Server{Auth: bearer, TLS: certs}, "client certificates and server.auth's credential"},
+		{config.Server{Auth: bearer, PushAuth: bearer}, "server.push_auth's credential, which can only push"},
+		{config.Server{PushAuth: bearer}, "server.push_auth's credential"},
+		{config.Server{PushAuth: bearer, TLS: certs}, "client certificates and server.push_auth's credential"},
 	} {
 		if how := tc.server.PushAccess(); !strings.HasPrefix(how, tc.want) {
 			t.Errorf("%+v: %q, want %q…", tc.server, how, tc.want)
 		}
+	}
+}
+
+// TestPushAuthPaths: push_auth's files are relative to the configuration's directory, as auth's are.
+func TestPushAuthPaths(t *testing.T) {
+	cfg, err := config.Parse([]byte(`sources: { prometheus: { url: https://p } }
+metricml: { enabled: true }
+server:
+  auth: { bearer_token_file: secrets/token }
+  push_auth: { basic_auth: { username: prometheus, password_file: secrets/push } }
+`), "/etc/detective")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Server.PushAuth.BasicAuth.PasswordFile; got != filepath.FromSlash("/etc/detective/secrets/push") {
+		t.Errorf("relative push_auth password_file resolved to %s", got)
+	}
+	if got := cfg.Server.Auth.BearerTokenFile; got != filepath.FromSlash("/etc/detective/secrets/token") {
+		t.Errorf("relative auth bearer_token_file resolved to %s", got)
 	}
 }
 

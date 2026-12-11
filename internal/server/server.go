@@ -539,7 +539,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 		})))
 		// Prometheus's remote_write, 1.0: snappy-compressed protobuf. 204 when taken; 4xx it doesn't send again, 5xx it does.
-		mux.Handle("POST /api/v1/write", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("POST /api/v1/write", s.pushAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Content-Encoding") != "snappy" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-protobuf") ||
 				strings.Contains(r.Header.Get("Content-Type"), "io.prometheus.write.v2") {
 				http.Error(w, "want remote_write 1.0: Content-Encoding snappy, Content-Type application/x-protobuf", http.StatusUnsupportedMediaType)
@@ -902,52 +902,73 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = enc.Encode(v)
 }
 
-// auth requires a verified client certificate when the server names a CA for them, and the configured credential
+// auth requires a verified client certificate when the server names a CA for them, and server.auth's credential
 // when there is one. With neither, it lets everything through.
-func (s *Server) auth(next http.Handler) http.Handler {
-	a := s.cfg.Auth
+func (s *Server) auth(next http.Handler) http.Handler { return s.guard(next, s.cfg.Auth) }
+
+// pushAuth guards remote_write's pushes as auth does, but takes server.push_auth's credential too, which nothing
+// else takes; with push_auth and no auth, only push_auth's.
+func (s *Server) pushAuth(next http.Handler) http.Handler {
+	return s.guard(next, s.cfg.PushAuth, s.cfg.Auth)
+}
+
+// guard requires a verified client certificate when the server names a CA for them, and any one of creds, those not
+// nil, when there are some. With neither, it lets everything through.
+func (s *Server) guard(next http.Handler, creds ...*config.ServerAuth) http.Handler {
+	creds = slices.DeleteFunc(creds, func(a *config.ServerAuth) bool { return a == nil })
 	certs := s.cfg.TLS != nil && s.cfg.TLS.ClientCAFile != ""
-	if a == nil && !certs {
+	if len(creds) == 0 && !certs {
 		return next
 	}
+	basic := slices.ContainsFunc(creds, func(a *config.ServerAuth) bool { return a.BasicAuth != nil })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if certs && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
 			s.refuse(r, "no client certificate")
 			http.Error(w, "a client certificate is required", http.StatusUnauthorized)
 			return
 		}
-		if a == nil {
+		if len(creds) == 0 {
 			next.ServeHTTP(w, r)
 			return
 		}
-		var ok bool
-		var err error
-		if a.BasicAuth != nil {
-			user, pass, given := r.BasicAuth()
-			want, rerr := secret(a.BasicAuth.PasswordFile)
-			ok, err = given && equal(user, a.BasicAuth.Username) && equal(pass, want), rerr
+		if basic {
 			w.Header().Set("WWW-Authenticate", `Basic realm="detective"`)
-		} else {
-			token, given := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			want, rerr := secret(a.BearerTokenFile)
-			ok, err = given && equal(token, want), rerr
 		}
-		if err != nil {
-			s.log.Error("server auth: can't read the credential", "err", err)
+		var errs []error
+		for _, a := range creds {
+			ok, err := carries(r, a)
+			if ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			s.log.Error("server auth: can't read the credential", "err", errors.Join(errs...))
 			http.Error(w, "the server can't read its credential", http.StatusInternalServerError)
 			return
 		}
-		if !ok {
-			reason := "no credential"
-			if r.Header.Get("Authorization") != "" {
-				reason = "wrong credential"
-			}
-			s.refuse(r, reason)
-			http.Error(w, "unauthorised", http.StatusUnauthorized)
-			return
+		reason := "no credential"
+		if r.Header.Get("Authorization") != "" {
+			reason = "wrong credential"
 		}
-		next.ServeHTTP(w, r)
+		s.refuse(r, reason)
+		http.Error(w, "unauthorised", http.StatusUnauthorized)
 	})
+}
+
+// carries reports whether r carries a's credential. err is a's file that can't be read.
+func carries(r *http.Request, a *config.ServerAuth) (bool, error) {
+	if a.BasicAuth != nil {
+		user, pass, given := r.BasicAuth()
+		want, err := secret(a.BasicAuth.PasswordFile)
+		return given && equal(user, a.BasicAuth.Username) && equal(pass, want), err
+	}
+	token, given := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	want, err := secret(a.BearerTokenFile)
+	return given && equal(token, want), err
 }
 
 // refuse counts and logs a request turned away for its credential or its host. A request without a credential is how

@@ -48,7 +48,7 @@ leave out histograms' buckets, which the models don't use:
 ```yaml
 remote_write:
   - url: https://detective.example.com/api/v1/write
-    authorization: { credentials_file: /etc/prometheus/detective_token }   # server.auth's token
+    authorization: { credentials_file: /etc/prometheus/detective_push_token }   # server.push_auth's token
     write_relabel_configs:
       - source_labels: [job]
         regex: node-exporter|docker-stats
@@ -58,9 +58,11 @@ remote_write:
         action: drop
 ```
 
-**Who may push.** Without `server.auth` or client certificates, anyone who reaches Detective's port can push: keep it
-on a trusted network, or behind a reverse proxy that authenticates Prometheus. `detective run` and `detective check`
-say how push is protected. Pushes are trusted as they come: anyone who can push can send a real series' samples, or
+**Who may push.** Give the Prometheus servers a credential of their own that can only push,
+[`server.push_auth`](configuration.md#server): `server.auth`'s pushes too, but it also reads findings, gives
+feedback and changes log levels, which a Prometheus configuration shouldn't hold. Without either, or client
+certificates, anyone who reaches Detective's port can push: keep it on a trusted network, or behind a reverse proxy
+that authenticates Prometheus. `detective run` and `detective check` say how push is protected. Pushes are trusted as they come: anyone who can push can send a real series' samples, or
 send as a replica of a cluster, and once the elected replica has been silent for `push.failover`, or after a start,
 the first replica heard is taken, so a sender that keeps pushing as one keeps the real replicas' samples out. Give push
 only to the Prometheus servers that send it.

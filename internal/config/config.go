@@ -423,6 +423,10 @@ type Server struct {
 	// Auth protects /api, the web UI and, unless metrics_auth is false, /metrics. /healthz is always open.
 	Auth        *ServerAuth `yaml:"auth"`
 	MetricsAuth *bool       `yaml:"metrics_auth"`
+	// PushAuth is a credential that can only push: remote_write's POST /api/v1/write takes it, or Auth's, and every
+	// other path refuses it. So a Prometheus that pushes to the learned models needn't hold the credential that reads
+	// findings, gives feedback and changes log levels. Without Auth, the other paths stay as open as before.
+	PushAuth *ServerAuth `yaml:"push_auth"`
 	// WebUI serves the web UI on every path outside /api, /metrics and /healthz, with the same auth as /api.
 	// Browsers prompt for Basic auth and offer client certificates, but can't send a Bearer token.
 	WebUI bool `yaml:"web_ui"`
@@ -481,10 +485,16 @@ func (s Server) WebUIAccess() (how string, ok bool) {
 func (s Server) PushAccess() string {
 	certs := s.TLS != nil && s.TLS.ClientCAFile != ""
 	switch {
+	case s.PushAuth != nil && certs:
+		return "client certificates and server.push_auth's credential, which can only push"
+	case s.PushAuth != nil:
+		return "server.push_auth's credential, which can only push"
 	case s.Auth != nil && certs:
-		return "client certificates and server.auth's credential"
+		return "client certificates and server.auth's credential, the same one that reads findings and gives feedback; " +
+			"server.push_auth gives pushes a credential of their own"
 	case s.Auth != nil:
-		return "server.auth's credential, the same one that reads findings and gives feedback"
+		return "server.auth's credential, the same one that reads findings and gives feedback; server.push_auth gives " +
+			"pushes a credential of their own"
 	case certs:
 		return "client certificates"
 	}
@@ -499,14 +509,11 @@ func (s Server) validate() error {
 	if t := s.TLS; t != nil && (t.CertFile == "" || t.KeyFile == "") {
 		return errors.New("tls: cert_file and key_file are both required")
 	}
-	if a := s.Auth; a != nil {
-		basic := a.BasicAuth != nil
-		if basic == (a.BearerTokenFile != "") {
-			return errors.New("auth: set either basic_auth or bearer_token_file")
-		}
-		if basic && (a.BasicAuth.Username == "" || a.BasicAuth.PasswordFile == "") {
-			return errors.New("auth.basic_auth: username and password_file are both required")
-		}
+	if err := s.Auth.validate("auth"); err != nil {
+		return err
+	}
+	if err := s.PushAuth.validate("push_auth"); err != nil {
+		return err
 	}
 	if s.ExternalURL != "" {
 		if err := validateURL(s.ExternalURL); err != nil {
@@ -527,6 +534,21 @@ func (s Server) validate() error {
 	return nil
 }
 
+// validate checks a credential named name: either kind, whole. A nil one is fine.
+func (a *ServerAuth) validate(name string) error {
+	if a == nil {
+		return nil
+	}
+	basic := a.BasicAuth != nil
+	if basic == (a.BearerTokenFile != "") {
+		return fmt.Errorf("%s: set either basic_auth or bearer_token_file", name)
+	}
+	if basic && (a.BasicAuth.Username == "" || a.BasicAuth.PasswordFile == "") {
+		return fmt.Errorf("%s.basic_auth: username and password_file are both required", name)
+	}
+	return nil
+}
+
 func (s *Server) setDirectory(dir string) {
 	if t := s.TLS; t != nil {
 		t.CertFile, t.KeyFile = pconfig.JoinDir(dir, t.CertFile), pconfig.JoinDir(dir, t.KeyFile)
@@ -534,13 +556,20 @@ func (s *Server) setDirectory(dir string) {
 			t.ClientCAFile = pconfig.JoinDir(dir, t.ClientCAFile)
 		}
 	}
-	if a := s.Auth; a != nil {
-		if a.BasicAuth != nil {
-			a.BasicAuth.PasswordFile = pconfig.JoinDir(dir, a.BasicAuth.PasswordFile)
-		}
-		if a.BearerTokenFile != "" {
-			a.BearerTokenFile = pconfig.JoinDir(dir, a.BearerTokenFile)
-		}
+	s.Auth.setDirectory(dir)
+	s.PushAuth.setDirectory(dir)
+}
+
+// setDirectory makes the credential's file relative to dir, the configuration's. A nil one is left alone.
+func (a *ServerAuth) setDirectory(dir string) {
+	if a == nil {
+		return
+	}
+	if a.BasicAuth != nil {
+		a.BasicAuth.PasswordFile = pconfig.JoinDir(dir, a.BasicAuth.PasswordFile)
+	}
+	if a.BearerTokenFile != "" {
+		a.BearerTokenFile = pconfig.JoinDir(dir, a.BearerTokenFile)
 	}
 }
 
@@ -690,6 +719,9 @@ func (c *Config) Validate() error {
 	add("metricml", c.MetricML.validate())
 	if c.MetricML.Enabled && c.Sources.Prometheus == nil {
 		add("metricml", errors.New("metricml needs sources.prometheus, which it reads"))
+	}
+	if c.Server.PushAuth != nil && !c.MetricML.Enabled {
+		add("server.push_auth", errors.New("only pushes to the learned models take it, and metricml.enabled is off"))
 	}
 	return errors.Join(errs...)
 }

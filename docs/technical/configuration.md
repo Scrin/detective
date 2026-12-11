@@ -57,6 +57,9 @@ it.
 | `server.auth.basic_auth.username` | none | Require Basic auth with this user on `/api`, the web UI and, unless `metrics_auth` is false, `/metrics`. |
 | `server.auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
 | `server.auth.bearer_token_file` | none | Require this Bearer token instead of Basic auth. Browsers can't send one, so the web UI then needs a reverse proxy that adds it. |
+| `server.push_auth.basic_auth.username` | none | A credential that can only push: `POST /api/v1/write` takes it besides `auth`'s, and every other path refuses it, so the Prometheus servers that push to the learned models needn't hold `auth`'s. Without `auth`, pushes need it and the rest stays as open as before. Needs `metricml.enabled` ([who may push](learned-models.md#push)). |
+| `server.push_auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
+| `server.push_auth.bearer_token_file` | none | Require this Bearer token for pushes instead of Basic auth. |
 | `server.metrics_auth` | `true` with `auth` | `false` leaves `/metrics` open for scraping while the rest needs the credential. |
 | `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See [the web UI's authentication](web-ui.md#authentication). |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |

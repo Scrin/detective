@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -479,6 +480,77 @@ func TestRemoteWrite(t *testing.T) {
 		if r := send(t, c, "POST", url, "s3cret", "body", rw); r.StatusCode != tc.want {
 			t.Errorf("%v: %d, want %d", tc.err, r.StatusCode, tc.want)
 		}
+	}
+}
+
+// TestPushAuth: server.push_auth's credential pushes and does nothing else; server.auth's still pushes; with
+// push_auth alone, pushes need it while the rest stays open; an unreadable push_auth file doesn't lock out auth's
+// credential; and a client certificate is still required when the server asks for them.
+func TestPushAuth(t *testing.T) {
+	dir := t.TempDir()
+	main := &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, dir, "token", []byte("s3cret\n"))}
+	pushFile := testutil.WriteFile(t, dir, "push", []byte("pushpw\n"))
+	push := &config.ServerAuth{BasicAuth: &config.ServerBasicAuth{Username: "prometheus", PasswordFile: pushFile}}
+	rw := map[string]string{"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf"}
+	basic := func(header map[string]string, user, pass string) map[string]string {
+		h := maps.Clone(header)
+		if h == nil {
+			h = map[string]string{}
+		}
+		h["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+		return h
+	}
+	both := start(t, config.Server{Auth: main, PushAuth: push}, &fakeAPI{}, nil)
+	alone := start(t, config.Server{PushAuth: push}, &fakeAPI{}, nil)
+	c := &http.Client{}
+	for _, tc := range []struct {
+		name, base, method, path, token, body string
+		header                                map[string]string
+		want                                  int
+	}{
+		{"a push with push_auth's", both, "POST", "/api/v1/write", "", "body", basic(rw, "prometheus", "pushpw"), 204},
+		{"a push with auth's", both, "POST", "/api/v1/write", "s3cret", "body", rw, 204},
+		{"a push without a credential", both, "POST", "/api/v1/write", "", "body", rw, 401},
+		{"a push with a wrong password", both, "POST", "/api/v1/write", "", "body", basic(rw, "prometheus", "nope"), 401},
+		{"the status with push_auth's", both, "GET", "/api/status", "", "", basic(nil, "prometheus", "pushpw"), 401},
+		{"findings with push_auth's", both, "GET", "/api/findings", "", "", basic(nil, "prometheus", "pushpw"), 401},
+		{"log levels with push_auth's", both, "PUT", "/api/log", "", `{"level": "trace"}`, basic(nil, "prometheus", "pushpw"), 401},
+		{"metrics with push_auth's", both, "GET", "/metrics", "", "", basic(nil, "prometheus", "pushpw"), 401},
+		{"the status with auth's", both, "GET", "/api/status", "s3cret", "", nil, 200},
+		{"a push to push_auth alone, without it", alone, "POST", "/api/v1/write", "", "body", rw, 401},
+		{"a push to push_auth alone, with it", alone, "POST", "/api/v1/write", "", "body", basic(rw, "prometheus", "pushpw"), 204},
+		{"the status beside push_auth alone", alone, "GET", "/api/status", "", "", nil, 200},
+	} {
+		if r := send(t, c, tc.method, tc.base+tc.path, tc.token, tc.body, tc.header); r.StatusCode != tc.want {
+			t.Errorf("%s: %d %q, want %d", tc.name, r.StatusCode, r.Body, tc.want)
+		}
+	}
+
+	// A push_auth file that can't be read: auth's credential still pushes; without it, the server says it can't read
+	// its credential rather than refusing the client.
+	gone := &config.ServerAuth{BearerTokenFile: dir + "/missing"}
+	broken := start(t, config.Server{Auth: main, PushAuth: gone}, &fakeAPI{}, nil)
+	if r := send(t, c, "POST", broken+"/api/v1/write", "s3cret", "body", rw); r.StatusCode != http.StatusNoContent {
+		t.Errorf("auth's credential beside an unreadable push_auth: %d", r.StatusCode)
+	}
+	if r := send(t, c, "POST", broken+"/api/v1/write", "", "body", rw); r.StatusCode != http.StatusInternalServerError {
+		t.Errorf("no credential beside an unreadable push_auth: %d, want 500", r.StatusCode)
+	}
+
+	// Client certificates still come first.
+	ca := testutil.NewCA(t, "detective")
+	certFile, keyFile := ca.Server(t).WriteFiles(t, dir, "server")
+	caFile := testutil.WriteFile(t, dir, "ca.pem", ca.PEM)
+	certs := start(t, config.Server{TLS: &config.ServerTLS{CertFile: certFile, KeyFile: keyFile, ClientCAFile: caFile}, PushAuth: push}, &fakeAPI{}, nil)
+	anon := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}}}
+	withCert := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: ca.Pool(), Certificates: []tls.Certificate{ca.Client(t, "prometheus", testutil.ECDSAP256, time.Hour).TLS}, MinVersion: tls.VersionTLS12,
+	}}}
+	if r := send(t, anon, "POST", certs+"/api/v1/write", "", "body", basic(rw, "prometheus", "pushpw")); r.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a push with push_auth's credential and no client certificate: %d, want 401", r.StatusCode)
+	}
+	if r := send(t, withCert, "POST", certs+"/api/v1/write", "", "body", basic(rw, "prometheus", "pushpw")); r.StatusCode != http.StatusNoContent {
+		t.Errorf("a push with both: %d, want 204", r.StatusCode)
 	}
 }
 

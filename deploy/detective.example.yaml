@@ -16,6 +16,7 @@ server:
   # tls: { cert_file: /run/secrets/tls.crt, key_file: /run/secrets/tls.key }   # re-read when renewed
   #   client_ca_file: /run/secrets/clients-ca.crt   # also require client certificates (not on /healthz)
   # auth: { bearer_token_file: /run/secrets/detective_api_token }   # or basic_auth: { username, password_file }
+  # push_auth: { bearer_token_file: /run/secrets/detective_push_token }   # for Prometheus's remote_write: can only push
   # metrics_auth: false   # leave /metrics open for Prometheus while /api and the web UI need the credential
   # web_ui: true   # the web UI on every other path, with the same auth as /api; browsers can't send Bearer tokens (see the README)
   # external_url: https://detective.example.com   # where people reach the web UI, for links to findings in notifications and annotations
