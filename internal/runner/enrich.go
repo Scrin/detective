@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/alerts"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/logging"
@@ -64,9 +65,54 @@ func alertGroups(c correlate.Candidate) []alertGroup {
 // isAlertSignal reports whether a signal's ID is an alert's.
 func isAlertSignal(id string) bool { return strings.HasPrefix(id, alerts.DetectorName+"/") }
 
-// holdsAlerts reports whether f's judgement saw an alert among its candidate's signals: its enrichments speak for it,
-// rather than an alert of its own.
+// holdsAlerts reports whether f's judgement saw an alert among its candidate's signals.
 func holdsAlerts(f *finding.Finding) bool { return slices.ContainsFunc(f.Signals, isAlertSignal) }
+
+// alertsCover reports whether an alert on f's candidate is as severe as f's verdict, so its enrichment can speak for
+// f rather than an alert of f's own: the person already has an alert that urgent. An alert's severity is its severity
+// label read as Detective's own (notify.alertmanager.severity_labels: critical, warning and info by default); one it
+// can't read doesn't cover, nor does anything when the candidate can't be found.
+func (r *Runner) alertsCover(f *finding.Finding) bool {
+	c, ok := r.candidateOf(f.ID)
+	if !ok {
+		return false
+	}
+	want := config.Severity(f.Verdict.Severity)
+	for _, s := range c.Signals {
+		if s.Detector != alerts.DetectorName {
+			continue
+		}
+		if sev, ok := r.severityOf(s.Labels["severity"]); ok && sev.AtLeast(want) {
+			return true
+		}
+	}
+	return false
+}
+
+// severityOf reads an alert's severity label as one of Detective's severities: the value notify.alertmanager's
+// severity_labels gives it, or its name.
+func (r *Runner) severityOf(label string) (config.Severity, bool) {
+	if label == "" {
+		return "", false
+	}
+	for _, sev := range config.Severities {
+		if strings.EqualFold(label, r.cfg.Notify.Alertmanager.SeverityLabel(sev)) || strings.EqualFold(label, string(sev)) {
+			return sev, true
+		}
+	}
+	return "", false
+}
+
+// candidateOf returns the candidate of id, open or last seen.
+func (r *Runner) candidateOf(id string) (correlate.Candidate, bool) {
+	for _, c := range r.corr.Open() {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	c, ok := r.lastSeen[id]
+	return c, ok
+}
 
 // enrich keeps the enrichments of the open candidates' alerts up to date at now. A rule's alerts get theirs from the
 // first judgement that saw them all, or, when the candidate has no judgement left to see them, from its last one;

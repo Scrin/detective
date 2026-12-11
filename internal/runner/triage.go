@@ -483,8 +483,8 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 	switch why := f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity); {
 	case why != "":
 		decide(why)
-	case holdsAlerts(f) && !f.Notified:
-		decide("enriched") // the person has the alert; its enrichment says what's behind it
+	case holdsAlerts(f) && !f.Notified && r.alertsCover(f):
+		decide("enriched") // the person has an alert as urgent; its enrichment says what's behind it
 	case r.cfg.Notify.Shadow:
 		decide("shadow")
 		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/alerts"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
@@ -199,5 +200,50 @@ func TestAlertJudgedSoon(t *testing.T) {
 	p := r.pending[r.corr.Open()[0].ID]
 	if p == nil || !p.again || !p.due.Equal(now.Add(settleFor)) {
 		t.Errorf("pending: %+v, want due %s", p, now.Add(settleFor))
+	}
+}
+
+// TestMinorAlertDoesNotMute: an alert less severe than the judgement, or one whose severity can't be read, doesn't
+// stand in for the finding's own alert, which goes as it would without it, beside the enrichment.
+func TestMinorAlertDoesNotMute(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, alertSeverity, verdictSeverity string
+		finding                              bool
+	}{
+		{"a warning alert on a critical judgement", "warning", "critical", true},
+		{"an alert whose severity can't be read", "page", "warning", true},
+		{"a critical alert on a warning judgement", "critical", "warning", false},
+		{"an alert as severe, in the severity_labels vocabulary", "P2", "warning", false},
+	} {
+		sink := &alertSink{}
+		r := notifyRunner(t, sink, t0)
+		r.alerts = &alertsState{}
+		r.cfg.Notify.Alertmanager.SeverityLabels = map[config.Severity]string{config.SeverityWarning: "P2"}
+		a := alertSignal("/var", t0.Add(time.Minute))
+		a.Labels["severity"] = tc.alertSeverity
+		disk := detect.Signal{ID: "saturation/disk/db1", Detector: "saturation", Name: "node_disk_space", Entity: db1, Start: t0}
+		r.corr.Update(detect.Result{Opened: []detect.Signal{disk, a}}, t0.Add(time.Minute))
+		c := r.corr.Open()[0]
+		f := judged(c, 1, t0.Add(5*time.Minute), "db1's disk is full")
+		f.Verdict.Severity = tc.verdictSeverity
+		r.findings[c.ID] = f
+		r.notify(ctx, f, t0.Add(5*time.Minute))
+		r.enrich(ctx, t0.Add(5*time.Minute), r.corr.Open())
+		var findings, enrichments int
+		for _, p := range sink.received() {
+			for _, x := range p {
+				switch x.Labels["alertname"] {
+				case alerts.FindingAlertName:
+					findings++
+				case alerts.EnrichmentAlertName:
+					enrichments++
+				}
+			}
+		}
+		if got := findings == 1; got != tc.finding || enrichments != 1 {
+			t.Errorf("%s: %d DetectiveFinding, %d DetectiveEnrichment; want the finding's own: %v", tc.name, findings, enrichments, tc.finding)
+		}
 	}
 }
