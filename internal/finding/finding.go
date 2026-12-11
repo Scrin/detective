@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/source/alertmanager"
@@ -66,6 +67,47 @@ type Finding struct {
 	Alerted *agent.Verdict `json:"alerted,omitempty"`
 	// Suppressed is the quiet suppression rule that kept this judgement from notifying, if any.
 	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
+	// Enrichments are what was sent beside the alerts that joined the candidate, one for each alert rule.
+	Enrichments []Enrichment `json:"enrichments,omitempty"`
+}
+
+// Enrichment is what Detective sends beside the alerts of one rule that joined a finding's candidate: the finding's
+// judgement, as an alert of its own (DetectiveEnrichment) with the labels the alerts share, so routes can send it
+// beside them.
+type Enrichment struct {
+	// Alert is the rule's alertname; Labels, the labels its alerts on the candidate share but alertname and severity;
+	// Signals, their signals' IDs.
+	Alert   string            `json:"alert"`
+	Labels  map[string]string `json:"labels"`
+	Signals []string          `json:"signals"`
+	// Start is when the first of the alerts began; End, when the last ended, zero while any fires.
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end,omitzero"`
+	// Judgement is the judgement it carries. Before is set when that judgement was made before the alerts joined, the
+	// candidate having none left.
+	Judgement int  `json:"judgement"`
+	Before    bool `json:"before,omitempty"`
+	// Status is what became of it (Enrichment*); SentAt, when it first went to Alertmanager.
+	Status string    `json:"status"`
+	SentAt time.Time `json:"sent_at,omitzero"`
+}
+
+// What became of an enrichment.
+const (
+	EnrichmentSent   = "sent"      // Alertmanager took it
+	EnrichmentShadow = "shadow"    // notify.shadow: kept and shown, not sent
+	EnrichmentCapped = "daily_cap" // not sent: over alerts.enrichment.max_per_day
+	EnrichmentUnsent = "unsent"    // Alertmanager didn't take it: tried again each evaluation
+)
+
+// Enrichment returns f's enrichment of the alert rule named alert, nil when there's none.
+func (f *Finding) Enrichment(alert string) *Enrichment {
+	for i := range f.Enrichments {
+		if f.Enrichments[i].Alert == alert {
+			return &f.Enrichments[i]
+		}
+	}
+	return nil
 }
 
 // Judgements returns how many times the candidate was judged, counting findings from before Judgement as one.
@@ -186,7 +228,7 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	if f.Alerted != nil {
 		v = *f.Alerted
 	}
-	labels := map[string]string{"alertname": "DetectiveFinding", "severity": n.cfg.SeverityLabel(config.Severity(v.Severity)), "finding": f.Short()}
+	labels := map[string]string{"alertname": alerts.FindingAlertName, "severity": n.cfg.SeverityLabel(config.Severity(v.Severity)), "finding": f.Short()}
 	maps.Copy(labels, f.Entity)
 	maps.Copy(labels, n.cfg.ExtraLabels)
 	a := alertmanager.Alert{
@@ -203,6 +245,46 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	}
 	if f.TraceID != "" {
 		a.Annotations["trace_id"] = f.TraceID
+	}
+	if n.Links != nil {
+		for k, v := range n.Links(ctx, f, now) {
+			if v != "" {
+				a.Annotations[k] = v
+			}
+		}
+		a.GeneratorURL = a.Annotations[FindingURL]
+	}
+	return a
+}
+
+// Enrichment is e, f's enrichment of an alert rule, as an alert: DetectiveEnrichment, with the labels its alerts share,
+// the rule's name (alert), the finding's short ID and severity, from f's verdict; resolved when the alerts have ended.
+func (n *Notifier) Enrichment(ctx context.Context, f Finding, e Enrichment, severity config.Severity, now time.Time) alertmanager.Alert {
+	labels := maps.Clone(n.cfg.ExtraLabels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	maps.Copy(labels, e.Labels)
+	labels["alertname"], labels["alert"], labels["finding"] = alerts.EnrichmentAlertName, e.Alert, f.Short()
+	labels["severity"] = n.cfg.SeverityLabel(severity)
+	v := f.Verdict
+	desc := description(v)
+	if f.Notified {
+		desc = "Detective notified this before the alert, as finding " + f.Short() + ". " + desc
+	}
+	if e.Before {
+		desc += " Judged before this alert joined."
+	}
+	a := alertmanager.Alert{
+		Labels: labels,
+		Annotations: map[string]string{
+			"summary": plain(v.Title, 200), "description": plain(desc, 400), "verdict": v.Verdict, "confidence": v.Confidence,
+		},
+		StartsAt: e.Start,
+		EndsAt:   now.Add(resendFor),
+	}
+	if !e.End.IsZero() {
+		a.EndsAt = e.End
 	}
 	if n.Links != nil {
 		for k, v := range n.Links(ctx, f, now) {

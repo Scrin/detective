@@ -63,6 +63,37 @@ func TestAlert(t *testing.T) {
 	}
 }
 
+// TestEnrichment: an enrichment is an alert of its own, DetectiveEnrichment, with its alerts' shared labels, the rule's
+// name, the finding and the configured severity, none of which extra_labels can change; its text is the finding's,
+// saying so when Detective notified first; it keeps firing until its alerts end.
+func TestEnrichment(t *testing.T) {
+	n := finding.NewNotifier(nil, config.NotifyAlertmanager{
+		SeverityLabels: map[config.Severity]string{config.SeverityInfo: "P3"},
+		ExtraLabels:    map[string]string{"team": "ops", "alert": "not this"},
+	})
+	f := sample()
+	now := f.Start.Add(time.Hour)
+	e := finding.Enrichment{Alert: "DiskFull", Labels: map[string]string{"host": "web1", "mountpoint": "/var"}, Start: f.Start, Judgement: 1}
+	a := n.Enrichment(t.Context(), f, e, config.SeverityInfo, now)
+	want := map[string]string{
+		"alertname": "DetectiveEnrichment", "alert": "DiskFull", "finding": f.Short(), "severity": "P3", "host": "web1", "mountpoint": "/var", "team": "ops",
+	}
+	if !maps.Equal(a.Labels, want) {
+		t.Errorf("labels = %v, want %v", a.Labels, want)
+	}
+	if a.Annotations["summary"] != "Disk on web1 filling" || a.Annotations["verdict"] != "anomaly" || a.Annotations["confidence"] == "" ||
+		strings.Contains(a.Annotations["description"], "notified this before") || !a.EndsAt.After(now) || !a.StartsAt.Equal(f.Start) {
+		t.Errorf("alert = %+v", a)
+	}
+	f.Notified = true
+	e.Before, e.End = true, now
+	a = n.Enrichment(t.Context(), f, e, config.SeverityInfo, now.Add(time.Minute))
+	if d := a.Annotations["description"]; !strings.HasPrefix(d, "Detective notified this before the alert, as finding "+f.Short()) ||
+		!strings.HasSuffix(d, "Judged before this alert joined.") || !a.EndsAt.Equal(now) {
+		t.Errorf("notified first, judged before, resolved: %+v", a)
+	}
+}
+
 func TestNotifiable(t *testing.T) {
 	f := sample()
 	if !f.Notifiable(config.SeverityWarning) || f.Unnotifiable(config.SeverityWarning) != "" {

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type { Case, Cause, Detail, Evidence, Feedback, Finding, Message } from '../api/types'
+import type { Case, Cause, Detail, Enrichment, Evidence, Feedback, Finding, Message } from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -233,6 +233,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
         <aside className="space-y-5 lg:sticky lg:top-16 lg:self-start">
           <FeedbackPanel finding={f} tz={tz} onNext={goNext} hasNext={!!next} shadow={settings.data?.shadow ?? true} />
           {detail.earlier.length > 0 && <Judgements detail={detail} tz={tz} />}
+          {(f.enrichments?.length ?? 0) > 0 && <Enrichments enrichments={f.enrichments!} tz={tz} />}
           <Panel title="Facts">
             <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
               <dt className="text-zinc-500">Started</dt>
@@ -398,6 +399,44 @@ const meanings: Record<Feedback, string> = {
   noise: 'It didn’t deserve anyone’s attention.',
   'wrong-cause':
     'Something real happened, but the explanation is wrong. Say in the note what really caused it, if you know.',
+}
+
+/** The alerts that joined the candidate, by rule, and what was sent beside them. Their labels come from the rules. */
+function Enrichments({ enrichments, tz }: { enrichments: Enrichment[]; tz: string }) {
+  return (
+    <Panel title="Alerts">
+      <ul className="space-y-3 text-xs">
+        {enrichments.map((e) => (
+          <li key={e.alert}>
+            <p className="font-mono text-sm text-zinc-200">{e.alert}</p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {Object.entries(e.labels)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([k, v]) => (
+                  <Pair key={k}>{`${k}=${v}`}</Pair>
+                ))}
+            </div>
+            <p className="mt-1 text-zinc-400">{enrichmentStatus(e, tz)}</p>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  )
+}
+
+/** What became of an enrichment, and of its alerts. */
+function enrichmentStatus(e: Enrichment, tz: string): string {
+  const parts = [
+    {
+      sent: `Judgement sent beside them ${e.sent_at ? formatFull(e.sent_at, tz) : ''}`.trim(),
+      shadow: 'Judgement kept, not sent: shadow mode',
+      daily_cap: 'Judgement not sent: over alerts.enrichment.max_per_day',
+      unsent: "Alertmanager didn't take the judgement; trying again",
+    }[e.status],
+  ]
+  if (e.before) parts.push('judged before they joined')
+  parts.push(e.end ? `ended ${formatFull(e.end, tz)}` : 'still firing')
+  return parts.join('; ')
 }
 
 /** Whether this finding needs a verdict, from whether it notifies people. */

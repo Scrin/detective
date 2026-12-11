@@ -1,0 +1,143 @@
+{
+  "finding": {
+    "id": "saturation/node_disk_space/host=db1.example.com@1796979600",
+    "fingerprint": "saturation/node_disk_space/host=db1.example.com",
+    "start": "2026-12-11T09:00:00Z",
+    "end": "2026-12-11T09:40:00Z",
+    "entity": {
+      "host": "db1.example.com"
+    },
+    "verdict": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "/var on db1.example.com filled with database backups",
+      "summary": "The nightly backup wrote to /var instead of the backup volume, so the disk filled within the hour.",
+      "causes": [
+        {
+          "text": "The backup job's target moved to /var with yesterday's change.",
+          "evidence": null,
+          "quotes": null
+        }
+      ],
+      "next_checks": null
+    },
+    "model": "example-model",
+    "prompt": "triage/12",
+    "judgement": 1,
+    "judged_at": "2026-12-11T09:08:00Z",
+    "signals": [
+      "saturation/node_disk_space/host=db1.example.com",
+      "alert/DiskAlmostFull/2b7e151628aed2a6"
+    ],
+    "enrichments": [
+      {
+        "alert": "DiskAlmostFull",
+        "labels": {
+          "host": "db1.example.com",
+          "mountpoint": "/var"
+        },
+        "signals": [
+          "alert/DiskAlmostFull/2b7e151628aed2a6"
+        ],
+        "start": "2026-12-11T09:04:00Z",
+        "end": "2026-12-11T09:38:00Z",
+        "judgement": 1,
+        "status": "sent",
+        "sent_at": "2026-12-11T09:08:00Z"
+      }
+    ],
+    "short_id": "5ccb351f",
+    "would_notify": true
+  },
+  "case": {
+    "candidate": "saturation/node_disk_space/host=db1.example.com@1796979600",
+    "model": "example-model",
+    "prompt": "triage/12",
+    "pack": null,
+    "transcript": null,
+    "verdict": {
+      "verdict": "anomaly",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "/var on db1.example.com filled with database backups",
+      "summary": "The nightly backup wrote to /var instead of the backup volume, so the disk filled within the hour.",
+      "causes": [
+        {
+          "text": "The backup job's target moved to /var with yesterday's change.",
+          "evidence": null,
+          "quotes": null
+        }
+      ],
+      "next_checks": null
+    },
+    "tool_calls": 0,
+    "usage": {
+      "Requests": 0,
+      "Retries": 0,
+      "PromptTokens": 0,
+      "CompletionTokens": 0
+    }
+  },
+  "candidate": {
+    "id": "saturation/node_disk_space/host=db1.example.com@1796979600",
+    "fingerprint": "saturation/node_disk_space/host=db1.example.com",
+    "start": "2026-12-11T09:00:00Z",
+    "end": "2026-12-11T09:40:00Z",
+    "last_active": "2026-12-11T09:40:00Z",
+    "signals": [
+      {
+        "id": "saturation/node_disk_space/host=db1.example.com",
+        "detector": "saturation",
+        "name": "node_disk_space",
+        "entity": {
+          "scope": {
+            "label": "host",
+            "value": "db1.example.com"
+          },
+          "group": {},
+          "workload": {}
+        },
+        "labels": {
+          "host": "db1.example.com",
+          "mountpoint": "/var"
+        },
+        "start": "2026-12-11T09:00:00Z",
+        "end": "2026-12-11T09:40:00Z",
+        "value": 0.97,
+        "baseline": 0.71,
+        "score": 8.2,
+        "summary": "the share of a filesystem used (host=db1.example.com) is 97%, full within 2 hours at this rate",
+        "source": "metrics"
+      },
+      {
+        "id": "alert/DiskAlmostFull/2b7e151628aed2a6",
+        "detector": "alert",
+        "name": "DiskAlmostFull",
+        "entity": {
+          "scope": {
+            "label": "host",
+            "value": "db1.example.com"
+          },
+          "group": {},
+          "workload": {}
+        },
+        "labels": {
+          "alertname": "DiskAlmostFull",
+          "host": "db1.example.com",
+          "mountpoint": "/var",
+          "severity": "critical"
+        },
+        "start": "2026-12-11T09:04:00Z",
+        "end": "2026-12-11T09:38:00Z",
+        "value": 0,
+        "baseline": 0,
+        "score": 0,
+        "summary": "the alert DiskAlmostFull is firing: /var on db1.example.com is over 95% full"
+      }
+    ],
+    "title": "disk space on db1.example.com (+1 related)"
+  },
+  "earlier": [],
+  "past": []
+}

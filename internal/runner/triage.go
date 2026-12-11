@@ -256,9 +256,10 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 		}
 		due := now.Add(settleFor)
 		critical := criticalAmong(c, added)
+		// An alert that joined is judged after the usual settle, not rejudgeEvery: someone is waiting on it.
 		if critical {
 			due = now
-		} else if next := f.JudgedAt.Add(rejudgeEvery); due.Before(next) {
+		} else if next := f.JudgedAt.Add(rejudgeEvery); due.Before(next) && !slices.ContainsFunc(added, isAlertSignal) {
 			due = next
 		}
 		link, _ := tracing.LinkTo(ctx)
@@ -482,6 +483,8 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 	switch why := f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity); {
 	case why != "":
 		decide(why)
+	case holdsAlerts(f) && !f.Notified:
+		decide("enriched") // the person has the alert; its enrichment says what's behind it
 	case r.cfg.Notify.Shadow:
 		decide("shadow")
 		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would
@@ -613,6 +616,7 @@ func (r *Runner) resend(ctx context.Context, now time.Time) {
 			alerts = append(alerts, r.notifier.Alert(ctx, *f, now))
 		}
 	}
+	alerts = append(alerts, r.resendEnrichments(ctx, now)...)
 	if err := r.notifier.Send(ctx, alerts); err != nil {
 		r.logs.notify.WarnContext(ctx, "alertmanager", "err", err)
 		return
@@ -632,6 +636,7 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 	}
 	delete(r.findings, id)
 	f.End = end
+	r.endEnrichments(ctx, f, end, now)
 	if f.Notified {
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)

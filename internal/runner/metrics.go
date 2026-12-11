@@ -80,6 +80,7 @@ type metrics struct {
 	verifierRaised   *prometheus.CounterVec
 	judgements       *prometheus.CounterVec
 	notifyDecisions  *prometheus.CounterVec
+	enrichments      *prometheus.CounterVec
 	suppressed       *prometheus.CounterVec
 	loggedLines      *prometheus.CounterVec
 	ready            prometheus.Gauge
@@ -217,8 +218,12 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"kind", "prompt", "verdict", "would_notify"}),
 		notifyDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_notify_decisions_total",
-			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity or suppressed.",
+			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity, suppressed or enriched.",
 		}, []string{"decision"}),
+		enrichments: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_enrichments_total",
+			Help: "Enrichments of the alerts that joined candidates, by result: sent, updated, resolved, error, shadow or daily_cap.",
+		}, []string{"result"}),
 		suppressed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_suppressed_total",
 			Help: "Candidates a suppression rule held back, by rule and action: quiet (judged, never notifies) or skip_triage (not judged).",
@@ -395,6 +400,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.verifierRaised)
 	f(m.judgements)
 	f(m.notifyDecisions)
+	f(m.enrichments)
 	f(m.suppressed)
 	f(m.loggedLines)
 	f(m.ready)
@@ -528,8 +534,9 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.rejudgeChanges, []string{"notify", "quiet"}, []string{"notify", "quiet"})
 	zeroCounters(m.notifyDecisions, []string{
 		"notify", "changed", "shadow", "daily_cap", finding.NotAnomaly, finding.LowConfidence,
-		finding.BelowMinSeverity, finding.Suppressed,
+		finding.BelowMinSeverity, finding.Suppressed, "enriched",
 	})
+	zeroCounters(m.enrichments, []string{"sent", "updated", "resolved", "error", "shadow", "daily_cap"})
 	zeroCounters(m.notifications, result)
 	ams := make([]string, len(cfg.Alertmanagers))
 	for i := range ams {

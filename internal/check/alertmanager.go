@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Scrin/detective/internal/alerts"
+
 	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/config"
@@ -17,7 +19,7 @@ import (
 )
 
 // AlertName is the alertname of every finding sent to Alertmanager.
-const AlertName = "DetectiveFinding"
+const AlertName = alerts.FindingAlertName
 
 var alertmanagerProbe = apiProbe{
 	api:  "the Alertmanager v2 API",

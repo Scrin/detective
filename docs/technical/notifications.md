@@ -24,6 +24,9 @@ sent again while it's open.
   again does.
 - **Resolving:** alerts are sent with an `endsAt` an hour ahead and again each evaluation, so a restart or a slow
   deploy doesn't resolve them; a finding that ends is resolved at once.
+- **Alerts from your rules:** with [`alerts`](alerts.md), a finding whose judgement saw an alert Alertmanager sent
+  Detective doesn't notify on its own: its judgement goes beside the alert as a `DetectiveEnrichment`
+  ([the enrichment](alerts.md#the-enrichment)), whatever its verdict.
 
 **What an alert carries:**
 

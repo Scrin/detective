@@ -28,6 +28,9 @@ monitoring jargon.
 - **Notifies and learns from feedback:** findings go to Grafana as annotations and, once you turn its shadow mode off,
   to Alertmanager; people mark them useful or noise, which later triage sees and which suggests rules to hold noise
   back. [Notifications and feedback](docs/technical/notifications.md)
+- **Explains your alerts:** Alertmanager can send Detective the alerts your own rules raise; each is judged with
+  everything else Detective sees, and the judgement goes back beside the alert: what's behind it and why.
+  [Investigating alerts](docs/technical/alerts.md)
 - **Learned models (experimental):** with Prometheus's `remote_write`, a ring of small models of every series you
   send, after [Netdata's machine learning](https://github.com/netdata/netdata/blob/master/src/ml/README.md), with
   live displays of them at work.

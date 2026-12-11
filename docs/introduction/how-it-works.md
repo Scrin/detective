@@ -76,6 +76,10 @@ to a daily limit you set, and your existing alert routing decides who hears of i
 Detective starts in **shadow mode**: it finds, judges and marks findings in Grafana, but sends no alerts, until you
 turn it off. That way you see what it would send before it sends anything.
 
+Your own alert rules can be clues too. Alertmanager can send Detective the alerts it routes to it; Detective judges
+each with everything else it sees, and sends its judgement back beside the alert, so whoever got the alert also gets
+what's behind it.
+
 ## Feedback closes the loop
 
 People mark each finding "useful", "noise" or "wrong cause" in Detective's web pages. The next time the same thing

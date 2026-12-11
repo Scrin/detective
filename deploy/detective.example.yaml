@@ -157,6 +157,7 @@ llm:
 #   enabled: true
 #   ignore: ['alertname="Watchdog"']   # Alertmanager-style matchers of alerts not to take; Detective's own never are
 #   max_per_day: 20   # alerts a day that may open candidates of their own; beyond it they only join
+#   enrichment: { severity: info, max_per_day: 50 }   # the DetectiveEnrichment alerts sent beside them
 
 notify:
   shadow: true # store and annotate findings, but send nothing to Alertmanager

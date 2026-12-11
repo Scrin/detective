@@ -119,6 +119,14 @@ describe('StatusPage', () => {
     expect(within(card).getByRole('link', { name: 'The learned models' })).toHaveAttribute('href', '/metricml')
   })
 
+  it('shows the alerts firing and the enrichments against their cap, when alerts are on', async () => {
+    mockApi()
+    renderAt('/status')
+    const card = (await screen.findByText('Alerts', { selector: 'h2' })).closest('section')!
+    expect(within(card).getByText('Firing').nextSibling).toHaveTextContent('2')
+    expect(within(card).getByText('Enrichments, last 24 hours').nextSibling).toHaveTextContent('1 of 50 a day')
+  })
+
   it('hides the card without metricml', async () => {
     mockApi({ status: { ...fixtures.status, stats: { ...fixtures.status.stats, metricml: undefined } } })
     renderAt('/status')

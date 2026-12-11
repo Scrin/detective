@@ -57,8 +57,9 @@ harmless one isn't lost in it.
 
 - The pack says which signals joined since and the feedback the earlier judgement got, but not its verdict, so the
   new one stands on the evidence.
-- A candidate is judged again at most every 30 minutes, at once when a critical signal joins, and three times at most:
-  four judgements in all.
+- A candidate is judged again at most every 30 minutes, at once when a critical signal joins, after the usual three
+  minutes' settle when an [alert](alerts.md) joins, as someone is waiting on it, and three times at most: four
+  judgements in all.
 - After the fourth judgement, the candidate is sealed: a signal that would join it opens a candidate of its own, which
   is judged, and only the candidate's own signals still come back to it, such as after a restart.
 - The finding keeps its ID; its earlier judgements, each with its own feedback, show on its page, and

@@ -166,6 +166,19 @@ export default function StatusPage() {
               <MetricML ml={st.metricml} now={now} tz={tz} />
             </Panel>
           )}
+          {st.alerts && (
+            <Panel title="Alerts">
+              <dl>
+                <Row label="Firing">{st.alerts.firing.toLocaleString('en')}</Row>
+                <Row label="Enrichments, last 24 hours">
+                  {st.alerts.enrichments.toLocaleString('en')}
+                  {st.alerts.enrichments_max > 0 && (
+                    <span className="text-zinc-400"> of {st.alerts.enrichments_max.toLocaleString('en')} a day</span>
+                  )}
+                </Row>
+              </dl>
+            </Panel>
+          )}
         </div>
       )}
 

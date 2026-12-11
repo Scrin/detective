@@ -11,7 +11,8 @@ What Detective connects to, what it takes to run, what it costs, and what the AI
 - **Logs, optional:** Loki, for clues from log messages. You choose which logs it reads.
 - **Traces, optional:** Tempo, so the AI model can look at the requests behind a problem.
 - **Dashboards, optional:** Grafana, for marking findings as annotations and for links into it.
-- **Alerts, optional:** Alertmanager, to send findings to people. Without it, findings are still saved and shown.
+- **Alerts, optional:** Alertmanager, to send findings to people, and to send Detective the alerts your own rules
+  raise, for it to explain. Without it, findings are still saved and shown.
 - **An AI model, optional:** any service with the interface OpenAI made common, which most AI providers and
   self-hosted model software offer. Without one, Detective still finds and groups clues, but doesn't judge them, so
   there are no findings to send.

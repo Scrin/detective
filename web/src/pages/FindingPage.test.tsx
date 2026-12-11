@@ -17,6 +17,23 @@ describe('FindingPage', () => {
     expect(within(nav).getByRole('link', { name: 'Candidates' })).not.toHaveAttribute('aria-current')
   })
 
+  it('shows the alerts that joined, with their labels and the judgement sent beside them', async () => {
+    const d = fixtures.detailAlert
+    mockApi({ detail: d })
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    const panel = (await screen.findByText('Alerts', { selector: 'h2' })).closest('section')!
+    expect(within(panel).getByText('DiskAlmostFull')).toBeInTheDocument()
+    expect(within(panel).getByText('mountpoint=/var')).toBeInTheDocument()
+    expect(within(panel).getByText(/^Judgement sent beside them .*; ended /)).toBeInTheDocument()
+  })
+
+  it('has no alerts panel for a finding no alert joined', async () => {
+    mockApi()
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    await screen.findByRole('heading', { name: fixtures.detail.finding.verdict.title })
+    expect(screen.queryByText('Alerts', { selector: 'h2' })).not.toBeInTheDocument()
+  })
+
   it('shows when each signal came and when the verdicts were made, on one timeline', async () => {
     mockApi()
     renderAt(`/findings/${fixtures.detail.finding.short_id}`)

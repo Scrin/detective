@@ -103,6 +103,8 @@ type Runner struct {
 	lastSeen   map[string]correlate.Candidate
 	annIDs     map[string]int64
 	notifiedOn []time.Time
+	// enrichedOn are when enrichments were first sent, over the last day, for alerts.enrichment.max_per_day.
+	enrichedOn []time.Time
 	// capped holds the candidates that grew past the judgements' limit, with how many signals joined, so the log
 	// says so once per growth.
 	capped map[string]int
@@ -796,6 +798,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"duration", c.End.Sub(c.Start), "signals", len(c.Signals))
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
+	r.enrich(ctx, to, r.corr.Open())
 	r.forget(closed)
 	r.retryAnnotations(ctx)
 	r.m.pendingTriage.Set(float64(len(r.pending)))

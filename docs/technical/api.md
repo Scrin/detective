@@ -42,7 +42,7 @@ The examples linked below are real responses, from the API's tests over syntheti
 | Endpoint | Parameters | What it returns |
 |---|---|---|
 | `GET /api/findings` | `since`, a duration, `168h` by default; `limit`, the most a page holds; `after`, the cursor of the next page | Findings, newest first: their verdict, severity, entity, signals, judgements and feedback ([example](../../internal/webapi/testdata/findings.json)). When there are more, a `Link` header with `rel="next"` gives the next page's address |
-| `GET /api/findings/{id}` | | One finding in full: the finding, its candidate, the evidence and transcript (`case`), its earlier judgements, past findings of the same problem, and links into Grafana ([example](../../internal/webapi/testdata/finding.json)) |
+| `GET /api/findings/{id}` | | One finding in full: the finding, its candidate, the evidence and transcript (`case`), its earlier judgements, past findings of the same problem, and links into Grafana ([example](../../internal/webapi/testdata/finding.json)); with [`alerts`](alerts.md), the finding's `enrichments`: what was sent beside each alert rule on its candidate ([example](../../internal/webapi/testdata/finding-alert.json)) |
 | `POST /api/findings/{id}/feedback` | A JSON body: `{"feedback": "useful", "note": "…"}`, the feedback `useful`, `noise` or `wrong-cause` | 204. Refused from another site's page |
 | `GET /api/candidates` | `since`, as above | Candidates, with or without a finding: their signals, entity and triage state ([example](../../internal/webapi/testdata/candidates.json)) |
 | `GET /api/candidates/{id}` | | One candidate in full, with its finding if it has one ([example](../../internal/webapi/testdata/candidate.json)) |

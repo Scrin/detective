@@ -23,16 +23,27 @@ type Alerts struct {
 	// ForgetAfter is how long a firing alert may go unheard before it's taken to have ended, when no Alertmanager's
 	// API has said so first. Alertmanager sends a firing alert's group again every repeat_interval, 4 hours by default.
 	ForgetAfter model.Duration `yaml:"forget_after"`
+	// Enrichment is what Detective sends beside the alerts it investigated.
+	Enrichment AlertsEnrichment `yaml:"enrichment"`
+}
+
+// AlertsEnrichment is the DetectiveEnrichment alerts sent beside the alerts of each rule on a candidate, carrying its
+// judgement: their severity label, so routes can send them to a chat rather than a pager, and a daily cap.
+type AlertsEnrichment struct {
+	Severity Severity `yaml:"severity"`
+	// MaxPerDay caps the enrichments first sent in 24 hours; beyond it, a new one isn't sent. 0 means no cap.
+	MaxPerDay int `yaml:"max_per_day"`
 }
 
 // minAlertsForgetAfter is the shortest alerts.forget_after: longer than Alertmanager's group_interval and a short
 // outage of it, so only alerts it has stopped sending are let go.
 const minAlertsForgetAfter = time.Hour
 
-// DefaultAlerts returns the defaults: off; on, at most 20 alerts a day opening candidates of their own, and an alert
-// unheard for 25 hours, beyond the default repeat_interval several times, taken to have ended.
+// DefaultAlerts returns the defaults: off; on, at most 20 alerts a day opening candidates of their own, an alert
+// unheard for 25 hours, beyond the default repeat_interval several times, taken to have ended, and enrichments at
+// info, at most 50 a day.
 func DefaultAlerts() Alerts {
-	return Alerts{MaxPerDay: 20, ForgetAfter: model.Duration(25 * time.Hour)}
+	return Alerts{MaxPerDay: 20, ForgetAfter: model.Duration(25 * time.Hour), Enrichment: AlertsEnrichment{Severity: SeverityInfo, MaxPerDay: 50}}
 }
 
 // IgnoreMatchers returns Ignore, parsed; Validate has checked that each parses.
@@ -58,6 +69,12 @@ func (a Alerts) validate() error {
 	}
 	if a.MaxPerDay < 0 {
 		return fmt.Errorf("max_per_day: %d is negative; 0 means no cap", a.MaxPerDay)
+	}
+	if err := a.Enrichment.Severity.Validate(); err != nil {
+		return fmt.Errorf("enrichment.severity: %w", err)
+	}
+	if a.Enrichment.MaxPerDay < 0 {
+		return fmt.Errorf("enrichment.max_per_day: %d is negative; 0 means no cap", a.Enrichment.MaxPerDay)
 	}
 	if time.Duration(a.ForgetAfter) < minAlertsForgetAfter {
 		return fmt.Errorf("forget_after: %s is shorter than %s, which would end alerts Alertmanager is still sending", a.ForgetAfter,

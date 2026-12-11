@@ -24,6 +24,7 @@ import { routes } from '../router'
 import candidate from '../../../internal/webapi/testdata/candidate.json'
 import candidates from '../../../internal/webapi/testdata/candidates.json'
 import detail from '../../../internal/webapi/testdata/finding.json'
+import detailAlert from '../../../internal/webapi/testdata/finding-alert.json'
 import findings from '../../../internal/webapi/testdata/findings.json'
 import log from '../../../internal/webapi/testdata/log.json'
 import jury from '../../../internal/webapi/testdata/metricml-jury.json'
@@ -41,6 +42,8 @@ export const fixtures = {
   pixel: pixel as unknown as PixelView,
   findings: findings as unknown as Finding[],
   detail: detail as unknown as Detail,
+  /** A finding whose candidate an alert joined, with the enrichment sent beside it. */
+  detailAlert: detailAlert as unknown as Detail,
   candidates: candidates as unknown as CandidateItem[],
   candidate: candidate as unknown as CandidateDetail,
   settings: settings as unknown as Settings,
@@ -171,6 +174,7 @@ export const fixtures = {
         annotation_errors: 0,
       },
       logged: { INFO: 40, NOTICE: 2 },
+      alerts: { firing: 2, enrichments: 1, enrichments_max: 50 },
       metricml: {
         started: '2026-11-06T09:00:05Z',
         restored: 15200,

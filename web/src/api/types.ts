@@ -62,6 +62,30 @@ export interface Finding {
   added?: string[]
   /** The verdict the finding's alert carries, when an earlier judgement notified and this one changed it. */
   alerted?: Verdict
+  /** What was sent beside the alerts that joined its candidate, one for each alert rule. */
+  enrichments?: Enrichment[]
+}
+
+/**
+ * The judgement sent beside the alerts of one rule that joined a finding's candidate, as a DetectiveEnrichment alert
+ * with the labels they share.
+ */
+export interface Enrichment {
+  /** The rule's alertname. */
+  alert: string
+  /** The labels its alerts on the candidate share, but alertname and severity. */
+  labels: Record<string, string>
+  /** Their signals' IDs. */
+  signals: string[]
+  start: string
+  /** When the last of them ended; missing while any fires. */
+  end?: string
+  /** The judgement it carries; before, when that judgement was made before the alerts joined. */
+  judgement: number
+  before?: boolean
+  /** sent; shadow (kept, not sent); daily_cap (not sent: over the cap); unsent (Alertmanager didn't take it). */
+  status: 'sent' | 'shadow' | 'daily_cap' | 'unsent'
+  sent_at?: string
 }
 
 export interface Ref {
@@ -436,6 +460,16 @@ export interface RunnerStats {
   logged: Record<string, number> | null
   /** The learned models, with metricml.enabled. */
   metricml?: MetricMLStats
+  /** The alerts from Alertmanager's webhook, with alerts.enabled. */
+  alerts?: AlertsStats
+}
+
+/** The alerts from Alertmanager's webhook: how many fire now, and the enrichments sent over the last 24 hours. */
+export interface AlertsStats {
+  firing: number
+  enrichments: number
+  /** alerts.enrichment.max_per_day; 0 is no cap. */
+  enrichments_max: number
 }
 
 /** The learned models now, for the Status page. */

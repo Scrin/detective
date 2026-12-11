@@ -446,6 +446,64 @@ func TestAPI(t *testing.T) {
 	}
 }
 
+// TestEnrichedFinding: a finding whose candidate an alert joined carries the enrichment sent beside the alert; the
+// web UI's finding page shows it from finding-alert.json.
+func TestEnrichedFinding(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	db := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1.example.com"}}
+	c := correlate.Candidate{
+		ID: "saturation/node_disk_space/host=db1.example.com@1796979600", Fingerprint: "saturation/node_disk_space/host=db1.example.com",
+		Start: t0, LastActive: t0.Add(40 * time.Minute), End: t0.Add(40 * time.Minute), Title: "disk space on db1.example.com (+1 related)",
+		Signals: []detect.Signal{
+			{
+				ID: "saturation/node_disk_space/host=db1.example.com", Detector: "saturation", Name: "node_disk_space", Entity: db,
+				Labels: map[string]string{"host": "db1.example.com", "mountpoint": "/var"}, Start: t0, End: t0.Add(40 * time.Minute),
+				Value: 0.97, Baseline: 0.71, Score: 8.2, Source: "metrics",
+				Summary: "the share of a filesystem used (host=db1.example.com) is 97%, full within 2 hours at this rate",
+			},
+			{
+				ID: "alert/DiskAlmostFull/2b7e151628aed2a6", Detector: "alert", Name: "DiskAlmostFull", Entity: db,
+				Labels: map[string]string{"alertname": "DiskAlmostFull", "host": "db1.example.com", "mountpoint": "/var", "severity": "critical"},
+				Start:  t0.Add(4 * time.Minute), End: t0.Add(38 * time.Minute),
+				Summary: "the alert DiskAlmostFull is firing: /var on db1.example.com is over 95% full",
+			},
+		},
+	}
+	cs := &agent.Case{Candidate: c.ID, Model: "example-model", Prompt: "triage/12", Verdict: &agent.Verdict{
+		Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "/var on db1.example.com filled with database backups",
+		Summary: "The nightly backup wrote to /var instead of the backup volume, so the disk filled within the hour.",
+		Causes:  []agent.Cause{{Text: "The backup job's target moved to /var with yesterday's change."}},
+	}}
+	f := finding.New(c, cs)
+	f.Judgement, f.JudgedAt, f.Signals = 1, t0.Add(8*time.Minute), finding.SignalIDs(c)
+	f.Enrichments = []finding.Enrichment{{
+		Alert: "DiskAlmostFull", Labels: map[string]string{"host": "db1.example.com", "mountpoint": "/var"}, Signals: []string{c.Signals[1].ID},
+		Start: t0.Add(4 * time.Minute), End: t0.Add(38 * time.Minute), Judgement: 1, Status: finding.EnrichmentSent, SentAt: t0.Add(8 * time.Minute),
+	}}
+	if err := st.SaveCandidate(ctx, c, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFinding(ctx, f, cs, f.JudgedAt); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	api := &webapi.API{Store: st, Clock: clock.NewManual(t0.Add(time.Hour)), Config: &cfg}
+	d, err := api.Finding(ctx, f.Short())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := d.Finding.Enrichments; len(e) != 1 || e[0].Status != finding.EnrichmentSent || e[0].Alert != "DiskAlmostFull" {
+		t.Errorf("enrichments = %+v", d.Finding.Enrichments)
+	}
+	golden(t, "finding-alert.json", d)
+}
+
 // golden compares v's JSON with testdata/name, or rewrites the file with -update.
 func golden(t *testing.T, name string, v any) {
 	t.Helper()

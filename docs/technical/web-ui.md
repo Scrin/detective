@@ -8,7 +8,8 @@ default; `server.web_ui: true` turns it on.
 ![A finding's page: its verdict, severity and confidence, the probable cause with the evidence it cites, a cause the verifier dropped, the timeline of its signals, its earlier judgement, and buttons for feedback](../images/finding.png)
 
 - **Findings:** a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier
-  changed, the signals, the model's tool calls, what each judgement cost, and buttons for feedback. Keyboard shortcuts
+  changed, the signals, the model's tool calls, what each judgement cost, and buttons for feedback; with
+  [`alerts`](alerts.md), the alerts that joined its candidate and what became of the judgement sent beside them. Keyboard shortcuts
   cover the whole review.
 - **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
   triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
@@ -31,7 +32,8 @@ default; `server.web_ui: true` turns it on.
   shouldn't be, a credential over plain HTTP, memory near its limit, and with `metricml` the learned models taking no
   pushes, too slow, or their backfill failing or behind. Each says what to do and which metric to graph. Below them,
   panels on Detective itself, evaluation, triage and the LLM (requests, tokens and cost by purpose), logs, delivery,
-  the store and, with `metricml`, the learned models, then the signals. Log levels can be changed here too
+  the store, with `metricml` the learned models, and with `alerts` the alerts firing and the enrichments sent over the
+  last day, then the signals. Log levels can be changed here too
   ([Logging](observability.md#logging)).
 - **Metric ML** and **`/showcase`:** with `metricml.enabled`, the learned models and their live displays
   ([Learned models](learned-models.md#the-metric-ml-page)).

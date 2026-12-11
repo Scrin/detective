@@ -3,8 +3,9 @@
 Your alert rules know what you care about; Detective knows what else is going on. With `alerts.enabled`, Alertmanager
 sends Detective the alerts its routes choose, and Detective investigates each as part of what it already watches: an
 alert on something Detective has a candidate on joins it, and the candidate is [judged again](triage.md) with the
-alert among its signals; an alert on a quiet entity opens a candidate of its own, triaged like any other. Detective
-never silences, changes or answers for the alert itself. It's off by default.
+alert among its signals; an alert on a quiet entity opens a candidate of its own, triaged like any other. The
+judgement goes back beside the alert, as an [enrichment](#the-enrichment): what's behind it, the probable cause and
+links. Detective never silences, changes or answers for the alert itself. It's off by default.
 
 ## Setting it up
 
@@ -66,6 +67,41 @@ Without an LLM, alerts still open and join candidates, which the web UI and the 
 - **What triage sees:** the alert's labels and annotations, in the evidence pack's alerts and among the candidate's
   signals, redacted as everything sent to the LLM is ([Redaction](redaction.md)).
 
+## The enrichment
+
+What Detective sends back: for each alert rule on a candidate, an alert of its own, `DetectiveEnrichment`, carrying the
+candidate's judgement.
+
+- **Labels:** the labels the rule's alerts on the candidate share, but `alertname` and `severity`; `alert`, the rule's
+  name; `finding`, the short ID; `severity`, from [`alerts.enrichment.severity`](configuration.md#alerts) (`info` by
+  default, mapped as `notify.alertmanager.severity_labels` says); and `notify.alertmanager.extra_labels`.
+- **Annotations:** the verdict's title as `summary`; its summary and probable cause as `description`; `verdict` and
+  `confidence`; `explore_url` and, with `server.external_url`, `finding_url`, also its `generatorURL`.
+- **When:** from the first judgement that saw all the rule's alerts on the candidate. An alert that joins a candidate
+  already judged has it judged again after the usual three minutes' settle, not the half hour judging again otherwise
+  waits; a candidate with no judgement left sends its last one, whose description says it was made before the alerts
+  joined.
+- **After:** sent again each evaluation while its alerts fire, as findings are; updated when a later judgement
+  changes it or more of the rule's alerts join; resolved when they've all ended, or when the candidate ends.
+- **Instead of the finding's own alert:** a finding whose judgement saw an alert doesn't send a `DetectiveFinding`;
+  the person has the alert, and its enrichment says what's behind it. One that notified before the alert came stays,
+  and the enrichment says so.
+- **Every verdict:** an alert with a harmless cause gets its enrichment too, saying so.
+- **Limits:** at most [`alerts.enrichment.max_per_day`](configuration.md#alerts) new ones in 24 hours (50 by
+  default); under `notify.shadow`, none is sent, and each is kept on its finding.
+
+Route them beside the alerts, such as to the chat the alerts go to, grouped by what your alerts are grouped by:
+
+```yaml
+route:
+  routes:
+    - receiver: chat
+      matchers: ['alertname="DetectiveEnrichment"']
+      group_by: [alert, service]
+```
+
+A finding's page lists its candidate's alerts and what became of their enrichments.
+
 ## When an alert ends
 
 - **Resolved:** Alertmanager sends it as resolved (`send_resolved`, the default for webhooks).
@@ -95,7 +131,11 @@ trusted network ([Security](operations.md#security)).
 ## Watching it
 
 - **Metrics:** `detective_alerts_received_total` by status and outcome, `detective_alerts_firing`,
-  `detective_alerts_signals_total` (`open` or `join_only`) and `detective_alerts_ended_total` by why
-  ([Metrics](metrics.md#alerts)); the signals also count in `detective_signals_opened_total{detector="alert"}`.
+  `detective_alerts_signals_total` (`open` or `join_only`), `detective_alerts_ended_total` by why and
+  `detective_enrichments_total` by result ([Metrics](metrics.md#alerts)); the signals also count in
+  `detective_signals_opened_total{detector="alert"}`, and a finding that held an alert in
+  `detective_notify_decisions_total{decision="enriched"}`.
+- **The Status page:** the alerts firing, and the enrichments sent over the last day against their cap.
 - **Logs:** the `alerts` component: each alert taken at INFO; each received at DEBUG; a WARN when Alertmanager left
-  alerts out of a notification for its `max_alerts`.
+  alerts out of a notification for its `max_alerts`. The `notify` component: each enrichment sent, updated or resolved
+  at NOTICE.
