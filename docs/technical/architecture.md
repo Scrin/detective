@@ -55,7 +55,8 @@ for restarts, and the learned models. One `detective run` holds a lock on its da
   the live loop.
 - **Every outbound connection** goes through one layer, with Prometheus's `http_config` for authentication and TLS.
 - **Polite to the stack:** queries are capped in concurrency and split into chunks, and Detective records its own
-  requests, so triage doesn't mistake its load for a problem.
+  requests, so triage doesn't mistake its load for a problem. Replays of history pace themselves and can keep what
+  they read on disk ([their load](tuning.md#the-load-a-replay-puts-on-the-stack)).
 - **Everything is observable:** each decision has a counter, each unit of work a span, and each event a log line
   ([Observability](observability.md)).
 
@@ -69,7 +70,7 @@ for restarts, and the learned models. One `detective run` holds a lock on its da
 | `internal/source/*` | Thin clients for Loki, the Prometheus API, Tempo, Grafana and Alertmanager |
 | `internal/check` | `detective check`: step-by-step connection diagnostics and capability probes |
 | `internal/inventory` | Entity presets, labels to entities, discovery |
-| `internal/query` | The polite query layer: concurrency caps and chunked ranges for PromQL and LogQL, and the record of Detective's own requests |
+| `internal/query` | The polite query layer: concurrency caps and chunked ranges for PromQL and LogQL, the pacing and the disk cache of history replays, and the record of Detective's own requests |
 | `internal/stats` | Robust statistics: median, MAD, linear fits |
 | `internal/detect` | The signal catalogue (`catalogue.yaml`), the detection engine and its detectors, and the log intake |
 | `internal/logmine` | The Drain template miner, line preparation and the signature pack |

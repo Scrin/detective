@@ -138,6 +138,10 @@ type Metrics struct {
 	// KeepName keeps each series' metric name in its labels as __name__, which the learned models need to tell series
 	// apart and type them. The detectors' queries name their series by the signal instead, so by default it's dropped.
 	KeepName bool
+	// Pace, when set, has each slot wait after its requests, for a history replay.
+	Pace *Pace
+	// Cache, when set, answers the requests it has kept and keeps the rest, for a history replay.
+	Cache *Cache
 }
 
 // NewMetrics returns a query layer over api that runs at most concurrency queries at once.
@@ -158,24 +162,14 @@ func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, ste
 		if chunkEnd.After(end) {
 			chunkEnd = end
 		}
-		v, err := m.rangeOnce(ctx, q, v1.Range{Start: chunkStart, End: chunkEnd, Step: step})
+		r := v1.Range{Start: chunkStart, End: chunkEnd, Step: step}
+		part, err := cached(m.Cache, chunkEnd, func() ([]cachedSeries, error) { return m.chunk(ctx, q, r) },
+			BackendPrometheus, "range", q, r.Start, r.End, r.Step, m.KeepName)
 		if err != nil {
 			return nil, err
 		}
-		mat, ok := v.(model.Matrix)
-		if !ok {
-			return nil, fmt.Errorf("query: expected a range vector, got %s", v.Type())
-		}
-		for _, ss := range mat {
-			key := ss.Metric.String()
-			s := merged[key]
-			if s == nil {
-				s = &Series{Labels: labelMap(ss.Metric, m.KeepName)}
-				merged[key] = s
-			}
-			for _, p := range ss.Values {
-				s.Points = append(s.Points, Point{T: p.Timestamp.Time(), V: float64(p.Value)})
-			}
+		for _, s := range part {
+			s.mergeInto(merged)
 		}
 	}
 	out := make([]Series, 0, len(merged))
@@ -186,6 +180,27 @@ func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, ste
 	sort.Strings(keys)
 	for _, k := range keys {
 		out = append(out, *merged[k])
+	}
+	return out, nil
+}
+
+// chunk runs one chunk of a range query.
+func (m *Metrics) chunk(ctx context.Context, q string, r v1.Range) ([]cachedSeries, error) {
+	v, err := m.rangeOnce(ctx, q, r)
+	if err != nil {
+		return nil, err
+	}
+	mat, ok := v.(model.Matrix)
+	if !ok {
+		return nil, fmt.Errorf("query: expected a range vector, got %s", v.Type())
+	}
+	out := make([]cachedSeries, 0, len(mat))
+	for _, ss := range mat {
+		points := make([]Point, len(ss.Values))
+		for i, p := range ss.Values {
+			points[i] = Point{T: p.Timestamp.Time(), V: float64(p.Value)}
+		}
+		out = append(out, newCachedSeries(ss.Metric.String(), labelMap(ss.Metric, m.KeepName), points))
 	}
 	return out, nil
 }
@@ -206,10 +221,12 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 	}
 	m.Observe.observe(ctx, BackendPrometheus, "range", started, results, err)
 	endSpan(span, results, err)
+	took := time.Since(started)
 	logRequest(ctx, m.Log, request{
 		backend: BackendPrometheus, kind: "range", query: q, start: r.Start, end: r.End, step: r.Step,
-		took: time.Since(started), results: results, err: err,
+		took: took, results: results, err: err,
 	})
+	_ = m.Pace.after(ctx, BackendPrometheus, took, err) // a context ended meanwhile fails the next request
 	return v, err
 }
 

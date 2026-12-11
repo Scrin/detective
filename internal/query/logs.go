@@ -52,6 +52,10 @@ type Logs struct {
 	// Halved, when set, is told about each halving: chunk, a metric query's time range, or page, the lines a
 	// request asks for, because Loki's answer was too big.
 	Halved func(what string)
+	// Pace, when set, has each request wait after it, for a history replay.
+	Pace *Pace
+	// Cache, when set, answers the requests it has kept and keeps the rest, for a history replay.
+	Cache *Cache
 }
 
 const (
@@ -76,18 +80,22 @@ func (l *Logs) LabelValues(ctx context.Context, label, selector string, start, e
 	if !ok {
 		return nil, errors.New("this log source can't list a label's values")
 	}
-	if err := l.acquire(ctx); err != nil {
-		return nil, err
-	}
-	defer l.release()
 	q := label + " " + selector
-	sctx, span := startSpan(ctx, BackendLoki, "label_values", q, start, end, 0)
-	started := time.Now()
-	vs, err := api.LabelValues(sctx, label, selector, start, end)
-	l.Observe.observe(sctx, BackendLoki, "label_values", started, len(vs), err)
-	endSpan(span, len(vs), err)
-	logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "label_values", query: q, start: start, end: end, took: time.Since(started), results: len(vs), err: err})
-	return vs, err
+	return cached(l.Cache, end, func() ([]string, error) {
+		if err := l.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer l.release()
+		sctx, span := startSpan(ctx, BackendLoki, "label_values", q, start, end, 0)
+		started := time.Now()
+		vs, err := api.LabelValues(sctx, label, selector, start, end)
+		l.Observe.observe(sctx, BackendLoki, "label_values", started, len(vs), err)
+		endSpan(span, len(vs), err)
+		took := time.Since(started)
+		logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "label_values", query: q, start: start, end: end, took: took, results: len(vs), err: err})
+		_ = l.Pace.after(sctx, BackendLoki, took, err) // a context ended meanwhile fails the next request
+		return vs, err
+	}, BackendLoki, "label_values", q, start, end)
 }
 
 func (l *Logs) acquire(ctx context.Context) error {
@@ -137,20 +145,8 @@ const minRangeChunk = 30 * time.Minute
 // rangeChunk runs one chunk from start to end inclusive and adds its points to merged, halving it on a timeout or
 // a server error.
 func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, step time.Duration, merged map[string]*Series) error {
-	if err := l.acquire(ctx); err != nil {
-		return err
-	}
-	// Loki's end is inclusive for metric queries, like Prometheus's.
-	sctx, span := startSpan(ctx, BackendLoki, "range", q, start, end, step)
-	started := time.Now()
-	res, err := l.api.MetricRange(sctx, q, start, end, step)
-	l.Observe.observe(sctx, BackendLoki, "range", started, len(res), err)
-	l.release()
-	endSpan(span, len(res), err)
-	logRequest(sctx, l.Log, request{
-		backend: BackendLoki, kind: "range", query: q, start: start, end: end, step: step,
-		took: time.Since(started), results: len(res), err: err,
-	})
+	part, err := cached(l.Cache, end, func() ([]cachedSeries, error) { return l.rangeOnce(ctx, q, start, end, step) },
+		BackendLoki, "range", q, start, end, step)
 	if err != nil {
 		half := end.Sub(start) / 2 / step * step
 		if !tooBig(ctx, err) || half < minRangeChunk {
@@ -168,13 +164,36 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 		}
 		return l.rangeChunk(ctx, q, mid.Add(step), end, step, merged)
 	}
+	for _, s := range part {
+		s.mergeInto(merged)
+	}
+	return nil
+}
+
+// rangeOnce runs one chunk of a metric query.
+func (l *Logs) rangeOnce(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]cachedSeries, error) {
+	if err := l.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer l.release()
+	// Loki's end is inclusive for metric queries, like Prometheus's.
+	sctx, span := startSpan(ctx, BackendLoki, "range", q, start, end, step)
+	started := time.Now()
+	res, err := l.api.MetricRange(sctx, q, start, end, step)
+	l.Observe.observe(sctx, BackendLoki, "range", started, len(res), err)
+	endSpan(span, len(res), err)
+	took := time.Since(started)
+	logRequest(sctx, l.Log, request{
+		backend: BackendLoki, kind: "range", query: q, start: start, end: end, step: step,
+		took: took, results: len(res), err: err,
+	})
+	_ = l.Pace.after(sctx, BackendLoki, took, err) // a context ended meanwhile fails the next request
+	if err != nil {
+		return nil, err
+	}
+	out := make([]cachedSeries, 0, len(res))
 	for _, ms := range res {
-		key := seriesKey(ms.Metric)
-		s := merged[key]
-		if s == nil {
-			s = &Series{Labels: ms.Metric}
-			merged[key] = s
-		}
+		points := make([]Point, 0, len(ms.Values))
 		for _, v := range ms.Values {
 			t, ok1 := v[0].(float64)
 			str, ok2 := v[1].(string)
@@ -185,10 +204,11 @@ func (l *Logs) rangeChunk(ctx context.Context, q string, start, end time.Time, s
 			if err != nil {
 				continue
 			}
-			s.Points = append(s.Points, Point{T: time.Unix(0, int64(t*1e9)).Round(time.Millisecond), V: x})
+			points = append(points, Point{T: time.Unix(0, int64(t*1e9)).Round(time.Millisecond), V: x})
 		}
+		out = append(out, newCachedSeries(seriesKey(ms.Metric), ms.Metric, points))
 	}
-	return nil
+	return out, nil
 }
 
 // Lines returns the lines matching selector from start up to end, oldest first, paging through Loki's limit. It
@@ -200,22 +220,9 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 	cur := start
 	size, ceiling := min(firstPage, l.PageSize), l.PageSize
 	for cur.Before(end) {
-		if err := l.acquire(ctx); err != nil {
-			return nil, false, err
-		}
 		page := min(size, limit-len(lines))
-		sctx, span := startSpan(ctx, BackendLoki, "logs", selector, cur, end, 0)
-		span.SetAttributes(attribute.Int("detective.query.limit", page))
-		started := time.Now()
-		streams, err := l.api.Logs(sctx, selector, cur, end, page)
-		l.release()
-		n := 0
-		for _, st := range streams {
-			n += len(st.Values)
-		}
-		l.Observe.observe(sctx, BackendLoki, "logs", started, n, err)
-		endSpan(span, n, err)
-		logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: cur, end: end, took: time.Since(started), results: n, err: err})
+		streams, err := cached(l.Cache, end, func() ([]loki.Stream, error) { return l.page(ctx, selector, cur, end, page) },
+			BackendLoki, "logs", selector, cur, end, page)
 		if err != nil {
 			if !tooBig(ctx, err) || page <= minPage {
 				return nil, false, err
@@ -258,10 +265,32 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 	return lines, false, nil
 }
 
+// page asks for up to limit lines matching selector from start up to end.
+func (l *Logs) page(ctx context.Context, selector string, start, end time.Time, limit int) ([]loki.Stream, error) {
+	if err := l.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer l.release()
+	sctx, span := startSpan(ctx, BackendLoki, "logs", selector, start, end, 0)
+	span.SetAttributes(attribute.Int("detective.query.limit", limit))
+	started := time.Now()
+	streams, err := l.api.Logs(sctx, selector, start, end, limit)
+	n := 0
+	for _, st := range streams {
+		n += len(st.Values)
+	}
+	l.Observe.observe(sctx, BackendLoki, "logs", started, n, err)
+	endSpan(span, n, err)
+	took := time.Since(started)
+	logRequest(sctx, l.Log, request{backend: BackendLoki, kind: "logs", query: selector, start: start, end: end, took: took, results: n, err: err})
+	_ = l.Pace.after(sctx, BackendLoki, took, err) // a context ended meanwhile fails the next request
+	return streams, err
+}
+
 // tooBig reports whether a failed request may succeed when smaller: a timeout or a server error, rather than a
 // refused query or the caller giving up.
 func tooBig(ctx context.Context, err error) bool {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, errCache) {
 		return false
 	}
 	if _, ok := errors.AsType[*conn.DecodeError](err); ok {

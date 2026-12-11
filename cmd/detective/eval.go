@@ -80,7 +80,11 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	live := fs.Bool("live", false, "triage again with today's evidence and tools as of each case's time, which reads the stack as backtest does (default: judge the stored evidence again)")
 	outPath := fs.String("out", "", "also write every answer to this file, as JSON lines")
 	parallel := fs.Int("parallel", 1, "how many variants judge at once; each still takes its cases one at a time, at its own requests_per_minute, so more than the variants gains nothing")
+	rf := addReplayFlags(fs, true) // for -live
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rf.check(); err != nil {
 		return err
 	}
 	if *runs < 1 {
@@ -122,7 +126,11 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		return errors.New("no labelled findings to judge: give findings feedback with `detective feedback` or the web UI first")
 	}
-	set, err := setUpVariants(ctx, cfg, variants, *live)
+	var liveFlags *replayFlags
+	if *live {
+		liveFlags = &rf
+	}
+	set, stack, err := setUpVariants(ctx, cfg, variants, liveFlags)
 	if err != nil {
 		return err
 	}
@@ -145,6 +153,11 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	answers, err := judgeAll(ctx, set, cases, all, *runs, *parallel, cfg.Notify.Alertmanager.MinSeverity, out)
 	if err != nil {
 		return err
+	}
+	if stack != nil {
+		if line := paceSummary(nil, stack.metrics, stack.logs); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 	}
 	return writeEval(stdout, cases, set, answers, *runs, mode, cfg.Notify.Alertmanager.MinSeverity)
 }
@@ -319,20 +332,21 @@ func againAfter(prev, f finding.Finding, cand correlate.Candidate) *agent.Again 
 	return a
 }
 
-// setUpVariants makes each variant's judge. Asking again needs only the model; a live triage connects to the stack.
-func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live bool) ([]evalVariant, error) {
+// setUpVariants makes each variant's judge. Asking again needs only the model; a live triage, with live set,
+// connects to the stack, paced and cached as live says.
+func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live *replayFlags) ([]evalVariant, *liveStack, error) {
 	red, err := redact.ForConfig(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	card, err := systemCard(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var src *liveStack
-	if live {
-		if src, err = connectLive(ctx, cfg); err != nil {
-			return nil, err
+	if live != nil {
+		if src, err = connectLive(ctx, cfg, *live); err != nil {
+			return nil, nil, err
 		}
 	}
 	maxLLM := cfg.Notify.Alertmanager.LLMMaxSeverity
@@ -342,15 +356,15 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 		if v.Prompt != "" {
 			b, err := os.ReadFile(v.Prompt)
 			if err != nil {
-				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+				return nil, nil, fmt.Errorf("variant %s: %w", v.Name, err)
 			}
 			prompt, promptName = string(b), "file/"+filepath.Base(v.Prompt)
 		}
 		ev := evalVariant{EvalVariant: v}
-		if live {
+		if src != nil {
 			rp, err := newReplayer(cfg, v.LLM, src.eps, src.sources, src.lines, src.split)
 			if err != nil {
-				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+				return nil, nil, fmt.Errorf("variant %s: %w", v.Name, err)
 			}
 			if prompt != "" {
 				rp.triager.UsePrompt(prompt, promptName)
@@ -365,7 +379,7 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 		} else {
 			client, err := llm.New(v.LLM, clock.Real{})
 			if err != nil {
-				return nil, fmt.Errorf("variant %s: %w", v.Name, err)
+				return nil, nil, fmt.Errorf("variant %s: %w", v.Name, err)
 			}
 			client.Log = component(logging.LLM)
 			tr := agent.NewTriager(client, v.LLM, nil, red, card)
@@ -381,7 +395,7 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 		}
 		set = append(set, ev)
 	}
-	return set, nil
+	return set, src, nil
 }
 
 // liveStack is what a live triage reads: the sources, as backtest connects to them.
@@ -390,9 +404,12 @@ type liveStack struct {
 	sources detect.Sources
 	lines   detect.LineSource
 	split   func(name, label string) (string, bool)
+	// metrics and logs are the query layers behind sources, for what their pacing and cache did.
+	metrics *query.Metrics
+	logs    *query.Logs
 }
 
-func connectLive(ctx context.Context, cfg *config.Config) (*liveStack, error) {
+func connectLive(ctx context.Context, cfg *config.Config, rf replayFlags) (*liveStack, error) {
 	eps, err := conn.Build(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%w (run `detective check` for details)", err)
@@ -411,12 +428,17 @@ func connectLive(ctx context.Context, cfg *config.Config) (*liveStack, error) {
 	if err != nil {
 		return nil, err
 	}
+	var logs *query.Logs
 	if eps.Loki != nil {
-		logs := query.NewLogs(loki.New(eps.Loki))
+		logs = query.NewLogs(loki.New(eps.Loki))
 		logs.Log = component(logging.Query)
 		s.sources.Logs, s.lines = logs, logs
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
+	if err := rf.apply(eps, metrics, logs); err != nil {
+		return nil, err
+	}
+	s.metrics, s.logs = metrics, logs
 	set := detect.NewSettings(cfg.Detect, cfg.Location, detect.ScrapeInterval(ctx, metrics, clock.Real{}.Now()))
 	s.split = detect.New(set, s.sources, inventory.NewMapping(cfg.Entities), signals, component(logging.Detect)).Split
 	return s, nil

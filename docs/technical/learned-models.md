@@ -277,7 +277,8 @@ the 16 used last. A reverse proxy must not buffer the stream ([Web UI](web-ui.md
 series and a check of its usual range. It reports how often each job's and family's series flag, the signals a day it
 would raise at a few thresholds, and whether the store's labelled findings (or `-findings`, a file of them) and the
 metrics store's alerts had a signal on their host. `-rollup` compares several settings in one run; `-cache` keeps what
-it read, for reruns that query nothing. It only reads. Live, `detective run` runs the same models with
+it read, for reruns that query nothing; `-pace` (default `0.5`) is the most of the metrics store's time its queries
+take, as for a [backtest](tuning.md#the-load-a-replay-puts-on-the-stack). It only reads. Live, `detective run` runs the same models with
 `metricml.enabled`, on every series Prometheus's `remote_write` sends to `/api/v1/write`, as they're scraped.
 
 ## Settings

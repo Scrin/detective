@@ -126,7 +126,11 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	jsonPath := fs.String("json", "", "also write the report as JSON to this file, so one run gives both")
 	findingsPath := fs.String("findings", "", "read the labelled findings to match from this file, one finding's JSON a line as exported from a store, instead of from store.url")
 	cacheDir := fs.String("cache", "", "keep the series read in this directory, so a replay with the same -from, -to, -step and -chunk reads them from disk instead of the metrics store")
+	rf := addReplayFlags(fs, false)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rf.check(); err != nil {
 		return err
 	}
 	if len(selectors) == 0 {
@@ -174,6 +178,9 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	src.Log = component(logging.Query)
 	src.Observe = load.observe
 	src.KeepName = true
+	if err := rf.apply(eps, src, nil); err != nil {
+		return err
+	}
 	if *step == 0 {
 		if *step = detect.ScrapeInterval(ctx, src, to); *step == 0 {
 			*step = time.Minute
@@ -225,6 +232,9 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 		}
 		matches = metricml.MatchEvents(evs, rep.Signals[0], *window)
 		trimmedMatches = metricml.MatchEvents(evs, rep.TrimmedSignals[0], *window)
+	}
+	if line := paceSummary(load, src, nil); line != "" {
+		fmt.Fprintln(os.Stderr, line)
 	}
 	out := replayOutput{Report: rep, Rollups: rollups.labels, Window: *window, Matches: matches, TrimmedMatches: trimmedMatches, Queries: load}
 	if *jsonPath != "" {

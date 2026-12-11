@@ -30,21 +30,24 @@ func (m *Metrics) Names(ctx context.Context, matchers []string, start, end time.
 	if !ok {
 		return nil, errNoCatalogue
 	}
-	var vs model.LabelValues
-	err := m.once(ctx, "names", strings.Join(matchers, " or "), start, end, func(ctx context.Context) (int, error) {
-		var err error
-		vs, _, _, err = api.LabelValues(ctx, model.MetricNameLabel, matchers, start, end)
-		return len(vs), err
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(vs))
-	for _, v := range vs {
-		out = append(out, string(v))
-	}
-	slices.Sort(out)
-	return out, nil
+	q := strings.Join(matchers, " or ")
+	return cached(m.Cache, end, func() ([]string, error) {
+		var vs model.LabelValues
+		err := m.once(ctx, "names", q, start, end, func(ctx context.Context) (int, error) {
+			var err error
+			vs, _, _, err = api.LabelValues(ctx, model.MetricNameLabel, matchers, start, end)
+			return len(vs), err
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(vs))
+		for _, v := range vs {
+			out = append(out, string(v))
+		}
+		slices.Sort(out)
+		return out, nil
+	}, BackendPrometheus, "names", q, start, end)
 }
 
 // LabelValues returns the values label has in the series that match any of matchers between start and end; in every
@@ -54,20 +57,23 @@ func (m *Metrics) LabelValues(ctx context.Context, label string, matchers []stri
 	if !ok {
 		return nil, errNoCatalogue
 	}
-	var vs model.LabelValues
-	err := m.once(ctx, "label_values", label+" "+strings.Join(matchers, " or "), start, end, func(ctx context.Context) (int, error) {
-		var err error
-		vs, _, _, err = api.LabelValues(ctx, label, matchers, start, end)
-		return len(vs), err
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(vs))
-	for _, v := range vs {
-		out = append(out, string(v))
-	}
-	return out, nil
+	q := label + " " + strings.Join(matchers, " or ")
+	return cached(m.Cache, end, func() ([]string, error) {
+		var vs model.LabelValues
+		err := m.once(ctx, "label_values", q, start, end, func(ctx context.Context) (int, error) {
+			var err error
+			vs, _, _, err = api.LabelValues(ctx, label, matchers, start, end)
+			return len(vs), err
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(vs))
+		for _, v := range vs {
+			out = append(out, string(v))
+		}
+		return out, nil
+	}, BackendPrometheus, "label_values", q, start, end)
 }
 
 // SeriesLabels returns the labels, the metric name among them, of up to ListLimit series that match any of matchers
@@ -77,27 +83,33 @@ func (m *Metrics) SeriesLabels(ctx context.Context, matchers []string, start, en
 	if !ok {
 		return nil, false, errNoCatalogue
 	}
-	var sets []model.LabelSet
-	err := m.once(ctx, "series", strings.Join(matchers, " or "), start, end, func(ctx context.Context) (int, error) {
-		var err error
-		// One more than the limit tells whether there were more. A server that ignores the limit returns them all.
-		sets, _, _, err = api.Series(ctx, matchers, start, end, v1.WithLimit(ListLimit+1))
-		return len(sets), err
-	})
+	q := strings.Join(matchers, " or ")
+	// One more than the limit tells whether there were more. A server that ignores the limit returns them all.
+	out, err := cached(m.Cache, end, func() ([]map[string]string, error) {
+		var sets []model.LabelSet
+		err := m.once(ctx, "series", q, start, end, func(ctx context.Context) (int, error) {
+			var err error
+			sets, _, _, err = api.Series(ctx, matchers, start, end, v1.WithLimit(ListLimit+1))
+			return len(sets), err
+		})
+		if err != nil {
+			return nil, err
+		}
+		sets = sets[:min(len(sets), ListLimit+1)]
+		out := make([]map[string]string, 0, len(sets))
+		for _, s := range sets {
+			l := make(map[string]string, len(s))
+			for k, v := range s {
+				l[string(k)] = string(v)
+			}
+			out = append(out, l)
+		}
+		return out, nil
+	}, BackendPrometheus, "series", q, start, end)
 	if err != nil {
 		return nil, false, err
 	}
-	more := len(sets) > ListLimit
-	sets = sets[:min(len(sets), ListLimit)]
-	out := make([]map[string]string, 0, len(sets))
-	for _, s := range sets {
-		l := make(map[string]string, len(s))
-		for k, v := range s {
-			l[string(k)] = string(v)
-		}
-		out = append(out, l)
-	}
-	return out, more, nil
+	return out[:min(len(out), ListLimit)], len(out) > ListLimit, nil
 }
 
 // once runs one request of kind under the concurrency cap, in a span, observed and logged. do returns how many
@@ -114,8 +126,10 @@ func (m *Metrics) once(ctx context.Context, kind, q string, start, end time.Time
 	results, err := do(ctx)
 	m.Observe.observe(ctx, BackendPrometheus, kind, started, results, err)
 	endSpan(span, results, err)
+	took := time.Since(started)
 	logRequest(ctx, m.Log, request{
-		backend: BackendPrometheus, kind: kind, query: q, start: start, end: end, took: time.Since(started), results: results, err: err,
+		backend: BackendPrometheus, kind: kind, query: q, start: start, end: end, took: took, results: results, err: err,
 	})
+	_ = m.Pace.after(ctx, BackendPrometheus, took, err) // a context ended meanwhile fails the next request
 	return err
 }

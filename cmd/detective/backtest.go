@@ -41,7 +41,11 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	output := fs.String("output", "text", "text or json")
 	triage := fs.Int("triage", 0, "triage up to this many of the candidates, spread over the period, with the LLM as the live loop would")
 	withAlerts := fs.Bool("alerts", false, "replay the alerts the metrics store's ALERTS series say fired, as Alertmanager's webhook would have sent them; with -triage, judge the candidates holding them")
+	rf := addReplayFlags(fs, true)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rf.check(); err != nil {
 		return err
 	}
 	cfg, err := loadConfig(*configPath)
@@ -92,6 +96,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		logs.Log = component(logging.Query)
 		logs.Observe = load.observe
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
+	}
+	if err := rf.apply(eps, src, logs); err != nil {
+		return err
 	}
 	if *only != "" {
 		names := strings.Split(*only, ",")
@@ -227,6 +234,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		}
 		bt.Triage = rs
 	}
+	if line := paceSummary(load, src, logs); line != "" {
+		fmt.Fprintln(os.Stderr, line)
+	}
 
 	if *output == "json" {
 		enc := json.NewEncoder(stdout)
@@ -328,24 +338,39 @@ type backendLoad struct {
 	Requests int           `json:"requests"`
 	Errors   int           `json:"errors"`
 	Time     time.Duration `json:"time"` // summed over requests, some of which ran at once
+	// Paused is how long -pace had requests wait, summed, and Cached how many requests -cache answered instead.
+	Paused time.Duration `json:"paused,omitempty"`
+	Cached int64         `json:"cached,omitempty"`
 }
 
 func (q *queryLoad) observe(_ context.Context, r query.Request) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.Backends == nil {
-		q.Backends = map[string]*backendLoad{}
-	}
-	b := q.Backends[r.Backend]
-	if b == nil {
-		b = &backendLoad{}
-		q.Backends[r.Backend] = b
-	}
+	b := q.backendLocked(r.Backend)
 	b.Requests++
 	b.Time += r.Took
 	if r.Err != nil {
 		b.Errors++
 	}
+}
+
+// backend returns the load on backend, making it if need be.
+func (q *queryLoad) backend(name string) *backendLoad {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.backendLocked(name)
+}
+
+func (q *queryLoad) backendLocked(name string) *backendLoad {
+	if q.Backends == nil {
+		q.Backends = map[string]*backendLoad{}
+	}
+	b := q.Backends[name]
+	if b == nil {
+		b = &backendLoad{}
+		q.Backends[name] = b
+	}
+	return b
 }
 
 func (bt *backtest) writeText(w io.Writer, loc *time.Location) error {
@@ -417,6 +442,12 @@ func (bt *backtest) writeText(w io.Writer, loc *time.Location) error {
 				part := fmt.Sprintf("%d to %s (%s of requests", b.Requests, name, b.Time.Round(time.Second))
 				if b.Errors > 0 {
 					part += fmt.Sprintf(", %d failed", b.Errors)
+				}
+				if b.Paused > 0 {
+					part += fmt.Sprintf(", %s paused", b.Paused.Round(time.Second))
+				}
+				if b.Cached > 0 {
+					part += fmt.Sprintf("; %d more from the cache", b.Cached)
 				}
 				parts = append(parts, part+")")
 			}

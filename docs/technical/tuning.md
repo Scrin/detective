@@ -15,6 +15,29 @@ the [alerts webhook](alerts.md) would have taken them: it lists each with the ca
 `-triage N` judges the candidates holding alerts, whose verdicts are what their enrichments would have said. Grafana's
 own alerts aren't in `ALERTS`.
 
+### The load a replay puts on the stack
+
+A backtest reads the whole period from your stack. A week on a small stack is some 5,000 requests to Loki, reading
+several million log lines, and a thousand to the metrics store; Loki splits each request into many subqueries, and a
+Loki that traces its own work sends Tempo spans for each of them. Flat out, that keeps the backends busy for as long as
+the replay runs, and two replays at once can be more than a small stack has room for. So `backtest`, `eval -live` and
+`metricml replay` pace themselves, and `backtest` and `eval -live` can keep what they read:
+
+- **`-pace`** (default `0.5`) is the most of each backend's time the replay's queries take: after each request the
+  replay waits so their share stays under it, as long again as the request took at `0.5`, so a backend that slows
+  down gets longer pauses. When a request times out, fails on the server or is refused for load (429), the replay
+  waits 5 seconds before the next, doubling with each failure in a row up to 2 minutes. At `0.5` a replay takes
+  about twice as long as flat out; `-pace 1` runs flat out, and `-pace 0.25` keeps the replay to a quarter of
+  their time.
+- **`-cache DIR`** keeps each answer on disk, so a backtest of the same period again, after a change to a prompt, the
+  judging or the output, asks the stack nothing it asked before. Only ranges that ended at least an hour before the
+  run are kept, as newer data may still be arriving; failed requests never are. A changed signal is a changed query,
+  read anew. The directory can be shared by replays of several periods and stacks, and holds about as much as the
+  log lines read, compressed; delete it when you're done.
+
+The pacing is per replay: run one at a time on a small stack. The summary at the end says how many requests each
+backend got, how long they took, how long the replay paused, and how many the cache answered.
+
 ## Changing the signals
 
 - **Skip one:** if one signal makes most of the candidates, skip it ([`detect.disable`](configuration.md#detect)) or
@@ -59,7 +82,8 @@ actually cost.
   no tools: every variant sees the same evidence, and none sees an earlier verdict. It needs only the store and the
   models.
 - **`-live`** triages each case again as it looked when the live loop triaged it: today's evidence, and tools that see
-  nothing later. It reads the stack as `backtest -triage` does, and also measures how well a model uses the tools.
+  nothing later. It reads the stack as `backtest -triage` does, paced and with `-cache` as a backtest is
+  ([its load](#the-load-a-replay-puts-on-the-stack)), and also measures how well a model uses the tools.
 - **Detective's own load:** live triage sees Detective's own recent requests and restarts, so its load isn't taken for
   a problem. `-live` and `backtest -triage` rebuild that evidence from the metrics Detective exports about itself, so
   it's there as it was live; that needs Detective's `/metrics` scraped into the metrics store, and without it a WARN
