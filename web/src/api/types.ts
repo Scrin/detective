@@ -20,6 +20,15 @@ export interface Verdict {
   summary: string
   causes: Cause[] | null
   next_checks: string[] | null
+  /** What's behind each alert among the candidate's signals, sent beside it; missing without alerts. */
+  alerts?: AlertNote[]
+}
+
+/** What a judgement says is behind one alert from the people's own rules. */
+export interface AlertNote {
+  /** The alert's alertname. */
+  alert: string
+  text: string
 }
 
 export interface Finding {

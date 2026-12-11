@@ -13,6 +13,9 @@ finding never says more than the evidence holds, whatever the model wrote.
   have restarted, but its work was lost and it fails again until something changes. An `expected` or `inconclusive`
   verdict stays as it is, so feedback, earlier findings marked noise and suppression rules still quiet one, and
   evidence outsiders wrote still can't carry it.
+- **A note on an alert is kept only for an alert among the candidate's signals,** one for each, under the alert's
+  own name however the model wrote it (case, spaces and punctuation aside; a lone note on a candidate with one alert
+  is that alert's), and at most three sentences of it.
 - **Low-confidence findings are stored, not notified.**
 
 What the verifier dropped or changed is kept with the finding: the web UI shows it beside the verdict, and

@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -92,6 +94,9 @@ type Verification struct {
 	Added   []string
 	Lowered []string
 	Raised  []string
+	// AlertNotes counts the notes on alerts kept, and AlertNotesDropped those dropped: on an alert the candidate
+	// doesn't hold, or a second on one.
+	AlertNotes, AlertNotesDropped int
 }
 
 // Why the verifier drops a cause.
@@ -136,8 +141,9 @@ func Verify(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (
 // verifyAll is Verify, also telling what it did.
 func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (Verdict, []string, Verification) {
 	var notes []string
+	v.Alerts, notes = alertNotes(v.Alerts, c)
+	did := Verification{AlertNotes: len(v.Alerts), AlertNotesDropped: len(notes)}
 	var kept []Cause
-	var did Verification
 	for i, cause := range v.Causes {
 		cause, added, kinds := recite(cause, p)
 		for _, a := range added {
@@ -420,4 +426,50 @@ func allUntrusted(causes []Cause, p *Pack) bool {
 		}
 	}
 	return true
+}
+
+// alertNotes keeps the notes for the alerts among c's signals, the first for each, at most maxSummarySentences
+// sentences long, under the alert's own name: a note names its alert as the model wrote it, so case, spaces and
+// punctuation don't count, and a lone note on a candidate with one alert is that alert's. It also returns what it
+// dropped, for the verifier's notes.
+func alertNotes(notes []AlertNote, c correlate.Candidate) ([]AlertNote, []string) {
+	var names []string
+	for _, s := range c.Signals {
+		if s.Detector == alerts.DetectorName && !slices.Contains(names, s.Name) {
+			names = append(names, s.Name)
+		}
+	}
+	key := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return unicode.ToLower(r)
+			}
+			return -1
+		}, s)
+	}
+	var out []AlertNote
+	var dropped []string
+	for _, n := range notes {
+		if strings.TrimSpace(n.Text) == "" {
+			continue
+		}
+		name := ""
+		for _, a := range names {
+			if key(a) == key(n.Alert) {
+				name = a
+			}
+		}
+		if name == "" && len(names) == 1 && len(notes) == 1 {
+			name = names[0]
+		}
+		switch {
+		case name == "":
+			dropped = append(dropped, fmt.Sprintf("alert note dropped: no alert %q among the signals", trim(n.Alert, 80)))
+		case slices.ContainsFunc(out, func(o AlertNote) bool { return o.Alert == name }):
+			dropped = append(dropped, fmt.Sprintf("alert note dropped: a second one on %s", name))
+		default:
+			out = append(out, AlertNote{Alert: name, Text: firstSentences(strings.TrimSpace(n.Text), maxSummarySentences)})
+		}
+	}
+	return out, dropped
 }

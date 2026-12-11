@@ -12,8 +12,10 @@ each as it looked when it opened. Ten to twenty candidates a day on a small stac
 
 `-alerts` replays the alerts your Prometheus or Mimir rules fired, from the `ALERTS` series in the metrics store, as
 the [alerts webhook](alerts.md) would have taken them: it lists each with the candidate it joined or opened, and with
-`-triage N` judges the candidates holding alerts, whose verdicts are what their enrichments would have said. Grafana's
-own alerts aren't in `ALERTS`.
+`-triage N` judges the candidates holding alerts, when the live loop would have judged them with all their alerts,
+whose verdicts are what their enrichments would have said. The alerts get their rules' annotations from the metrics
+store's rules API, as `ALERTS` has labels only ([Alerts](alerts.md#setting-it-up)). Grafana's own alerts aren't in
+`ALERTS`.
 
 ### The load a replay puts on the stack
 

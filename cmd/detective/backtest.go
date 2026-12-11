@@ -14,6 +14,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
+
+	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
@@ -144,7 +148,23 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if err != nil {
 			return fmt.Errorf("-alerts: reading %s from the metrics store: %w", alerts.FiringQuery, err)
 		}
-		replay = alerts.NewReplay(cfg.Alerts, mapping, alerts.Episodes(series, to, set.Interval))
+		episodes := alerts.Episodes(series, to, set.Interval)
+		// ALERTS has labels only; the rules give the annotations Alertmanager would have sent with them.
+		if rs, err := pc.Rules(ctx, nil); err != nil {
+			fmt.Fprintf(progress, "  warning: the rules API didn't answer, so the alerts go without annotations: %v\n", err)
+		} else {
+			var rules []alerts.Rule
+			for _, g := range rs.Groups {
+				for _, r := range g.Rules {
+					if ar, ok := r.(v1.AlertingRule); ok {
+						rules = append(rules, alerts.Rule{Name: ar.Name, Labels: labelMap(ar.Labels), Annotations: labelMap(ar.Annotations)})
+					}
+				}
+			}
+			alerts.Annotate(episodes, rules)
+			fmt.Fprintf(progress, "  %d alerting rules read for the alerts' annotations\n", len(rules))
+		}
+		replay = alerts.NewReplay(cfg.Alerts, mapping, episodes)
 		fmt.Fprintf(progress, "replaying %d alerts from %s\n", replay.Len(), alerts.FiringQuery)
 	}
 	fmt.Fprintf(progress, "backtest %s → %s over %d signals, every %s, with %d days of history for baselines\n",
@@ -228,7 +248,11 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if logs != nil {
 			lineSrc = logs
 		}
-		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, judge, *triage, os.Stderr)
+		var when func(correlate.Candidate) (time.Time, *agent.Again)
+		if replay != nil {
+			when = afterAlerts // the judgement their enrichment comes from
+		}
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, judge, *triage, os.Stderr, when)
 		if err != nil {
 			return err
 		}
@@ -290,6 +314,15 @@ type backtest struct {
 	Triage         []replayed `json:"triage,omitempty"`
 	// Alerts are the alerts -alerts replayed, each with the candidate it took part in.
 	Alerts []backtestAlert `json:"alerts,omitempty"`
+}
+
+// labelMap is a label set as a map.
+func labelMap(ls model.LabelSet) map[string]string {
+	out := make(map[string]string, len(ls))
+	for k, v := range ls {
+		out[string(k)] = string(v)
+	}
+	return out
 }
 
 // backtestAlert is a replayed alert's signal, with the candidate it opened or joined and the other detectors' signals

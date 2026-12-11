@@ -24,7 +24,18 @@ describe('FindingPage', () => {
     const panel = (await screen.findByText('Alerts', { selector: 'h2' })).closest('section')!
     expect(within(panel).getByText('DiskAlmostFull')).toBeInTheDocument()
     expect(within(panel).getByText('mountpoint=/var')).toBeInTheDocument()
+    expect(within(panel).getByText(/^The nightly backup wrote its dumps to \/var/)).toBeInTheDocument()
     expect(within(panel).getByText(/^Judgement sent beside them .*; ended /)).toBeInTheDocument()
+  })
+
+  it('shows no note on an alert whose enrichment carried another judgement than this one', async () => {
+    const d = structuredClone(fixtures.detailAlert)
+    d.finding.enrichments = d.finding.enrichments!.map((e) => ({ ...e, judgement: 2 }))
+    mockApi({ detail: d })
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    const panel = (await screen.findByText('Alerts', { selector: 'h2' })).closest('section')!
+    expect(within(panel).getByText('DiskAlmostFull')).toBeInTheDocument()
+    expect(within(panel).queryByText(/The nightly backup wrote its dumps/)).not.toBeInTheDocument()
   })
 
   it('has no alerts panel for a finding no alert joined', async () => {

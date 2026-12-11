@@ -65,7 +65,8 @@ func TestAlert(t *testing.T) {
 
 // TestEnrichment: an enrichment is an alert of its own, DetectiveEnrichment, with its alerts' shared labels, the rule's
 // name, the finding and the configured severity, none of which extra_labels can change; its text is the finding's,
-// saying so when Detective notified first; it keeps firing until its alerts end.
+// saying so when Detective notified first, or the judgement's note on that alert when it has one; it keeps firing
+// until its alerts end.
 func TestEnrichment(t *testing.T) {
 	n := finding.NewNotifier(nil, config.NotifyAlertmanager{
 		SeverityLabels: map[config.Severity]string{config.SeverityInfo: "P3"},
@@ -91,6 +92,19 @@ func TestEnrichment(t *testing.T) {
 	if d := a.Annotations["description"]; !strings.HasPrefix(d, "Detective notified this before the alert, as finding "+f.Short()) ||
 		!strings.HasSuffix(d, "Judged before this alert joined.") || !a.EndsAt.Equal(now) {
 		t.Errorf("notified first, judged before, resolved: %+v", a)
+	}
+
+	// A judgement that says what's behind this alert leads with that, the whole candidate after it; another alert's
+	// note changes nothing.
+	f.Notified, e.Before, e.End = false, false, time.Time{}
+	f.Verdict.Alerts = []agent.AlertNote{
+		{Alert: "Other", Text: "Not this one."},
+		{Alert: "DiskFull", Text: "Logs of a debug flag filled /var within the hour."},
+	}
+	a = n.Enrichment(t.Context(), f, e, config.SeverityInfo, now)
+	if s, d := a.Annotations["summary"], a.Annotations["description"]; s != "Logs of a debug flag filled /var within the hour." ||
+		!strings.HasPrefix(d, s+" The whole candidate: Disk on web1 filling.") || strings.Contains(d, "Not this one") {
+		t.Errorf("with a note: summary %q, description %q", s, d)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -163,9 +164,13 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	}()
 	sigs := slices.Clone(c.Signals)
 	primary := c.Primary()
-	// The primary signal first, then those that joined since an earlier judgement, then the rest, each by start.
+	// The alerts from the people's own rules first, as a judgement is what goes back with them, so none is left out
+	// of a big candidate's pack; then the primary signal, then those that joined since an earlier judgement, then the
+	// rest, each by start.
 	rank := func(s detect.Signal) int {
 		switch {
+		case s.Detector == alerts.DetectorName:
+			return -1
 		case s.ID == primary.ID:
 			return 0
 		case again != nil && slices.Contains(again.Added, s.ID):
@@ -181,6 +186,17 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	})
 	if again != nil {
 		b.addAgain(p, c, *again)
+	}
+	var alertNames []string
+	for _, s := range sigs {
+		if s.Detector == alerts.DetectorName && !slices.Contains(alertNames, s.Name) {
+			alertNames = append(alertNames, s.Name)
+		}
+	}
+	if len(alertNames) > 0 {
+		p.Add(b.Redact, "note", "alerts to answer",
+			"Among these signals are alerts from the people's own rules: "+strings.Join(alertNames, ", ")+
+				". Give each its entry in alerts, by that name: what's behind it.", false)
 	}
 	if len(sigs) > maxPackSignals {
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)

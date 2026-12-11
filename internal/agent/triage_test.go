@@ -505,3 +505,46 @@ func TestBuilderReportsMissingEvidence(t *testing.T) {
 		t.Errorf("missing %q, want the series", missing)
 	}
 }
+
+// TestTriageAlertNotes: a candidate holding an alert is asked for a note on it, in the system prompt's schema and the
+// request's, and keeps the note on its alert, matched by name however the model wrote it; one without alerts is asked
+// for the verdict as before, without the field.
+func TestTriageAlertNotes(t *testing.T) {
+	features := config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema}
+	r, _ := redact.New(nil, nil)
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: series{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	// asked triages c twice, with tool rounds and without, and returns the first's system prompt, the second's schema
+	// and its case.
+	asked := func(c correlate.Candidate, reply string) (string, string, *agent.Case) {
+		f := &fake{replies: []string{reply}}
+		if _, err := triager(t, f, features).Triage(context.Background(), c, &agent.Pack{}, config.SeverityWarning); err != nil {
+			t.Fatal(err)
+		}
+		g := &fake{replies: []string{reply}}
+		cs, err := agent.NewTriager(g, &config.LLM{Model: "m", Features: features}, tools, r, "").Triage(context.Background(), c, &agent.Pack{}, config.SeverityWarning)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.reqs[0].Messages[0].Content, fmt.Sprint(g.reqs[0].ResponseFormat.JSONSchema.Schema), cs
+	}
+	plain := `{"verdict":"anomaly","severity":"warning","confidence":"high","title":"Disk on web1 filling",` +
+		`"summary":"The root disk on web1 is 91.2% full.","causes":[],"next_checks":[]}`
+	if system, schema, _ := asked(candidate(false), plain); strings.Contains(system, `"alerts"`) || strings.Contains(schema, "alerts") {
+		t.Errorf("a candidate without alerts is asked for notes on them: %v", schema)
+	}
+
+	c := candidate(false)
+	c.Signals = append(c.Signals, detect.Signal{ID: "alert/DiskFull/a", Detector: "alert", Name: "DiskFull", Start: now.Add(-time.Minute), Summary: "the alert DiskFull is firing"})
+	noted := strings.TrimSuffix(plain, "}") + `,"alerts":[{"alert":"disk full","text":"The root disk on web1 is filling as usage rose from 10 to 40."},` +
+		`{"alert":"Elsewhere","text":"Not this candidate's."}]}`
+	system, schema, cs := asked(c, noted)
+	if !strings.Contains(system, `"alerts"`) || !strings.Contains(schema, "alerts") {
+		t.Errorf("a candidate holding an alert isn't asked for a note on it: %v", schema)
+	}
+	if want := []agent.AlertNote{{Alert: "DiskFull", Text: "The root disk on web1 is filling as usage rose from 10 to 40."}}; !slices.Equal(cs.Verdict.Alerts, want) {
+		t.Errorf("notes kept %+v, want %+v", cs.Verdict.Alerts, want)
+	}
+	if !slices.ContainsFunc(cs.Problems, func(p string) bool { return strings.Contains(p, `no alert "Elsewhere"`) }) {
+		t.Errorf("the note on an alert the candidate doesn't hold was dropped without a word: %q", cs.Problems)
+	}
+}

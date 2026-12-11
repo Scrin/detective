@@ -425,3 +425,28 @@ func TestReplay(t *testing.T) {
 		t.Errorf("active after: %+v", active)
 	}
 }
+
+// TestAnnotate: an episode gets the annotations of the rule named as it whose labels it carries, its labels rendered
+// in, and a value the replay can't know as "?".
+func TestAnnotate(t *testing.T) {
+	eps := []alerts.Alert{
+		{Labels: map[string]string{"alertname": "OOM", "host": "b", "container_name": "ollama", "severity": "critical"}},
+		{Labels: map[string]string{"alertname": "OOM", "host": "c", "container_name": "db", "severity": "warning"}},
+		{Labels: map[string]string{"alertname": "Other"}},
+	}
+	alerts.Annotate(eps, []alerts.Rule{
+		{Name: "OOM", Labels: map[string]string{"severity": "critical"}, Annotations: map[string]string{
+			"summary": "A process in {{ $labels.container_name }} on {{$labels.host}} was OOM killed", "description": "{{ $value | humanize }} kills",
+		}},
+		{Name: "OOM", Annotations: map[string]string{"summary": "a warning OOM on {{ .Labels.host }}"}},
+	})
+	if got := eps[0].Annotations; got["summary"] != "A process in ollama on b was OOM killed" || got["description"] != "? kills" {
+		t.Errorf("first: %v", got)
+	}
+	if got := eps[1].Annotations["summary"]; got != "a warning OOM on c" {
+		t.Errorf("second: %q", got)
+	}
+	if eps[2].Annotations != nil {
+		t.Errorf("no rule: %v", eps[2].Annotations)
+	}
+}

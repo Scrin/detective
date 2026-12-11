@@ -268,7 +268,14 @@ func (n *Notifier) Enrichment(ctx context.Context, f Finding, e Enrichment, seve
 	labels["alertname"], labels["alert"], labels["finding"] = alerts.EnrichmentAlertName, e.Alert, f.Short()
 	labels["severity"] = n.cfg.SeverityLabel(severity)
 	v := f.Verdict
-	desc := description(v)
+	summary, desc := v.Title, description(v)
+	// What the judgement says of this alert leads, when it says something: the rest of the candidate follows.
+	for _, note := range v.Alerts {
+		if note.Alert == e.Alert {
+			summary, desc = note.Text, note.Text+" The whole candidate: "+v.Title+". "+desc
+			break
+		}
+	}
 	if f.Notified {
 		desc = "Detective notified this before the alert, as finding " + f.Short() + ". " + desc
 	}
@@ -278,7 +285,7 @@ func (n *Notifier) Enrichment(ctx context.Context, f Finding, e Enrichment, seve
 	a := alertmanager.Alert{
 		Labels: labels,
 		Annotations: map[string]string{
-			"summary": plain(v.Title, 200), "description": plain(desc, 400), "verdict": v.Verdict, "confidence": v.Confidence,
+			"summary": plain(summary, 200), "description": plain(desc, 400), "verdict": v.Verdict, "confidence": v.Confidence,
 		},
 		StartsAt: e.Start,
 		EndsAt:   now.Add(resendFor),

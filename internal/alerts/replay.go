@@ -2,6 +2,7 @@ package alerts
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -90,7 +91,7 @@ func NewReplay(cfg config.Alerts, mapping inventory.Mapping, episodes []Alert) *
 func (r *Replay) Evaluate(from, to time.Time) (opened, closed []detect.Signal) {
 	for _, a := range r.episodes {
 		if !a.StartsAt.Before(from) && a.StartsAt.Before(to) {
-			opened = append(opened, Signal(r.mapping, Alert{Fingerprint: a.Fingerprint, Labels: a.Labels, StartsAt: a.StartsAt, JoinOnly: a.JoinOnly}))
+			opened = append(opened, Signal(r.mapping, Alert{Fingerprint: a.Fingerprint, Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, JoinOnly: a.JoinOnly}))
 		}
 		if !a.EndsAt.IsZero() && !a.EndsAt.Before(from) && a.EndsAt.Before(to) {
 			closed = append(closed, Signal(r.mapping, a))
@@ -104,10 +105,58 @@ func (r *Replay) Active(at time.Time) []detect.Signal {
 	var out []detect.Signal
 	for _, a := range r.episodes {
 		if a.StartsAt.Before(at) && (a.EndsAt.IsZero() || !a.EndsAt.Before(at)) {
-			out = append(out, Signal(r.mapping, Alert{Fingerprint: a.Fingerprint, Labels: a.Labels, StartsAt: a.StartsAt, JoinOnly: a.JoinOnly}))
+			out = append(out, Signal(r.mapping, Alert{Fingerprint: a.Fingerprint, Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, JoinOnly: a.JoinOnly}))
 		}
 	}
 	return out
+}
+
+// Rule is an alerting rule as the metrics store's rules API gives it: the alerts it fires carry its labels, and its
+// annotations are templates of theirs.
+type Rule struct {
+	Name        string
+	Labels      map[string]string
+	Annotations map[string]string
+}
+
+// templateRE finds Prometheus's template expressions in an annotation: {{ $labels.x }}, {{ .Labels.x }}, and the
+// others, such as {{ $value | humanize }}, which a replay can't render.
+var (
+	templateRE = regexp.MustCompile(`{{-?\s*(.*?)\s*-?}}`)
+	labelRE    = regexp.MustCompile(`^(?:\$labels|\.Labels)\.([A-Za-z_][A-Za-z0-9_]*)$`)
+)
+
+// Annotate gives each episode the annotations of the first rule named as its alert whose labels it carries, rendered
+// with its labels, as Alertmanager would have sent them: ALERTS has labels only. A value the replay can't know, such
+// as the rule's $value, becomes "?".
+func Annotate(episodes []Alert, rules []Rule) {
+	for i := range episodes {
+		a := &episodes[i]
+		for _, r := range rules {
+			if r.Name != a.Name() || !subset(r.Labels, a.Labels) {
+				continue
+			}
+			a.Annotations = map[string]string{}
+			for k, v := range r.Annotations {
+				a.Annotations[k] = templateRE.ReplaceAllStringFunc(v, func(t string) string {
+					if m := labelRE.FindStringSubmatch(templateRE.FindStringSubmatch(t)[1]); m != nil {
+						return a.Labels[m[1]]
+					}
+					return "?"
+				})
+			}
+			break
+		}
+	}
+}
+
+func subset(a, b map[string]string) bool {
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // Len is how many episodes the replay holds.

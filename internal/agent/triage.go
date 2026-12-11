@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,8 +14,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
+	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
@@ -31,7 +34,7 @@ var investigatePrompt string
 const InvestigatePrompt = "investigate/3"
 
 // TriagePrompt names the triage prompt's version. Every finding records it.
-const TriagePrompt = "triage/13"
+const TriagePrompt = "triage/14"
 
 // maxCallsPerRound caps the tool calls run from one answer, and maxToolResult the characters of one result.
 const (
@@ -48,6 +51,15 @@ type Verdict struct {
 	Summary    string   `json:"summary"`
 	Causes     []Cause  `json:"causes"`
 	NextChecks []string `json:"next_checks"`
+	// Alerts say what's behind each alert from the people's own rules among the candidate's signals, one each: what
+	// goes back to them beside it.
+	Alerts []AlertNote `json:"alerts,omitempty"`
+}
+
+// AlertNote is what's behind one alert of the candidate's, by its alertname.
+type AlertNote struct {
+	Alert string `json:"alert"`
+	Text  string `json:"text"`
 }
 
 // Cause is a probable cause and the evidence for it.
@@ -81,13 +93,42 @@ var (
 		}},
 		"next_checks": stringArray,
 	}
-	verdictSchema = map[string]any{
+	verdictRequired = []string{"verdict", "severity", "confidence", "title", "summary", "causes", "next_checks"}
+	verdictSchema   = map[string]any{
 		"type":                 "object",
 		"properties":           verdictProps,
-		"required":             []string{"verdict", "severity", "confidence", "title", "summary", "causes", "next_checks"},
+		"required":             verdictRequired,
+		"additionalProperties": false,
+	}
+	// verdictAlertsSchema is the verdict's for a candidate holding alerts from the people's own rules: with a note for
+	// each. Only those candidates have it, so the others' judgements are asked for as before.
+	verdictAlertsSchema = map[string]any{
+		"type": "object",
+		"properties": func() map[string]any {
+			p := maps.Clone(verdictProps)
+			p["alerts"] = map[string]any{"type": "array", "items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"alert": map[string]any{"type": "string"},
+					"text":  map[string]any{"type": "string"},
+				},
+				"required":             []string{"alert", "text"},
+				"additionalProperties": false,
+			}}
+			return p
+		}(),
+		"required":             append(slices.Clone(verdictRequired), "alerts"),
 		"additionalProperties": false,
 	}
 )
+
+// schemaFor is the verdict's schema for a judgement of c.
+func schemaFor(c correlate.Candidate) map[string]any {
+	if slices.ContainsFunc(c.Signals, func(s detect.Signal) bool { return s.Detector == alerts.DetectorName }) {
+		return verdictAlertsSchema
+	}
+	return verdictSchema
+}
 
 // Case is one triage, recorded so it can be read and replayed: what the model saw, what it said and did, and what
 // the verifier kept.
@@ -180,7 +221,8 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		system += "\nAbout this environment:\n" + t.redact.String(t.card)
 	}
 	native := t.features.Tools == config.ToolsNative && t.tools != nil
-	system += t.toolsPrompt(native, t.rounds)
+	schema := schemaFor(c)
+	system += t.toolsPrompt(native, t.rounds, schema)
 	cs.Transcript = []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: "The candidate: " + t.redact.String(c.Title) + "\n\nThe evidence:\n\n" + p.String()},
@@ -193,7 +235,7 @@ func (t *Triager) Triage(ctx context.Context, c correlate.Candidate, p *Pack, ma
 		log.DebugContext(ctx, "triage started", "candidate", c.ID, "evidence", len(p.Items), "evidence_kinds", kinds,
 			"evidence_bytes", len(p.String()), "native_tools", native)
 	}
-	v, ending, err := t.converse(ctx, cs, native)
+	v, ending, err := t.converse(ctx, cs, native, schema)
 	if err != nil {
 		cs.Error = err.Error()
 		t.ended(ctx, cs, EndingFailed)
@@ -232,7 +274,7 @@ func (t *Triager) verify(ctx context.Context, cs *Case, v *Verdict, p *Pack, c c
 	if problems := check(v); len(problems) > 0 {
 		cs.Problems = append(cs.Problems, problems...)
 		span.AddEvent("repair asked", trace.WithAttributes(tracing.Problems.StringSlice(problems)))
-		v, err = t.repair(ctx, cs, problems)
+		v, err = t.repair(ctx, cs, problems, schemaFor(c))
 		if err != nil {
 			return false, err
 		}
@@ -273,7 +315,7 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 		system += "\nAbout this environment:\n" + t.redact.String(t.card)
 	}
 	native := t.features.Tools == config.ToolsNative && t.tools != nil
-	system += t.toolsPrompt(native, rounds)
+	system += t.toolsPrompt(native, rounds, verdictSchema)
 	cs.Transcript = []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: "The question: " + t.redact.String(question) + "\n\nWhat Detective knows:\n\n" + p.String()},
@@ -281,11 +323,11 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 	saved := t.rounds
 	t.rounds = rounds
 	defer func() { t.rounds = saved }()
-	v, _, err := t.converse(ctx, cs, native)
+	v, _, err := t.converse(ctx, cs, native, verdictSchema)
 	if err == nil {
 		if problems := check(v); len(problems) > 0 {
 			cs.Problems = append(cs.Problems, problems...)
-			v, err = t.repair(ctx, cs, problems)
+			v, err = t.repair(ctx, cs, problems, verdictSchema)
 		}
 	}
 	if err != nil {
@@ -306,7 +348,7 @@ func (t *Triager) Investigate(ctx context.Context, question string, p *Pack, rou
 
 // converse runs the tool rounds and returns the model's verdict, and how the conversation ended: with the verdict in
 // the model's own answer, or asked for after an answer that wasn't one or after the rounds ran out.
-func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict, string, error) {
+func (t *Triager) converse(ctx context.Context, cs *Case, native bool, schema map[string]any) (*Verdict, string, error) {
 	ending := EndingAnswered // without tool rounds, the one answer is the model's own
 	ask := "Give your judgement now."
 	for round := 0; round < t.rounds && t.tools != nil; round++ {
@@ -366,7 +408,7 @@ func (t *Triager) converse(ctx context.Context, cs *Case, native bool) (*Verdict
 		Messages: append(cs.Transcript, llm.Message{Role: "user", Content: ask}),
 	}
 	var v Verdict
-	if err := answer(ctx, t.llm, t.features, req, "verdict", verdictSchema, &v, &cs.Usage); err != nil {
+	if err := answer(ctx, t.llm, t.features, req, "verdict", schema, &v, &cs.Usage); err != nil {
 		return nil, "", err
 	}
 	raw, _ := json.Marshal(v)
@@ -431,7 +473,7 @@ func (t *Triager) run(ctx context.Context, cs *Case, call llm.ToolCall) (answer 
 }
 
 // repair asks once for an answer without the problems found.
-func (t *Triager) repair(ctx context.Context, cs *Case, problems []string) (*Verdict, error) {
+func (t *Triager) repair(ctx context.Context, cs *Case, problems []string, schema map[string]any) (*Verdict, error) {
 	// The transcript ends with the answer being repaired.
 	req := llm.Request{
 		Model: t.model, Extra: t.extra, Purpose: purpose(cs),
@@ -439,7 +481,7 @@ func (t *Triager) repair(ctx context.Context, cs *Case, problems []string) (*Ver
 			llm.Message{Role: "user", Content: "Your answer has problems:\n- " + strings.Join(problems, "\n- ") + "\nGive the corrected answer."}),
 	}
 	var fixed Verdict
-	if err := answer(ctx, t.llm, t.features, req, "verdict", verdictSchema, &fixed, &cs.Usage); err != nil {
+	if err := answer(ctx, t.llm, t.features, req, "verdict", schema, &fixed, &cs.Usage); err != nil {
 		return nil, err
 	}
 	if problems := check(&fixed); len(problems) > 0 {
@@ -453,11 +495,11 @@ func (t *Triager) repair(ctx context.Context, cs *Case, problems []string) (*Ver
 
 // toolsPrompt is what the system prompt gains when the model has tool rounds: without native tool calling, how to
 // call the tools; and the verdict's form, so the answer that ends the rounds can be the verdict itself.
-func (t *Triager) toolsPrompt(native bool, rounds int) string {
+func (t *Triager) toolsPrompt(native bool, rounds int, schema map[string]any) string {
 	if t.tools == nil || rounds <= 0 {
 		return ""
 	}
-	s := "\n" + promptVerdict
+	s := "\n" + promptVerdict(schema)
 	if !native {
 		s = "\n" + promptTools(t.tools.Definitions()) + s
 	}
@@ -466,11 +508,11 @@ func (t *Triager) toolsPrompt(native bool, rounds int) string {
 
 // promptVerdict tells the model the verdict's form from the start. Without it, a model with native tools ends its
 // rounds in prose, which has to be asked for again in the form: a request more for every triage.
-var promptVerdict = func() string {
-	schema, _ := json.Marshal(verdictSchema)
+func promptVerdict(schema map[string]any) string {
+	b, _ := json.Marshal(schema)
 	return "When you have judged, stop calling tools and answer with only your verdict: one JSON object and nothing " +
-		"else, matching this JSON schema:\n" + string(schema) + "\n"
-}()
+		"else, matching this JSON schema:\n" + string(b) + "\n"
+}
 
 // promptTools describes the tools for an endpoint without native tool calling.
 func promptTools(defs []llm.Tool) string {

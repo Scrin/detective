@@ -48,7 +48,11 @@ links. Detective never silences, changes or answers for the alert itself. It's o
 
 Before turning it on, `detective backtest -alerts` replays the alerts your rules fired over the last week, from the
 metrics store's `ALERTS` series, and shows which candidates they would have joined or opened; with `-triage N`, what
-their enrichments would have said ([Tuning](tuning.md#what-it-would-have-found-detective-backtest)).
+their enrichments would have said ([Tuning](tuning.md#what-it-would-have-found-detective-backtest)). `ALERTS` has
+labels only, so the replay gives each alert the annotations of its rule, read from the metrics store's rules API and
+filled in with the alert's labels, as Alertmanager would have sent them; what only the rule's evaluation knew, such as
+`$value`, shows as `?`. Each candidate holding alerts is judged when the live loop would have made the judgement that
+saw them all: the settle after the last of them joined, as a judgement again.
 
 Without an LLM, alerts still open and join candidates, which the web UI and the API show, untriaged.
 
@@ -64,15 +68,16 @@ Without an LLM, alerts still open and join candidates, which the web UI and the 
   series' would (the `alerts` source of [`entities.sources`](configuration.md#entities), by default the metrics
   source's labels, then the log source's the metrics source lacks). An alert whose labels name no entity, such as one
   whose rule sums them away, is its `alertname`'s: it opens a candidate of its own, or joins one of the same alert.
-  The signal's summary is the alert's `summary` or `description` annotation.
+  The signal's summary is the alert's `summary` and `description` annotations (or `message`), up to 400 characters.
 - **When:** an evaluation runs [`detect.lag`](configuration.md#detect) behind the clock, so an alert's signal goes out
   at the first evaluation that reaches its start: about a minute after Alertmanager sends it, besides its
   `group_wait`.
 - **At most [`alerts.max_per_day`](configuration.md#alerts) a day** (20 by default, over the last 24 hours) open
   candidates of their own. Beyond it, an alert's signal only joins the candidates open on its entity, so an alert storm
   can't run up the LLM's bill.
-- **What triage sees:** the alert's labels and annotations, in the evidence pack's alerts and among the candidate's
-  signals, redacted as everything sent to the LLM is ([Redaction](redaction.md)).
+- **What triage sees:** the alert's labels and annotations, in the evidence pack's alerts and first among the
+  candidate's signals, redacted as everything sent to the LLM is ([Redaction](redaction.md)). The verdict says what's
+  behind each alert in a note of its own ([Triage](triage.md)), which is what the enrichment leads with.
 
 ## The enrichment
 
@@ -82,8 +87,9 @@ candidate's judgement.
 - **Labels:** the labels the rule's alerts on the candidate share, but `alertname` and `severity`; `alert`, the rule's
   name; `finding`, the short ID; `severity`, from [`alerts.enrichment.severity`](configuration.md#alerts) (`info` by
   default, mapped as `notify.alertmanager.severity_labels` says); and `notify.alertmanager.extra_labels`.
-- **Annotations:** the verdict's title as `summary`; its summary and probable cause as `description`; `verdict` and
-  `confidence`; `explore_url` and, with `server.external_url`, `finding_url`, also its `generatorURL`.
+- **Annotations:** what the judgement says is behind this alert as `summary`, or the verdict's title when it says
+  nothing of it; as `description`, that note, then the whole candidate's title, summary and probable cause;
+  `verdict` and `confidence`; `explore_url` and, with `server.external_url`, `finding_url`, also its `generatorURL`.
 - **When:** from the first judgement that saw all the rule's alerts on the candidate. An alert that joins a candidate
   already judged has it judged again after the usual three minutes' settle, not the half hour judging again otherwise
   waits; a candidate with no judgement left sends its last one, whose description says it was made before the alerts
@@ -111,7 +117,8 @@ route:
       group_by: [alert, service]
 ```
 
-A finding's page lists its candidate's alerts and what became of their enrichments.
+A finding's page lists its candidate's alerts, what its judgement says is behind each, and what became of their
+enrichments.
 
 ## When an alert ends
 

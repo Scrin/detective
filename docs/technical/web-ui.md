@@ -9,8 +9,8 @@ default; `server.web_ui: true` turns it on.
 
 - **Findings:** a list of what's new, each finding with its verdict, the evidence its causes cite, what the verifier
   changed, the signals, the model's tool calls, what each judgement cost, and buttons for feedback; with
-  [`alerts`](alerts.md), the alerts that joined its candidate and what became of the judgement sent beside them. Keyboard shortcuts
-  cover the whole review.
+  [`alerts`](alerts.md), the alerts that joined its candidate, what its judgement says is behind each, and what became
+  of the judgement sent beside them. Keyboard shortcuts cover the whole review.
 - **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
   triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
 - **Overview:** what Detective found over a period and how well it judged it:

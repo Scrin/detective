@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
@@ -46,8 +47,11 @@ type replayed struct {
 }
 
 // replayTriage triages up to n of the backtest's candidates as each looked when the live loop would have triaged it.
+// when, if set, gives a candidate's judgement time and the again item, as for one judged again after alerts joined it;
+// a zero time is the first triage's.
 func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
 	split func(name, label string) (string, bool), cands []correlate.Candidate, n int, progress io.Writer,
+	when func(correlate.Candidate) (time.Time, *agent.Again),
 ) ([]replayed, error) {
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
@@ -59,7 +63,13 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	picked := pick(cands, n)
 	var out []replayed
 	for i, c := range picked {
-		r := rp.triage(ctx, c, cands)
+		var r replayed
+		if when != nil {
+			at, again := when(c)
+			r = rp.triageAt(ctx, c, cands, at, again)
+		} else {
+			r = rp.triage(ctx, c, cands)
+		}
 		out = append(out, r)
 		verdict := r.Error
 		if r.Finding != nil {
@@ -72,6 +82,36 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 		fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", i+1, len(picked), r.Took.Round(time.Second), calls, verdict)
 	}
 	return out, nil
+}
+
+// afterAlerts is when the live loop would have made the judgement that saw all of c's alerts, which is where their
+// enrichment comes from: its first triage when they were in it by then; otherwise the settle after the last of them
+// started, judged again with the signals that joined since the first triage.
+func afterAlerts(c correlate.Candidate) (time.Time, *agent.Again) {
+	first := c.Start.Add(replaySettle)
+	if !c.End.IsZero() && c.End.Before(first) {
+		first = c.End
+	}
+	var last time.Time
+	for _, s := range c.Signals {
+		if s.Detector == alerts.DetectorName && s.Start.After(last) {
+			last = s.Start
+		}
+	}
+	at := last.Add(replaySettle)
+	if !c.End.IsZero() && c.End.Before(at) {
+		at = c.End
+	}
+	if !at.After(first) || last.Before(first) {
+		return time.Time{}, nil
+	}
+	again := &agent.Again{Since: first}
+	for _, s := range c.Signals {
+		if s.Start.After(first) && !s.Start.After(at) {
+			again.Added = append(again.Added, s.ID)
+		}
+	}
+	return at, again
 }
 
 // replayer triages candidates of the past as each looked when the live loop would have triaged it: only the signals
@@ -306,6 +346,9 @@ func writeReplay(w io.Writer, rs []replayed, loc *time.Location) error {
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", r.Finding.Start.In(loc).Format("01-02 15:04"), v.Verdict, v.Severity, v.Confidence, mark,
 			strings.ReplaceAll(line, "\n", " "))
+		for _, n := range v.Alerts {
+			fmt.Fprintf(tw, "  \t\t\t\t\t↳ %s: %s\n", n.Alert, strings.ReplaceAll(n.Text, "\n", " "))
+		}
 	}
 	return tw.Flush()
 }

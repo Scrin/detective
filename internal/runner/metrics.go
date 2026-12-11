@@ -78,6 +78,7 @@ type metrics struct {
 	verifierAdded    *prometheus.CounterVec
 	verifierLowered  *prometheus.CounterVec
 	verifierRaised   *prometheus.CounterVec
+	verifierNotes    *prometheus.CounterVec
 	judgements       *prometheus.CounterVec
 	notifyDecisions  *prometheus.CounterVec
 	enrichments      *prometheus.CounterVec
@@ -212,6 +213,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_verifier_severity_raised_total",
 			Help: "Severities the verifier raised, by reason: fault (an anomaly below warning with a signature hit that's a failure in itself).",
 		}, []string{"reason"}),
+		verifierNotes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_verifier_alert_notes_total",
+			Help: "Notes on alerts the verifier checked, by outcome: kept, or dropped (on an alert the candidate doesn't hold, or a second on one).",
+		}, []string{"outcome"}),
 		judgements: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_judgements_total",
 			Help: "Judgements of candidates, by kind (first: its first triage; again: judged again after signals joined; untriaged: critical without the LLM), triage prompt (none without the LLM), verdict and whether they'd notify.",
@@ -398,6 +403,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.verifierAdded)
 	f(m.verifierLowered)
 	f(m.verifierRaised)
+	f(m.verifierNotes)
 	f(m.judgements)
 	f(m.notifyDecisions)
 	f(m.enrichments)
@@ -523,6 +529,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.verifierAdded, []string{"quote", "time", "number"})
 	zeroCounters(m.verifierLowered, []string{agent.LoweredNotAnomaly, agent.LoweredNotDeterministic, agent.LoweredLLMCap, agent.LoweredUntrusted})
 	zeroCounters(m.verifierRaised, []string{agent.RaisedFault})
+	zeroCounters(m.verifierNotes, []string{"kept", "dropped"})
 
 	// The verdicts and severities a finding can have: an expected or inconclusive one is info, an untriaged one
 	// critical; and only an anomaly can notify.
@@ -589,6 +596,8 @@ func (m *metrics) Verified(v agent.Verification) {
 	for _, r := range v.Raised {
 		m.verifierRaised.WithLabelValues(r).Inc()
 	}
+	m.verifierNotes.WithLabelValues("kept").Add(float64(v.AlertNotes))
+	m.verifierNotes.WithLabelValues("dropped").Add(float64(v.AlertNotesDropped))
 }
 
 // loggedLine counts a line Detective logged. It's the logging controller's LineCounter.

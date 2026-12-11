@@ -18,9 +18,13 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
   mistaken for a problem.
 
-An [alert](alerts.md) Alertmanager sent is one of the candidate's signals: the prompt says the people know it fired
-and need what's behind it, as the judgement goes back to them beside the alert, and that an alert about something
-harmless or explained is `expected`.
+An [alert](alerts.md) Alertmanager sent is one of the candidate's signals, first among them in the pack, so a big
+candidate's never leaves it out, with a note naming the alerts to answer. The prompt says the people know it fired
+and need what's behind it, and that an alert about something harmless or explained is `expected`. A candidate holding
+alerts is asked for one thing more in its verdict, `alerts`: for each alert, by its `alertname`, one or two sentences
+of what's behind it in the alert's own terms. That note is what goes back beside the alert, as the
+[enrichment](alerts.md#the-enrichment)'s summary, so an alert that joined a bigger candidate is answered about itself,
+not with the whole candidate's story. Candidates without alerts are asked for their verdict as before.
 
 Other clients' load on those backends isn't in the pack. When one is suddenly busy or refusing queries, the prompt
 has the model check whether someone queried it heavily then: Grafana logs each query it passes on, with its time
@@ -32,14 +36,15 @@ queries, never for failed writes, storage errors or crashes.
 
 It may make a few read-only queries (the metrics that exist and their labels, PromQL, a scope's logs as templates,
 traces, alerts), at most [`llm.max_tool_rounds`](configuration.md#llm) rounds of them, then gives a verdict:
-`anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, and next checks.
+`anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, next checks, and a note on each
+alert among the signals.
 
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the
 schema.
 
-The prompt has a version, such as `triage/13`; every finding records the one that judged it, the overview compares
+The prompt has a version, such as `triage/14`; every finding records the one that judged it, the overview compares
 them, and [`detective eval`](tuning.md#comparing-models-and-prompts) tries a new one against the labelled findings
 before it goes live.
 

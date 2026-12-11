@@ -136,6 +136,40 @@ func TestBuildAgain(t *testing.T) {
 	}
 }
 
+// TestAlertsLead: the alerts from the people's own rules come first among the signals, before the primary one, so the
+// judgement goes back beside them about them, and the pack's limit never leaves them out.
+func TestAlertsLead(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "b.example.com"}}
+	c := correlate.Candidate{ID: "c", Start: t0}
+	for i := range 14 {
+		c.Signals = append(c.Signals, detect.Signal{
+			ID: "cpu" + string(rune('a'+i)), Detector: "deviation", Entity: host, Start: t0.Add(time.Duration(i) * time.Minute), Summary: "cpu up",
+		})
+	}
+	c.Signals[0].Detector, c.Signals[0].Summary = "signature", "the OOM killer ended ollama"
+	oom := detect.Signal{
+		ID: "alert/ContainerOOMKilled/x", Detector: "alert", Name: "ContainerOOMKilled", Entity: host, Start: t0.Add(time.Hour),
+		Summary: "the alert ContainerOOMKilled is firing",
+	}
+	c.Signals = append(c.Signals, oom)
+	p := b.Build(t.Context(), c, nil, t0.Add(2*time.Hour))
+	var signals []string
+	for _, it := range p.Items {
+		if it.Kind == "signal" {
+			signals = append(signals, it.Title)
+		}
+	}
+	if len(signals) < 2 || signals[0] != oom.Summary || signals[1] != "the OOM killer ended ollama" {
+		t.Errorf("signals %v: want the alert, then the primary one", signals)
+	}
+}
+
 // TestAlertsUnreadable says so when no Alertmanager answered, rather than leave the alerts out, which reads as none.
 func TestAlertsUnreadable(t *testing.T) {
 	t0 := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)

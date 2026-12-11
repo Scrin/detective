@@ -35,7 +35,7 @@ func (t *Triager) Rejudge(ctx context.Context, stored *Case, c correlate.Candida
 		Messages: append(cs.Transcript, llm.Message{Role: "user", Content: "Give your judgement now."}),
 	}
 	var v Verdict
-	if err := answer(ctx, t.llm, t.features, req, "verdict", verdictSchema, &v, &cs.Usage); err != nil {
+	if err := answer(ctx, t.llm, t.features, req, "verdict", schemaFor(c), &v, &cs.Usage); err != nil {
 		cs.Error = err.Error()
 		return cs, err
 	}

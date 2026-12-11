@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type { Case, Cause, Detail, Enrichment, Evidence, Feedback, Finding, Message } from '../api/types'
+import type { AlertNote, Case, Cause, Detail, Enrichment, Evidence, Feedback, Finding, Message } from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -233,7 +233,9 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
         <aside className="space-y-5 lg:sticky lg:top-16 lg:self-start">
           <FeedbackPanel finding={f} tz={tz} onNext={goNext} hasNext={!!next} shadow={settings.data?.shadow ?? true} />
           {detail.earlier.length > 0 && <Judgements detail={detail} tz={tz} />}
-          {(f.enrichments?.length ?? 0) > 0 && <Enrichments enrichments={f.enrichments!} tz={tz} />}
+          {(f.enrichments?.length ?? 0) > 0 && (
+            <Enrichments enrichments={f.enrichments!} notes={f.verdict.alerts} judgement={f.judgement ?? 1} tz={tz} />
+          )}
           <Panel title="Facts">
             <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
               <dt className="text-zinc-500">Started</dt>
@@ -401,24 +403,41 @@ const meanings: Record<Feedback, string> = {
     'Something real happened, but the explanation is wrong. Say in the note what really caused it, if you know.',
 }
 
-/** The alerts that joined the candidate, by rule, and what was sent beside them. Their labels come from the rules. */
-function Enrichments({ enrichments, tz }: { enrichments: Enrichment[]; tz: string }) {
+/**
+ * The alerts that joined the candidate, by rule, and what was sent beside them: their labels come from the rules, and
+ * what's behind each from this judgement, when it's the one sent. The note is the LLM's text, shown as text.
+ */
+function Enrichments({
+  enrichments,
+  notes,
+  judgement,
+  tz,
+}: {
+  enrichments: Enrichment[]
+  notes: AlertNote[] | undefined
+  judgement: number
+  tz: string
+}) {
   return (
     <Panel title="Alerts">
       <ul className="space-y-3 text-xs">
-        {enrichments.map((e) => (
-          <li key={e.alert}>
-            <p className="font-mono text-sm text-zinc-200">{e.alert}</p>
-            <div className="mt-1 flex flex-wrap gap-1">
-              {Object.entries(e.labels)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([k, v]) => (
-                  <Pair key={k}>{`${k}=${v}`}</Pair>
-                ))}
-            </div>
-            <p className="mt-1 text-zinc-400">{enrichmentStatus(e, tz)}</p>
-          </li>
-        ))}
+        {enrichments.map((e) => {
+          const note = e.judgement === judgement ? notes?.find((n) => n.alert === e.alert) : undefined
+          return (
+            <li key={e.alert}>
+              <p className="font-mono text-sm text-zinc-200">{e.alert}</p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {Object.entries(e.labels)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([k, v]) => (
+                    <Pair key={k}>{`${k}=${v}`}</Pair>
+                  ))}
+              </div>
+              {note && <p className="mt-1.5 text-zinc-300">{note.text}</p>}
+              <p className="mt-1 text-zinc-400">{enrichmentStatus(e, tz)}</p>
+            </li>
+          )
+        })}
       </ul>
     </Panel>
   )

@@ -20,10 +20,16 @@
           "quotes": null
         }
       ],
-      "next_checks": null
+      "next_checks": null,
+      "alerts": [
+        {
+          "alert": "DiskAlmostFull",
+          "text": "The nightly backup wrote its dumps to /var, taking it past 95% within the hour; the alert ended when they were moved."
+        }
+      ]
     },
     "model": "example-model",
-    "prompt": "triage/12",
+    "prompt": "triage/14",
     "judgement": 1,
     "judged_at": "2026-12-11T09:08:00Z",
     "signals": [
@@ -53,7 +59,7 @@
   "case": {
     "candidate": "saturation/node_disk_space/host=db1.example.com@1796979600",
     "model": "example-model",
-    "prompt": "triage/12",
+    "prompt": "triage/14",
     "pack": null,
     "transcript": null,
     "verdict": {
@@ -69,7 +75,13 @@
           "quotes": null
         }
       ],
-      "next_checks": null
+      "next_checks": null,
+      "alerts": [
+        {
+          "alert": "DiskAlmostFull",
+          "text": "The nightly backup wrote its dumps to /var, taking it past 95% within the hour; the alert ended when they were moved."
+        }
+      ]
     },
     "tool_calls": 0,
     "usage": {

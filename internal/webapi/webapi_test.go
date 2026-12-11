@@ -446,8 +446,8 @@ func TestAPI(t *testing.T) {
 	}
 }
 
-// TestEnrichedFinding: a finding whose candidate an alert joined carries the enrichment sent beside the alert; the
-// web UI's finding page shows it from finding-alert.json.
+// TestEnrichedFinding: a finding whose candidate an alert joined carries the enrichment sent beside the alert, and
+// its verdict what's behind the alert; the web UI's finding page shows them from finding-alert.json.
 func TestEnrichedFinding(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, pgtest.Store(t), "test")
@@ -475,10 +475,13 @@ func TestEnrichedFinding(t *testing.T) {
 			},
 		},
 	}
-	cs := &agent.Case{Candidate: c.ID, Model: "example-model", Prompt: "triage/12", Verdict: &agent.Verdict{
+	cs := &agent.Case{Candidate: c.ID, Model: "example-model", Prompt: "triage/14", Verdict: &agent.Verdict{
 		Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "/var on db1.example.com filled with database backups",
 		Summary: "The nightly backup wrote to /var instead of the backup volume, so the disk filled within the hour.",
 		Causes:  []agent.Cause{{Text: "The backup job's target moved to /var with yesterday's change."}},
+		Alerts: []agent.AlertNote{{
+			Alert: "DiskAlmostFull", Text: "The nightly backup wrote its dumps to /var, taking it past 95% within the hour; the alert ended when they were moved.",
+		}},
 	}}
 	f := finding.New(c, cs)
 	f.Judgement, f.JudgedAt, f.Signals = 1, t0.Add(8*time.Minute), finding.SignalIDs(c)

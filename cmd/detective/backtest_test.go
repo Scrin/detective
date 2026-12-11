@@ -35,3 +35,29 @@ func TestAlertsIn(t *testing.T) {
 		t.Errorf("only joining, nothing to join: %+v", got[2])
 	}
 }
+
+// TestAfterAlerts: a candidate whose alerts were in it by its first triage is judged then; one an alert joined later
+// is judged the settle after the last alert started, as the live loop judges it again, with the signals added since.
+func TestAfterAlerts(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	mem := detect.Signal{ID: "mem", Detector: "deviation", Start: t0}
+	cpu := detect.Signal{ID: "cpu", Detector: "deviation", Start: t0.Add(2 * time.Minute)}
+	early := detect.Signal{ID: "alert/A/a", Detector: "alert", Name: "A", Start: t0.Add(time.Minute)}
+	late := detect.Signal{ID: "alert/B/b", Detector: "alert", Name: "B", Start: t0.Add(40 * time.Minute)}
+	disk := detect.Signal{ID: "disk", Detector: "deviation", Start: t0.Add(41 * time.Minute)}
+
+	if at, again := afterAlerts(correlate.Candidate{Start: t0, Signals: []detect.Signal{mem, early, cpu}}); !at.IsZero() || again != nil {
+		t.Errorf("alerts in by the first triage: %v %v", at, again)
+	}
+	at, again := afterAlerts(correlate.Candidate{Start: t0, Signals: []detect.Signal{mem, early, cpu, late, disk}})
+	if want := t0.Add(43 * time.Minute); !at.Equal(want) || again == nil {
+		t.Fatalf("an alert joining later: %v %v, want %v", at, again, want)
+	}
+	if !again.Since.Equal(t0.Add(replaySettle)) || !slices.Equal(again.Added, []string{"alert/B/b", "disk"}) {
+		t.Errorf("again: %+v", again)
+	}
+	ended := correlate.Candidate{Start: t0, End: t0.Add(41 * time.Minute), Signals: []detect.Signal{mem, late}}
+	if at, _ := afterAlerts(ended); !at.Equal(ended.End) {
+		t.Errorf("ended before the settle: %v", at)
+	}
+}

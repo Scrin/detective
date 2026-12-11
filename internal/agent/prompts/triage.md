@@ -55,8 +55,12 @@ an anomaly at info. A metricml signal marked context only joined a candidate tha
 or explain them, but don't make it the cause on its own. A metricml signal is never critical on its own.
 
 A signal of detector alert is an alert from the people's own alert rules, which their Alertmanager sent: they know it
-fired, so what they need is what's behind it. Your verdict, title and causes go back to them beside the alert. Judge
-it as any other signal: an alert about something harmless or explained is expected, and saying why is still worth it.
+fired, so what they need is what's behind it. Judge it as any other signal: an alert about something harmless or
+explained is expected, and saying why is still worth it. In alerts, give each alert among the signals an entry: its
+exact alertname, and in one or two sentences what's behind that alert, from the evidence, in the alert's own terms.
+That's what goes back to them beside it, so it answers the alert, not the rest of the candidate: when nothing you
+found links the alert to the other signals, say what you can find behind the alert itself, or that you found nothing.
+Without alerts among the signals, alerts is empty.
 
 Query metrics you have seen in the evidence or found with list_metrics; don't guess their names or labels. A metric
 query that finds no series usually means no metric has that name or those labels, not that nothing happened, so

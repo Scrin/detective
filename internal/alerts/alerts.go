@@ -411,8 +411,8 @@ func cmpTime(a, b time.Time, tie int) int {
 	return tie
 }
 
-// summaryMax is the most characters of an alert's own summary a signal's summary carries.
-const summaryMax = 200
+// summaryMax is the most characters of an alert's own summary and description a signal's summary carries.
+const summaryMax = 400
 
 // signal is the signal of a; see Signal.
 func (in *Intake) signal(a Alert) detect.Signal { return Signal(in.mapping, a) }
@@ -425,22 +425,19 @@ func Signal(mapping inventory.Mapping, a Alert) detect.Signal {
 		ent.Workload = inventory.Ref{Label: "alertname", Value: a.Name()}
 	}
 	text := "the alert " + a.Name() + " is firing"
-	if d := cmpOr(a.Annotations["summary"], a.Annotations["description"], a.Annotations["message"]); d != "" {
-		text += ": " + oneLine(d, summaryMax)
+	var said []string
+	for _, k := range []string{"summary", "description", "message"} {
+		if d := strings.TrimSpace(a.Annotations[k]); d != "" && !slices.Contains(said, d) {
+			said = append(said, d)
+		}
+	}
+	if len(said) > 0 {
+		text += ": " + oneLine(strings.Join(said, " — "), summaryMax)
 	}
 	return detect.Signal{
 		ID: DetectorName + "/" + a.Name() + "/" + a.Fingerprint, Detector: DetectorName, Name: a.Name(), Entity: ent,
 		Labels: maps.Clone(a.Labels), Start: a.StartsAt, End: a.EndsAt, Summary: text, JoinOnly: a.JoinOnly,
 	}
-}
-
-func cmpOr(ss ...string) string {
-	for _, s := range ss {
-		if s = strings.TrimSpace(s); s != "" {
-			return s
-		}
-	}
-	return ""
 }
 
 // oneLine is s on one line, at most n characters.
