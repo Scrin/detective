@@ -63,6 +63,8 @@ type Config struct {
 	Tracing *Tracing `yaml:"tracing"`
 	// MetricML learns models of metric series and raises signals when they stop behaving as they have lately.
 	MetricML MetricML `yaml:"metricml"`
+	// Alerts takes the firing alerts Alertmanager sends to the webhook as signals, to investigate.
+	Alerts Alerts `yaml:"alerts"`
 	// Suppress are the suppression rules: candidates people have judged not worth their attention again.
 	Suppress []Suppress `yaml:"suppress"`
 
@@ -427,6 +429,9 @@ type Server struct {
 	// other path refuses it. So a Prometheus that pushes to the learned models needn't hold the credential that reads
 	// findings, gives feedback and changes log levels. Without Auth, the other paths stay as open as before.
 	PushAuth *ServerAuth `yaml:"push_auth"`
+	// AlertsAuth is a credential that can only send alerts: Alertmanager's webhook, POST /api/alertmanager, takes it,
+	// or Auth's, and every other path refuses it. Without Auth, the other paths stay as open as before.
+	AlertsAuth *ServerAuth `yaml:"alerts_auth"`
 	// WebUI serves the web UI on every path outside /api, /metrics and /healthz, with the same auth as /api.
 	// Browsers prompt for Basic auth and offer client certificates, but can't send a Bearer token.
 	WebUI bool `yaml:"web_ui"`
@@ -502,6 +507,28 @@ func (s Server) PushAccess() string {
 		"on a trusted network or behind a reverse proxy that authenticates Prometheus"
 }
 
+// AlertsAccess says how Alertmanager's webhook, POST /api/alertmanager, is protected, for the startup log and
+// `detective check`.
+func (s Server) AlertsAccess() string {
+	certs := s.TLS != nil && s.TLS.ClientCAFile != ""
+	switch {
+	case s.AlertsAuth != nil && certs:
+		return "client certificates and server.alerts_auth's credential, which can only send alerts"
+	case s.AlertsAuth != nil:
+		return "server.alerts_auth's credential, which can only send alerts"
+	case s.Auth != nil && certs:
+		return "client certificates and server.auth's credential, the same one that reads findings and gives feedback; " +
+			"server.alerts_auth gives Alertmanager a credential of its own"
+	case s.Auth != nil:
+		return "server.auth's credential, the same one that reads findings and gives feedback; server.alerts_auth gives " +
+			"Alertmanager a credential of its own"
+	case certs:
+		return "client certificates"
+	}
+	return "no auth of its own: anyone who reaches it can send alerts, which Detective investigates with the LLM, so keep " +
+		"it on a trusted network or behind a reverse proxy that authenticates Alertmanager"
+}
+
 // AuthMetrics reports whether /metrics needs the credential.
 func (s Server) AuthMetrics() bool { return s.Auth != nil && (s.MetricsAuth == nil || *s.MetricsAuth) }
 
@@ -513,6 +540,9 @@ func (s Server) validate() error {
 		return err
 	}
 	if err := s.PushAuth.validate("push_auth"); err != nil {
+		return err
+	}
+	if err := s.AlertsAuth.validate("alerts_auth"); err != nil {
 		return err
 	}
 	if s.ExternalURL != "" {
@@ -558,6 +588,7 @@ func (s *Server) setDirectory(dir string) {
 	}
 	s.Auth.setDirectory(dir)
 	s.PushAuth.setDirectory(dir)
+	s.AlertsAuth.setDirectory(dir)
 }
 
 // setDirectory makes the credential's file relative to dir, the configuration's. A nil one is left alone.
@@ -591,6 +622,7 @@ func Default() Config {
 		},
 		Log:      Log{Level: "info", Format: "json", SummaryEvery: model.Duration(time.Hour)},
 		MetricML: DefaultMetricML(),
+		Alerts:   DefaultAlerts(),
 	}
 }
 
@@ -722,6 +754,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.PushAuth != nil && !c.MetricML.Enabled {
 		add("server.push_auth", errors.New("only pushes to the learned models take it, and metricml.enabled is off"))
+	}
+	add("alerts", c.Alerts.validate())
+	if c.Server.AlertsAuth != nil && !c.Alerts.Enabled {
+		add("server.alerts_auth", errAlertsAuthOff)
 	}
 	return errors.Join(errs...)
 }

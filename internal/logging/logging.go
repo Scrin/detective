@@ -68,10 +68,11 @@ const (
 	Store     = "store"
 	Tracing   = "tracing"
 	MetricML  = "metricml"
+	Alerts    = "alerts"
 )
 
 // Components lists every component.
-var Components = []string{Runner, Detect, Intake, Correlate, Triage, Classify, LLM, Query, Notify, Annotate, Server, Store, Tracing, MetricML}
+var Components = []string{Runner, Detect, Intake, Correlate, Triage, Classify, LLM, Query, Notify, Annotate, Server, Store, Tracing, MetricML, Alerts}
 
 // Levels is a level for everything, and levels for single components that override it.
 type Levels struct {

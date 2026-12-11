@@ -23,6 +23,9 @@ type Checker struct {
 	clock clock.Clock
 	// Getenv reads the OTEL_* variables, which configure tracing without a tracing section; nil is os.Getenv.
 	Getenv func(string) string
+	// storeRead is whether the store's check read it, and alertHeard when it last heard of an alert from the webhook.
+	storeRead  bool
+	alertHeard time.Time
 }
 
 func (c *Checker) getenv() func(string) string {
@@ -85,6 +88,9 @@ func (c *Checker) Run(ctx context.Context) *report.Report {
 	if c.cfg.MetricML.Enabled {
 		rep.Sections = append(rep.Sections, push(c.cfg.Server))
 	}
+	if c.cfg.Alerts.Enabled {
+		rep.Sections = append(rep.Sections, c.alertsWebhook())
+	}
 	if res := c.suppressRules(); res != nil {
 		rep.Sections = append(rep.Sections, res)
 	}
@@ -101,6 +107,25 @@ func webUI(s config.Server) *report.Section {
 		it.Hint = "use server.auth.basic_auth or client certificates, or put an authenticating reverse proxy in front that adds the token"
 	}
 	res.Add(it)
+	return res
+}
+
+// alertsWebhook reports how Alertmanager's webhook is protected, and when the store last heard of an alert from it.
+// Like the web UI's, it isn't counted as a connection.
+func (c *Checker) alertsWebhook() *report.Section {
+	res := &report.Section{Name: "alerts", Uncounted: true}
+	res.Add(report.Item{Name: "access", Status: report.OK, Detail: c.cfg.Server.AlertsAccess()})
+	heard := report.Item{Name: "received", Status: report.Info}
+	switch {
+	case !c.storeRead:
+		heard.Detail = "unknown: the store couldn't be read"
+	case c.alertHeard.IsZero():
+		heard.Detail = "no alert yet"
+		heard.Hint = "send alerts to it from Alertmanager: a receiver with a webhook_config to /api/alertmanager, and a route with continue: true (docs/technical/alerts.md)"
+	default:
+		heard.Detail = "an alert was last heard of " + c.clock.Now().Sub(c.alertHeard).Round(time.Minute).String() + " ago"
+	}
+	res.Add(heard)
 	return res
 }
 

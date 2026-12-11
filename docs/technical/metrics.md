@@ -36,7 +36,7 @@ compares with `detective_memory_limit_bytes`.
 | `detective_last_evaluation_timestamp_seconds` | gauge | — | When the last evaluation finished. Set to the start's time until the first one, so a slow start doesn't look like a stall |
 | `detective_evaluated_up_to_timestamp_seconds` | gauge | — | The data time the last evaluation reached: about `detect.lag` behind now when keeping up |
 | `detective_last_evaluation_duration_seconds` | gauge | — | How long the last evaluation took |
-| `detective_signals_opened_total` | counter | `detector`: `deviation`, `shift`, `saturation`, `health`, `absence`, `restart`, `version`, `reload`, `template`, `signature`, `metricml` | Signals that started. A `metricml` signal promoted to open a candidate of its own counts again |
+| `detective_signals_opened_total` | counter | `detector`: `deviation`, `shift`, `saturation`, `health`, `absence`, `restart`, `version`, `reload`, `template`, `signature`, `metricml`, `alert` | Signals that started. A `metricml` signal promoted to open a candidate of its own counts again |
 | `detective_signals_closed_total` | counter | `detector` | Signals that ended. Against `detective_signals_opened_total`: which detectors churn |
 | `detective_signals_active` | gauge | `detector` | Signals active now |
 | `detective_signals_held_back_total` | counter | `detector`: `deviation`, `shift`; `reason`: `settled` (deviation: the series settled at a new level), `lasting` (deviation: the value continues a level the series has kept since its last deviation began, which was reported then), `too_small` (below `min_delta` or `min_relative`), `usual_pattern` (shift: within the usual daily pattern), `inconsistent` (shift: the last half hour wasn't consistently past the old level) | Near misses: series past a detector's threshold whose condition didn't hold, counted once as each begins. Many `too_small` on a signal you care about: its `min_delta` may be too high |
@@ -164,6 +164,17 @@ With `metricml.enabled`. The models take their samples pushed, by `remote_write`
 | `detective_metricml_open_signals` | gauge | `tier`: `join`, `open` | Signals open now |
 | `detective_metricml_candidates_total` | counter | `role`: `alone` (only its signals), `led` (one of its signals opened it, and other detectors' joined), `joined` (its signals joined another detector's) | Closed candidates the models' signals took part in: what they add over the catalogue. `alone` is what nothing else found; `joined`, evidence for others' candidates. The web UI's Overview has their findings' verdicts and feedback |
 
+## Alerts
+
+With `alerts.enabled` ([Investigating alerts](alerts.md)).
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `detective_alerts_received_total` | counter | `status`: `firing`, `resolved`; `outcome`: `taken`, `own` (Detective's own alerts), `ignored` (by `alerts.ignore`), `unknown` (a resolve of an alert not held) | Alerts in the webhook's notifications. Flat while alerts fire: Alertmanager's route doesn't reach Detective. Many `own`: a route sends Detective's alerts back to it |
+| `detective_alerts_firing` | gauge | — | Alerts held as firing |
+| `detective_alerts_signals_total` | counter | `as`: `open` (may open a candidate of its own), `join_only` (beyond `alerts.max_per_day`) | Signals the alerts made. Any `join_only`: an alert storm, or a cap too low for the alerts you route |
+| `detective_alerts_ended_total` | counter | `why`: `resolved` (Alertmanager sent the resolve), `gone` (no Alertmanager's API lists it), `forgotten` (unheard for `alerts.forget_after`) | Alerts held that ended. Many `gone` or `forgotten`: resolves aren't reaching Detective, such as `send_resolved: false` |
+
 ## The store, the server and Detective's own telemetry
 
 | Metric | Type | Labels | What it says |
@@ -171,8 +182,8 @@ With `metricml.enabled`. The models take their samples pushed, by `remote_write`
 | `detective_store_bytes` | gauge | `table`: the store's tables | The size of each table, with its indexes and TOAST, every 10 minutes |
 | `detective_store_rows` | gauge | `table`: the store's tables | Rows in each table, every 10 minutes |
 | `detective_snapshot_bytes` | gauge | `kind`: `baselines`, `log_rates` | The size of what a restart starts from, every 10 minutes |
-| `detective_store_seconds` | histogram | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `metricml` (the learned models' saved states), `read`, `lock`; `result`: `ok`, `error` | How long store calls took. `read` includes the web UI's and the API's; `lock` is the check before each evaluation that this Detective still holds the database's lock. A rise is the database or the network to it slowing down, and shows here before evaluations slow |
-| `detective_store_errors_total` | counter | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `metricml`, `read` | Store reads and writes that failed. Any is worth a look: findings may not have been kept |
+| `detective_store_seconds` | histogram | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `metricml` (the learned models' saved states), `alerts` (the alerts from the webhook), `read`, `lock`; `result`: `ok`, `error` | How long store calls took. `read` includes the web UI's and the API's; `lock` is the check before each evaluation that this Detective still holds the database's lock. A rise is the database or the network to it slowing down, and shows here before evaluations slow |
+| `detective_store_errors_total` | counter | `op`: `candidate`, `finding`, `cursor`, `templates`, `baselines`, `classifications`, `metricml`, `alerts`, `read` | Store reads and writes that failed. Any is worth a look: findings may not have been kept |
 | `detective_http_streams` | gauge | — | Event streams open now: the web UI's live displays of the learned models (`/api/metricml/stream`), one an open Metric ML page or showcase; at most 32, and a page refused one, with a 503, polls instead. A stream's request counts in `detective_http_requests_total` when it ends |
 | `detective_http_requests_total` | counter | `route`: the API's routes, such as `/api/findings/{id}`, `/healthz` and `/metrics`; `ui` for the web UI's pages; `unrouted` for a request no route matched; `code` | Requests the server answered |
 | `detective_auth_refused_total` | counter | `reason`: `no credential`, `wrong credential`, `no client certificate`, `unknown host` | Requests to the API, the web UI or `/metrics` refused for their credential, or, without `server.auth`, for a host that isn't one of Detective's names. `no credential` is how a browser learns to ask for a password; a stream of `wrong credential` is someone guessing, or a client with an old password; `unknown host` is a client using a name missing from `server.allowed_hosts`, or a web page trying to reach Detective through someone's browser |

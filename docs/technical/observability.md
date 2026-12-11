@@ -68,7 +68,7 @@ log:
 ```
 
 The components are `runner`, `detect`, `intake`, `correlate`, `triage`, `classify`, `llm`, `query`, `notify`,
-`annotate`, `server`, `store`, `tracing` and `metricml`. `-log-level` overrides `log.level`.
+`annotate`, `server`, `store`, `tracing`, `metricml` and `alerts`. `-log-level` overrides `log.level`.
 
 Levels can change while Detective runs, without a restart: on the web UI's Status page, or with `PUT /api/log`, which
 needs the same auth as the rest of `/api`. A change reverts to the configured levels by itself, after an hour unless

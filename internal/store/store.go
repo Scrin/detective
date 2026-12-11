@@ -67,6 +67,7 @@ const (
 	OpClassifications = "classifications"
 	OpRead            = "read"
 	OpMetricML        = "metricml"
+	OpAlerts          = "alerts"
 	OpLock            = "lock"
 )
 

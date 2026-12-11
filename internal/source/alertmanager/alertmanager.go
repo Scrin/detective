@@ -54,6 +54,8 @@ type Alert struct {
 	StartsAt     time.Time         `json:"startsAt,omitzero"`
 	EndsAt       time.Time         `json:"endsAt,omitzero"`
 	GeneratorURL string            `json:"generatorURL,omitempty"`
+	// Fingerprint is set on alerts read back: Alertmanager's hash of the labels, as its webhook sends it too.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Status is set on alerts read back: active, suppressed or unprocessed, and what silences them.
 	Status *AlertStatus `json:"status,omitempty"`
 }

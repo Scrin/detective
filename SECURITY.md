@@ -31,7 +31,7 @@ What an operator decides, and the [documentation](docs/README.md) describes:
   can't reach it through the browser of someone on that network (DNS rebinding); `server.allowed_hosts` adds names.
   Whenever Detective is reachable beyond a trusted network, put it behind `server.auth` and TLS, or an
   authenticating reverse proxy. Give the Prometheus servers that push `server.push_auth`, a credential that can only
-  push, rather than `server.auth`'s.
+  push, rather than `server.auth`'s, and Alertmanager `server.alerts_auth`, one that can only send alerts.
 - **Credentials** for the stack, the store and the LLM are read from files (`*_file` settings) and never logged.
   Detective only queries Loki, Mimir and Tempo, so read-only credentials do for them; Grafana's token needs to write
   annotations only if annotations are on, and Alertmanager receives the alerts it sends.

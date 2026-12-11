@@ -40,6 +40,17 @@ type fakeAPI struct {
 	pushErr error
 	// streamErr is what MetricMLStream says before sending; without it, it sends one event and waits for the end.
 	streamErr error
+	// alerts are the webhook bodies taken; alertsErr, what ReceiveAlerts says.
+	alerts    [][]byte
+	alertsErr error
+}
+
+func (a *fakeAPI) ReceiveAlerts(_ context.Context, body []byte) error {
+	if a.alertsErr != nil {
+		return a.alertsErr
+	}
+	a.alerts = append(a.alerts, body)
+	return nil
 }
 
 func (a *fakeAPI) MetricMLStream(ctx context.Context, d server.WallDisplay, version int, pin server.JuryPin, out server.EventWriter) error {
@@ -551,6 +562,54 @@ func TestPushAuth(t *testing.T) {
 	}
 	if r := send(t, withCert, "POST", certs+"/api/v1/write", "", "body", basic(rw, "prometheus", "pushpw")); r.StatusCode != http.StatusNoContent {
 		t.Errorf("a push with both: %d, want 204", r.StatusCode)
+	}
+}
+
+// TestAlertsWebhook: POST /api/alertmanager takes JSON behind server.alerts_auth's credential, which nothing else
+// takes, or server.auth's; 204 when taken; 415 for another type, 413 over its limit; and what the API says, as 400,
+// 404 or 503, so Alertmanager sends again only what's worth sending again.
+func TestAlertsWebhook(t *testing.T) {
+	dir := t.TempDir()
+	main := &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, dir, "token", []byte("s3cret\n"))}
+	am := &config.ServerAuth{BearerTokenFile: testutil.WriteFile(t, dir, "am", []byte("amtoken\n"))}
+	api := &fakeAPI{}
+	base := start(t, config.Server{Auth: main, AlertsAuth: am}, api, nil)
+	url := base + "/api/alertmanager"
+	c := &http.Client{}
+	js := map[string]string{"Content-Type": "application/json"}
+	body := `{"version":"4","alerts":[]}`
+	for _, tc := range []struct {
+		name, method, url, token, body string
+		header                         map[string]string
+		want                           int
+	}{
+		{"with alerts_auth's", "POST", url, "amtoken", body, js, http.StatusNoContent},
+		{"with auth's", "POST", url, "s3cret", body, js, http.StatusNoContent},
+		{"without a credential", "POST", url, "", body, js, http.StatusUnauthorized},
+		{"alerts_auth's on the status", "GET", base + "/api/status", "amtoken", "", nil, http.StatusUnauthorized},
+		{"alerts_auth's on a push", "POST", base + "/api/v1/write", "amtoken", "x", map[string]string{"Content-Encoding": "snappy", "Content-Type": "application/x-protobuf"}, http.StatusUnauthorized},
+		{"not JSON", "POST", url, "amtoken", body, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType},
+		{"over the limit", "POST", url, "amtoken", strings.Repeat("x", 8<<20+1), js, http.StatusRequestEntityTooLarge},
+	} {
+		if r := send(t, c, tc.method, tc.url, tc.token, tc.body, tc.header); r.StatusCode != tc.want {
+			t.Errorf("%s: %d %q, want %d", tc.name, r.StatusCode, r.Body, tc.want)
+		}
+	}
+	if len(api.alerts) != 2 || string(api.alerts[0]) != body {
+		t.Errorf("taken: %q", api.alerts)
+	}
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("%w: alerts.enabled is off", server.ErrNotFound), http.StatusNotFound},
+		{fmt.Errorf("%w: no alertname", server.ErrInvalid), http.StatusBadRequest},
+		{fmt.Errorf("%w: the store can't keep them", server.ErrBusy), http.StatusServiceUnavailable},
+	} {
+		api.alertsErr = tc.err
+		if r := send(t, c, "POST", url, "amtoken", body, js); r.StatusCode != tc.want {
+			t.Errorf("%v: %d, want %d", tc.err, r.StatusCode, tc.want)
+		}
 	}
 }
 

@@ -77,6 +77,7 @@ func (c *Checker) checkStore(ctx context.Context) *report.Section {
 	}
 	res.Add(report.Item{Name: stepVersion, Status: report.OK, Detail: "PostgreSQL " + in.Server})
 	res.Add(storeTables(in))
+	c.alertHeard, c.storeRead = in.AlertHeard, true
 	runner := report.Item{Name: stepRunner, Status: report.Info, Detail: "no Detective runs on it"}
 	if in.Holder != "" {
 		runner.Detail = in.Holder + " runs on it; another `detective run` here would wait until it stops"

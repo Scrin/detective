@@ -60,6 +60,9 @@ it.
 | `server.push_auth.basic_auth.username` | none | A credential that can only push: `POST /api/v1/write` takes it besides `auth`'s, and every other path refuses it, so the Prometheus servers that push to the learned models needn't hold `auth`'s. Without `auth`, pushes need it and the rest stays as open as before. Needs `metricml.enabled` ([who may push](learned-models.md#push)). |
 | `server.push_auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
 | `server.push_auth.bearer_token_file` | none | Require this Bearer token for pushes instead of Basic auth. |
+| `server.alerts_auth.basic_auth.username` | none | A credential that can only send alerts: `POST /api/alertmanager`, Alertmanager's webhook, takes it besides `auth`'s, and every other path refuses it, so Alertmanager needn't hold `auth`'s. Without `auth`, the webhook needs it and the rest stays as open as before. Needs `alerts.enabled` ([security](alerts.md#security)). |
+| `server.alerts_auth.basic_auth.password_file` | none | The file holding the password. Required with `username`. |
+| `server.alerts_auth.bearer_token_file` | none | Require this Bearer token for alerts instead of Basic auth. |
 | `server.metrics_auth` | `true` with `auth` | `false` leaves `/metrics` open for scraping while the rest needs the credential. |
 | `server.web_ui` | `false` | Serve the web UI. It has no login of its own: it's protected as the API is. See [the web UI's authentication](web-ui.md#authentication). |
 | `server.external_url` | none | Where people reach the web UI, such as `https://detective.example.com`, for links to findings in alerts and Grafana annotations. Needs `web_ui`, and no path: the UI is served at the root of its host. |
@@ -145,7 +148,7 @@ entity, and links changes to the candidates on the same entity. `detective disco
 |---|---|---|
 | `entities.preset` | `prometheus` | The label lists to start from: `kubernetes`, `compose` or `prometheus`. |
 | `entities.levels` | the preset's | Label lists, as `{ scope: […], group: […], workload: […] }`, that replace the preset's for every source. A level left out keeps the preset's. The first label present on a series wins. |
-| `entities.sources` | none | Label lists for one source (`loki`, `metrics` or `traces`), over `levels`, such as `{ loki: { workload: [container_name, unit, filename] } }`. |
+| `entities.sources` | none | Label lists for one source (`loki`, `metrics`, `traces` or `alerts`), over `levels`, such as `{ loki: { workload: [container_name, unit, filename] } }`. `alerts`, for [the alerts Alertmanager sends](alerts.md), is by default the `metrics` source's lists, then the `loki` source's labels they lack. |
 | `entities.partition_labels` | none | Labels that tell replicas or zones apart, such as an HA pair's: kept on the evidence, but they don't split one entity into several. |
 
 The presets:
@@ -395,3 +398,15 @@ conditions mean.
 | `metricml.workers` | `0` | How many goroutines feed, score and train the series at once. `0` is one per CPU. |
 | `metricml.keep_intervals` | `7d` | How long the spans each series was anomalous in stay in the store, for its page in the web UI: about 4 KB a series at the default. At least `6h`; `0` keeps them for good. |
 | `metricml.forget_after` | `24h` | How long a series may send nothing, while the rest of its data comes, before its models are let go; an HA cluster that sends nothing for a week, or this if longer, goes with its series ([forgetting](learned-models.md#forgetting)). At least `1h`; `0` keeps every series, up to `push.max_series`. |
+
+## `alerts`
+
+The alerts Alertmanager sends to Detective's webhook, investigated as signals: off by default.
+[Investigating alerts](alerts.md) says how, with Alertmanager's side of the setup.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `alerts.enabled` | `false` | Take the alerts Alertmanager sends to `POST /api/alertmanager` as signals, to investigate. |
+| `alerts.ignore` | none | Alertmanager-style matchers, such as `'alertname="Watchdog"'` or `'{severity="none", team=~"ops\|db"}'`: an alert any of them matches isn't taken. Detective's own alerts never are. Which alerts come at all is your routes' choice. |
+| `alerts.max_per_day` | `20` | The most alerts taken in 24 hours, across restarts, whose signals may open a candidate of their own; beyond it, they only join the candidates open on their entities. `0` means no cap. |
+| `alerts.forget_after` | `25h` | How long a firing alert may go unheard before it's taken to have ended, when no Alertmanager's API has said so first. Alertmanager sends a firing alert's group again every `repeat_interval`, 4 hours by default. At least `1h`. |

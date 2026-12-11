@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
@@ -175,7 +176,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		unclassified:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_log_templates_unclassified", Help: "Log templates waiting for the classifier."}),
 		findings:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_findings_total", Help: "Findings, by verdict and verified severity."}, []string{"verdict", "severity"}),
 		rejudgements:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_rejudgements_total", Help: "Findings judged again because signals joined their candidate, by result: done; failed, when the LLM couldn't be reached in time; or capped, when the limit held one back."}, []string{"result"}),
-		storeErrors:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_store_errors_total", Help: "Store reads and writes that failed, by what they were about: candidate, finding, cursor, templates, baselines, classifications, metricml or read."}, []string{"op"}),
+		storeErrors:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_store_errors_total", Help: "Store reads and writes that failed, by what they were about: candidate, finding, cursor, templates, baselines, classifications, metricml, alerts or read."}, []string{"op"}),
 		notifications: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_notifications_total", Help: "Findings sent to Alertmanager, by result."}, []string{"result"}),
 		feedback:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_feedback_total", Help: "Feedback recorded on findings: useful, noise or wrong-cause."}, []string{"feedback"}),
 		pendingTriage: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detective_triage_pending", Help: "Candidates waiting for triage."}),
@@ -455,7 +456,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.evaluations, result)
 	detectors := []string{
 		"deviation", "shift", "saturation", "health", "absence", "restart", "version", "reload",
-		detect.DetectorTemplate, detect.DetectorSignature, metricml.DetectorName,
+		detect.DetectorTemplate, detect.DetectorSignature, metricml.DetectorName, alerts.DetectorName,
 	}
 	zeroCounters(m.signalsOpened, detectors)
 	zeroCounters(m.signalsClosed, detectors)
@@ -539,7 +540,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.annotations, []string{"created", "updated", "deleted"})
 	zeroCounters(m.storeErrors, []string{
 		store.OpCandidate, store.OpFinding, store.OpCursor, store.OpTemplates, store.OpBaselines,
-		store.OpClassifications, store.OpMetricML, store.OpRead,
+		store.OpClassifications, store.OpMetricML, store.OpAlerts, store.OpRead,
 	})
 	levels := make([]string, len(logging.Names))
 	for i, n := range logging.Names {

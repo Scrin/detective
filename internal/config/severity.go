@@ -42,5 +42,5 @@ func (s Severity) Validate() error {
 // Entity presets and the sources entity mappings apply to. The label lists live in package inventory.
 var (
 	PresetNames   = []string{"kubernetes", "compose", "prometheus"}
-	EntitySources = []string{"loki", "metrics", "traces"}
+	EntitySources = []string{"loki", "metrics", "traces", "alerts"}
 )

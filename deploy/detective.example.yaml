@@ -17,6 +17,7 @@ server:
   #   client_ca_file: /run/secrets/clients-ca.crt   # also require client certificates (not on /healthz)
   # auth: { bearer_token_file: /run/secrets/detective_api_token }   # or basic_auth: { username, password_file }
   # push_auth: { bearer_token_file: /run/secrets/detective_push_token }   # for Prometheus's remote_write: can only push
+  # alerts_auth: { bearer_token_file: /run/secrets/detective_alerts_token }   # for Alertmanager's webhook: can only send alerts
   # metrics_auth: false   # leave /metrics open for Prometheus while /api and the web UI need the credential
   # web_ui: true   # the web UI on every other path, with the same auth as /api; browsers can't send Bearer tokens (see the README)
   # external_url: https://detective.example.com   # where people reach the web UI, for links to findings in notifications and annotations
@@ -151,6 +152,11 @@ llm:
   # currency: EUR
   # prices:
   #   example-model: { input: 0.10, cached_input: 0.025, output: 0.40 }
+
+# alerts:   # investigate the alerts Alertmanager sends to /api/alertmanager (docs/technical/alerts.md)
+#   enabled: true
+#   ignore: ['alertname="Watchdog"']   # Alertmanager-style matchers of alerts not to take; Detective's own never are
+#   max_per_day: 20   # alerts a day that may open candidates of their own; beyond it they only join
 
 notify:
   shadow: true # store and annotate findings, but send nothing to Alertmanager

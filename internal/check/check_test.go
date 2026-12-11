@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/check"
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
@@ -539,4 +540,39 @@ func TestStore(t *testing.T) {
 
 	rep = e.run(fmt.Sprintf("store: { url: %q }\n", "host="+t.TempDir()+" user=detective dbname=detective"))
 	want(t, find(t, rep, "store", "tcp"), report.Fail, "can't connect to ")
+}
+
+// TestAlertsWebhook: with alerts on, an uncounted section says how the webhook is protected, and when the store last
+// heard of an alert from it.
+func TestAlertsWebhook(t *testing.T) {
+	e := newEnv(t)
+	sc := pgtest.Store(t)
+	cfg := fmt.Sprintf("store: { url: %q }\nalerts: { enabled: true }\nserver: { alerts_auth: { bearer_token_file: token } }\n", sc.URL)
+	rep := e.run(cfg)
+	want(t, find(t, rep, "alerts", "access"), report.OK, "server.alerts_auth's credential, which can only send alerts")
+	want(t, find(t, rep, "alerts", "received"), report.Info, "no alert yet")
+
+	st, err := store.Open(t.Context(), sc, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	heard := time.Now().Add(-90 * time.Minute)
+	a := alerts.Alert{
+		Fingerprint: "f", Labels: map[string]string{"alertname": "A"}, Annotations: map[string]string{}, StartsAt: heard,
+		Received: heard, LastSeen: heard,
+	}
+	if err := st.SaveAlerts(t.Context(), []alerts.Alert{a}); err != nil {
+		t.Fatal(err)
+	}
+	rep = e.run(cfg)
+	want(t, find(t, rep, "alerts", "received"), report.Info, "last heard of 1h30m0s ago")
+	for _, s := range rep.Sections {
+		if s.Name == "alerts" && !s.Uncounted {
+			t.Error("the alerts section is counted as a connection")
+		}
+	}
+	rep = e.run("alerts: { enabled: true }\n")
+	want(t, find(t, rep, "alerts", "received"), report.Info, "unknown: the store couldn't be read")
+	want(t, find(t, rep, "alerts", "access"), report.OK, "no auth of its own")
 }

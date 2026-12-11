@@ -90,7 +90,9 @@ type Runner struct {
 	// metricml is the learned models of metric series, when the configuration turns them on; api, what /api
 	// serves, which their displays are set on.
 	metricml *mlState
-	api      *webapi.API
+	// alerts is the intake of Alertmanager's webhook, with alerts.enabled.
+	alerts *alertsState
+	api    *webapi.API
 	// load is Detective's record of its own requests, which triage gets as evidence.
 	load *query.Load
 
@@ -343,6 +345,7 @@ func (r *Runner) start(ctx context.Context) (err error) {
 		Store: st, Clock: r.clk, Config: cfg, Log: r.logs.server, Levels: r.levels, Links: r.links,
 		OnFeedback: func(fb string) { r.m.feedback.WithLabelValues(fb).Inc() },
 		Pushes:     cfg.MetricML.Enabled,
+		Alerts:     cfg.Alerts.Enabled,
 	}
 	srv, err := server.New(cfg.Server, r.reg, r.health, r.snapshot, r.api, webui.Handler(), r.logs.server)
 	if err != nil {
@@ -362,6 +365,9 @@ func (r *Runner) start(ctx context.Context) (err error) {
 	}
 	if cfg.MetricML.Enabled {
 		r.logs.server.Info("remote_write on /api/v1/write", "protected_by", cfg.Server.PushAccess())
+	}
+	if cfg.Alerts.Enabled {
+		r.logs.server.Info("alerts webhook on /api/alertmanager", "protected_by", cfg.Server.AlertsAccess())
 	}
 
 	octx, span := tracing.Start(ctx, "open store")
@@ -515,6 +521,9 @@ func (r *Runner) setup(ctx context.Context) error {
 	r.engine = detect.New(r.set, sources, mapping, signals, r.logs.detect)
 	if err := r.startMetricML(ctx, pc, observe, mapping, scrape, now); err != nil {
 		return fmt.Errorf("metricml: %w", err)
+	}
+	if err := r.startAlerts(ctx, eps, mapping, now); err != nil {
+		return fmt.Errorf("alerts: %w", err)
 	}
 	r.signalInfo = map[string]config.Signal{}
 	for _, s := range signals {
@@ -686,6 +695,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.metricml != nil {
 		r.metricml.evaluate(ctx, to, &res)
 	}
+	r.alerts.evaluate(ctx, r, to, &res)
 	if r.grafana != nil {
 		as, err := r.grafana.Annotations(ctx, from, to, 100)
 		if err != nil {
@@ -700,6 +710,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		active = append(active, r.intake.Active()...)
 	}
 	active = append(active, r.metricml.active()...)
+	active = append(active, r.alerts.active()...)
 	r.corr.Refresh(active)
 	cspan.SetAttributes(attribute.Int("detective.signals.opened", len(res.Opened)), attribute.Int("detective.signals.closed", len(res.Closed)),
 		attribute.Int("detective.changes", len(res.Changes)), attribute.Int("detective.candidates.opened", len(opened)),
@@ -1082,6 +1093,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	// The signals the engine took over from the earlier run go on in their candidates; any other it had open belongs
 	// to no candidate now, and opens again as new.
 	going := r.engine.KeepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })
+	going = append(going, r.alerts.keepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })...)
 	r.corr.Resume(cands, evaluated, going)
 	for id, f := range r.findings {
 		r.seal(ctx, id, f.Judgements())
@@ -1286,6 +1298,7 @@ func (r *Runner) countStore(ctx context.Context) {
 
 func (r *Runner) saveState(ctx context.Context) {
 	r.savedAt = r.clk.Now()
+	r.alerts.deleteEnded(ctx, r, r.savedAt)
 	if r.intake == nil {
 		return
 	}

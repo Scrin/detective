@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -30,6 +31,9 @@ type Inspection struct {
 	CanCreate bool
 	// Holder is the application name of the Detective running on the database, "" when none is.
 	Holder string
+	// AlertHeard is when an alert from the webhook was last heard of, zero when none has been, or there's no alerts
+	// table yet.
+	AlertHeard time.Time
 }
 
 // Inspect connects once and reads what `detective check` reports. It changes nothing.
@@ -62,6 +66,19 @@ func (s *Store) Inspect(ctx context.Context) (Inspection, error) {
 	}
 	if out.Holder, err = lockHolder(ctx, c); err != nil {
 		return out, err
+	}
+	var alerts bool
+	if err := c.QueryRow(ctx, `SELECT to_regclass('alerts') IS NOT NULL`).Scan(&alerts); err != nil {
+		return out, err
+	}
+	if alerts {
+		var heard *time.Time
+		if err := c.QueryRow(ctx, `SELECT max(last_seen) FROM alerts`).Scan(&heard); err != nil {
+			return out, err
+		}
+		if heard != nil {
+			out.AlertHeard = *heard
+		}
 	}
 	return out, nil
 }

@@ -29,6 +29,7 @@ For the people who run Detective and change it: how each part works, and the ref
   suppression rules
 - [Redaction](technical/redaction.md): what the LLM sees, and what's masked
 - [Learned models](technical/learned-models.md) (experimental): models of every pushed series, and the live displays
+- [Investigating alerts](technical/alerts.md): the alerts Alertmanager sends, taken as signals and judged with the rest
 
 **Running it**
 

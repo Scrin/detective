@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -610,5 +611,48 @@ func TestMetricMLPositions(t *testing.T) {
 	}
 	if ps, _, ok, err := s.TakeMetricMLPositions(ctx); err != nil || ok || len(ps) != 0 {
 		t.Errorf("taken again: %+v %v %v, want none", ps, ok, err)
+	}
+}
+
+// TestAlerts: an alert is written by its fingerprint and start, a later write keeping when it was received and whether
+// it only joins; Alerts lists those firing and those received since; ended ones go after DeleteEndedAlerts.
+func TestAlerts(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	firing := alerts.Alert{
+		Fingerprint: "f1", Labels: map[string]string{"alertname": "DiskFull", "host": "db\x001"},
+		Annotations: map[string]string{"summary": "full"}, StartsAt: t0, Received: t0, LastSeen: t0, GroupKey: "g", Receiver: "detective",
+	}
+	ended := alerts.Alert{
+		Fingerprint: "f2", Labels: map[string]string{"alertname": "Old"}, Annotations: map[string]string{},
+		StartsAt: t0.Add(-72 * time.Hour), EndsAt: t0.Add(-71 * time.Hour), Received: t0.Add(-72 * time.Hour), LastSeen: t0.Add(-72 * time.Hour), JoinOnly: true,
+	}
+	if err := s.SaveAlerts(ctx, []alerts.Alert{firing, ended}); err != nil {
+		t.Fatal(err)
+	}
+	again := firing
+	again.Received, again.LastSeen, again.JoinOnly = t0.Add(time.Hour), t0.Add(time.Hour), true
+	again.Annotations = map[string]string{"summary": "still full"}
+	if err := s.SaveAlerts(ctx, []alerts.Alert{again}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Alerts(ctx, t0.Add(-24*time.Hour))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("alerts = %+v, %v", got, err)
+	}
+	a := got[0]
+	if a.Fingerprint != "f1" || !a.StartsAt.Equal(t0) || !a.EndsAt.IsZero() || !a.Received.Equal(t0) || !a.LastSeen.Equal(t0.Add(time.Hour)) ||
+		a.JoinOnly || a.Annotations["summary"] != "still full" || a.Labels["host"] != "db\uFFFD1" || a.Receiver != "detective" {
+		t.Errorf("alert = %+v", a)
+	}
+	if got, _ := s.Alerts(ctx, t0.Add(-100*time.Hour)); len(got) != 2 || !got[0].JoinOnly || got[0].EndsAt.IsZero() {
+		t.Errorf("with the ended one: %+v", got)
+	}
+	if n, err := s.DeleteEndedAlerts(ctx, t0.Add(-70*time.Hour)); err != nil || n != 1 {
+		t.Errorf("deleted %d, %v", n, err)
+	}
+	if got, _ := s.Alerts(ctx, t0.Add(-100*time.Hour)); len(got) != 1 {
+		t.Errorf("after deleting: %+v", got)
 	}
 }

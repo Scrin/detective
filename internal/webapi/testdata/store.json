@@ -2,6 +2,7 @@
   "server": "18.1",
   "database_bytes": 8000000,
   "bytes": {
+    "alerts": 16384,
     "candidates": 16384,
     "classifications": 16384,
     "cursors": 16384,
@@ -15,6 +16,7 @@
     "templates": 16384
   },
   "rows": {
+    "alerts": 0,
     "candidates": 4,
     "classifications": 0,
     "cursors": 0,

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Scrin/detective/internal/alerts"
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
@@ -47,8 +48,13 @@ type API struct {
 	// Pushes is set by detective run when its learned models take pushes: until it has set them up, a push is answered
 	// as busy (503), which Prometheus sends again, rather than not found (404), which it drops.
 	Pushes bool
+	// Alerts is set by detective run when it takes Alertmanager's webhook: until it has restored the alerts it held, a
+	// notification is answered as busy (503), which Alertmanager sends again, rather than not found (404), which it drops.
+	Alerts bool
 
 	overviews overviewCache
+	// alerts is the alerts' intake, once the runner has set it up.
+	alerts atomic.Pointer[alertsIntake]
 	// metricml is the learned models' displays, once the runner has set them up.
 	metricml atomic.Pointer[mlViews]
 }
@@ -186,6 +192,35 @@ func (a *API) MetricMLSeries(ctx context.Context, key string) (any, error) {
 }
 
 type mlViews struct{ v MetricMLViews }
+
+// AlertsReceiver takes webhook notifications: the alerts' intake, which only detective run with alerts.enabled has.
+type AlertsReceiver interface {
+	Receive(ctx context.Context, m alerts.Message, now time.Time) error
+}
+
+type alertsIntake struct{ r AlertsReceiver }
+
+// SetAlerts makes the webhook's notifications go to r.
+func (a *API) SetAlerts(r AlertsReceiver) { a.alerts.Store(&alertsIntake{r: r}) }
+
+// ReceiveAlerts takes a webhook notification; see server.API.
+func (a *API) ReceiveAlerts(ctx context.Context, body []byte) error {
+	h := a.alerts.Load()
+	switch {
+	case h == nil && a.Alerts:
+		return fmt.Errorf("%w: Detective is starting; Alertmanager sends it again", server.ErrBusy)
+	case h == nil:
+		return fmt.Errorf("%w: alerts go to detective run with alerts.enabled", server.ErrNotFound)
+	}
+	m, err := alerts.Parse(body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", server.ErrInvalid, err)
+	}
+	if err := h.r.Receive(ctx, m, a.Clock.Now()); err != nil {
+		return fmt.Errorf("%w: the alerts couldn't be kept (%w); Alertmanager sends them again", server.ErrBusy, err)
+	}
+	return nil
+}
 
 // SetMetricML makes the displays' endpoints read v.
 func (a *API) SetMetricML(v MetricMLViews) { a.metricml.Store(&mlViews{v: v}) }

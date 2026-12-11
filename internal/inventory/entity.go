@@ -17,6 +17,9 @@ const (
 	SourceLoki    = "loki"
 	SourceMetrics = "metrics"
 	SourceTraces  = "traces"
+	// SourceAlerts is the alerts Alertmanager sends: their labels come from rules over metrics or logs, so its levels
+	// are the metrics source's, then the log source's labels the metrics source lacks.
+	SourceAlerts = "alerts"
 )
 
 // DefaultPreset is used when the config names none.
@@ -72,7 +75,22 @@ func NewMapping(e config.Entities) Mapping {
 		lv = override(lv, e.Sources[src])
 		m.Levels[src] = lv
 	}
+	m.Levels[SourceAlerts] = override(union(m.Levels[SourceMetrics], m.Levels[SourceLoki]), e.Sources[SourceAlerts])
 	return m
+}
+
+// union is a's labels at each level, then b's that a lacks.
+func union(a, b config.Levels) config.Levels {
+	add := func(x, y []string) []string {
+		out := slices.Clone(x)
+		for _, n := range y {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return config.Levels{Scope: add(a.Scope, b.Scope), Group: add(a.Group, b.Group), Workload: add(a.Workload, b.Workload)}
 }
 
 func override(base, o config.Levels) config.Levels {

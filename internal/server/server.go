@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net"
@@ -79,6 +80,10 @@ type API interface {
 	// RemoteWrite takes a remote_write request's body, snappy-compressed protobuf, for the learned models: ErrNotFound
 	// when they don't take pushes, ErrInvalid for a body that isn't one, ErrTooLarge and ErrBusy.
 	RemoteWrite(ctx context.Context, body []byte) error
+	// ReceiveAlerts takes an Alertmanager webhook notification's body, JSON, for the alerts' investigation:
+	// ErrNotFound when alerts are off, ErrInvalid for a body that isn't one, ErrBusy while Detective starts or when it
+	// can't keep them, so Alertmanager sends the notification again.
+	ReceiveAlerts(ctx context.Context, body []byte) error
 	// MetricMLOverview returns the models at a glance, and MetricMLSeries one series in detail, ErrNotFound when it
 	// isn't modelled; both ErrUnavailable where the models don't run.
 	MetricMLOverview(ctx context.Context) (any, error)
@@ -196,6 +201,9 @@ type Detail struct {
 
 // maxRemoteWrite is the largest remote_write body taken, as sent: Prometheus's batches are far smaller.
 const maxRemoteWrite = 10 << 20
+
+// maxAlertsBody is the largest webhook notification taken: a group of a thousand alerts is about a megabyte.
+const maxAlertsBody = 8 << 20
 
 // maxPushBodies is the most remote_write bodies read and held at once, each up to maxRemoteWrite: they wait there for a
 // decoder, so many at once would hold gigabytes.
@@ -580,6 +588,30 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})))
+		// Alertmanager's webhook: a notification of firing and resolved alerts, for the alerts' investigation. 204 when
+		// taken; Alertmanager sends again on a 5xx, not on a 4xx.
+		mux.Handle("POST /api/alertmanager", s.alertsAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				http.Error(w, "want JSON: an Alertmanager webhook_config, or Grafana alerting's webhook contact point", http.StatusUnsupportedMediaType)
+				return
+			}
+			bodyDeadline(w)
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))
+			if err != nil {
+				if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
+					http.Error(w, fmt.Sprintf("the notification is over %d bytes; set max_alerts in the receiver's webhook_config", maxAlertsBody),
+						http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, fmt.Sprintf("the body didn't come whole within %s: %v", bodyFor, err), http.StatusRequestTimeout)
+				return
+			}
+			if err := api.ReceiveAlerts(r.Context(), body); err != nil {
+				answer(w, nil, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})))
 		mux.Handle("GET /api/settings", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, api.Settings(r.Context()))
 		})))
@@ -910,6 +942,12 @@ func (s *Server) auth(next http.Handler) http.Handler { return s.guard(next, s.c
 // else takes; with push_auth and no auth, only push_auth's.
 func (s *Server) pushAuth(next http.Handler) http.Handler {
 	return s.guard(next, s.cfg.PushAuth, s.cfg.Auth)
+}
+
+// alertsAuth guards Alertmanager's webhook as auth does, but takes server.alerts_auth's credential too, which nothing
+// else takes; with alerts_auth and no auth, only alerts_auth's.
+func (s *Server) alertsAuth(next http.Handler) http.Handler {
+	return s.guard(next, s.cfg.AlertsAuth, s.cfg.Auth)
 }
 
 // guard requires a verified client certificate when the server names a CA for them, and any one of creds, those not

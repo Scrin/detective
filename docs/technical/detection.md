@@ -71,6 +71,11 @@ that follow them, so triage sees what changed just before a problem.
 With `metricml.enabled`, a third kind of detector learns models of every series Prometheus pushes to Detective, and
 its signals join the others' candidates. See [Learned models](learned-models.md).
 
+## Alerts
+
+With `alerts.enabled`, the alerts Alertmanager sends Detective's webhook are signals too, detector `alert`: an alert
+joins the candidate open on its entity, or opens one. See [Investigating alerts](alerts.md).
+
 ## Settings
 
 The [`detect`](configuration.md#detect) section: the evaluation interval, how far behind real time to evaluate, how

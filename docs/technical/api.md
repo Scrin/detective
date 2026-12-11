@@ -67,6 +67,12 @@ The examples linked below are real responses, from the API's tests over syntheti
 
 [Logging](observability.md#logging) says what each level logs.
 
+## Alerts
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `POST /api/alertmanager` | An Alertmanager webhook notification, JSON, as a `webhook_config` sends it, or Grafana alerting's webhook contact point | Takes its alerts for [investigation](alerts.md): `server.alerts_auth`'s credential, which nothing else takes, or `server.auth`'s. 204 when taken. 400 for a body that isn't a notification, 413 over 8 MB (set `max_alerts` in the `webhook_config`), 415 for another type than JSON, 404 with `alerts.enabled` off, 503 while starting or when the store can't keep them: Alertmanager sends again on a 5xx, not on a 4xx |
+
 ## The learned models (experimental)
 
 Each answers 501 while `metricml.enabled` is off. `group` and `only` choose a display, as the web UI's address keeps

@@ -82,6 +82,8 @@ weeks of history from the metrics store and Loki and a day of log lines.
 - A signal whose state wasn't saved, as after a crash, ends at the stop; when it opens again within 30 minutes, it
   joins its candidate instead of starting another, and only that one: though it starts anew, near whatever else began
   just after the restart, it draws nothing else into its candidate.
+- With `alerts.enabled`, the alerts firing are taken back from the store; those in candidates go on in them
+  ([Investigating alerts](alerts.md#restarts-and-the-store)).
 - Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come
   back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 
