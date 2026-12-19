@@ -29,6 +29,9 @@ sent again while it's open.
 - **Marked noise:** [noise feedback](#feedback) on a finding resolves its alert at the next evaluation, saying "Marked
   noise in Detective", and holds the candidate back at that severity: judged again no more severe, it stays quiet;
   judged more severe, such as critical after a warning marked noise, it notifies, as new evidence.
+- **The daily cap:** a finding over `max_per_day` is held back, and notifies once the cap has room, the most severe
+  first, if it still qualifies and nobody marked it noise; its description says how late it is. The cap counts the
+  last 24 hours' notifications, across restarts.
 - **Retries:** a notification that fails to send is tried again each evaluation, until it goes or its candidate ends.
 - **Untriaged:** a candidate critical on its own evidence, such as a disk about to fill, that the LLM hasn't judged
   within 30 minutes notifies as `untriaged` at `critical`; its triage goes on, and its verdict follows as a judgement

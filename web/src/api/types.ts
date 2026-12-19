@@ -101,6 +101,11 @@ export interface Finding {
    */
   noise_severity?: Severity
   noise_judgement?: number
+  /**
+   * When notify.alertmanager.max_per_day held its notification back: while it's held back, and after, for the alert
+   * sent late once the cap had room.
+   */
+  held_back?: string
   /** What was sent beside the alerts that joined its candidate, one for each alert rule. */
   enrichments?: Enrichment[]
 }

@@ -84,6 +84,9 @@ type Finding struct {
 	// the candidate that notified, or would have, was marked noise.
 	NoiseSeverity  string `json:"noise_severity,omitempty"`
 	NoiseJudgement int    `json:"noise_judgement,omitempty"`
+	// HeldBack is when notify.alertmanager.max_per_day held its notification back: while it's held back, and after,
+	// for the alert sent late once the cap had room. Zero when the cap never held its alert back.
+	HeldBack time.Time `json:"held_back,omitzero"`
 	// Suppressed is the quiet suppression rule that kept this judgement from notifying, if any.
 	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
 	// Enrichments are what was sent beside the alerts that joined the candidate, one for each alert rule.
@@ -153,6 +156,10 @@ func (f Finding) Firing() bool {
 	return f.Alerting() && f.AlertEnd.IsZero() && f.End.IsZero()
 }
 
+// HeldByCap reports whether notify.alertmanager.max_per_day holds f's notification back: it held it back, and no
+// alert went out since.
+func (f Finding) HeldByCap() bool { return !f.HeldBack.IsZero() && f.HeldBack.After(f.AlertStart) }
+
 // Alerting reports whether f notified, or in shadow mode would have, whether its alert still fires or not.
 func (f Finding) Alerting() bool { return f.Notified || !f.AlertStart.IsZero() }
 
@@ -174,7 +181,7 @@ func (f Finding) HeldForNoise() bool {
 func (f *Finding) CarryAlert(prev Finding) {
 	f.Notified, f.Alerted = prev.Notified, prev.Alerted
 	f.AlertStart, f.AlertEnd, f.AlertEndReason = prev.AlertStart, prev.AlertEnd, prev.AlertEndReason
-	f.NoiseSeverity, f.NoiseJudgement = prev.NoiseSeverity, prev.NoiseJudgement
+	f.NoiseSeverity, f.NoiseJudgement, f.HeldBack = prev.NoiseSeverity, prev.NoiseJudgement, prev.HeldBack
 	if prev.Notified && prev.Alerted == nil {
 		v := prev.Verdict
 		f.Alerted = &v
@@ -299,11 +306,23 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	labels := map[string]string{"alertname": alerts.FindingAlertName, "severity": n.cfg.SeverityLabel(config.Severity(v.Severity)), "finding": f.Short()}
 	maps.Copy(labels, f.Entity)
 	maps.Copy(labels, n.cfg.ExtraLabels)
+	desc := description(v)
+	// An alert the daily cap held back says so, from when it's sent: being sent now, or sent since.
+	var late time.Duration
+	switch {
+	case f.HeldByCap():
+		late = now.Sub(f.HeldBack)
+	case !f.HeldBack.IsZero():
+		late = f.AlertStart.Sub(f.HeldBack)
+	}
+	if late > 0 {
+		desc += " Sent late: notify.alertmanager.max_per_day held it back for " + strings.TrimSuffix(late.Round(time.Minute).String(), "0s") + "."
+	}
 	a := alertmanager.Alert{
 		Labels: labels,
 		Annotations: map[string]string{
 			"summary":     plain(v.Title, 200),
-			"description": plain(description(v), 400),
+			"description": plain(desc, 400),
 		},
 		StartsAt: f.Start,
 		EndsAt:   now.Add(resendFor),

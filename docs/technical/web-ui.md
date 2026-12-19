@@ -12,7 +12,7 @@ default; `server.web_ui: true` turns it on.
   [`alerts`](alerts.md), the alerts that joined its candidate, what its judgement says is behind each, and what became
   of the judgement sent beside them. A finding that notified says whether its alert still fires, and if it was
   resolved before the finding ended, when and why: judged again, checked again while it fired, or marked noise, which
-  also holds the problem back at that severity ([Notifications](notifications.md#alertmanager)). Keyboard shortcuts cover the whole review.
+  also holds the problem back at that severity; one the daily cap holds back says since when ([Notifications](notifications.md#alertmanager)). Keyboard shortcuts cover the whole review.
 - **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
   triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
 - **Overview:** what Detective found over a period and how well it judged it:

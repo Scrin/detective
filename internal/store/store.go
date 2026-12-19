@@ -831,6 +831,34 @@ func (s *Store) OpenFeedback(ctx context.Context) (_ map[string]string, err erro
 	return out, rows.Err()
 }
 
+// NotifiedSince returns when each finding whose alert went out at since or after last notified, for the daily cap to
+// count an earlier run's notifications.
+func (s *Store) NotifiedSince(ctx context.Context, since time.Time) (_ []time.Time, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
+	// A finding is saved when it notifies, so one that notified since was updated since.
+	rows, err := query(ctx, s.pool, `SELECT data->>'alert_start' FROM findings WHERE notified AND updated_at >= $1 AND data ? 'alert_start'`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var at string
+		if err := rows.Scan(&at); err != nil {
+			return nil, err
+		}
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, fmt.Errorf("finding's alert_start %q: %w", at, err)
+		}
+		if !t.Before(since) {
+			out = append(out, t)
+		}
+	}
+	return out, rows.Err()
+}
+
 // SetFeedback records a person's feedback on a finding.
 func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at time.Time) (err error) {
 	ctx, end := s.call(ctx, OpFinding, "findings")

@@ -82,6 +82,18 @@ describe('FindingPage', () => {
     expect(screen.getByText('a check that its alert, firing since, still deserved it')).toBeInTheDocument()
   })
 
+  it('says since when the daily cap holds a finding back, and that it notifies once there’s room', async () => {
+    const d = structuredClone(fixtures.detail)
+    Object.assign(d.finding, { held_back: '2026-11-06T09:40:00Z', end: undefined })
+    mockApi({ detail: d })
+    renderAt(`/findings/${d.finding.short_id}`)
+    expect(
+      await screen.findByText(
+        /^Held back by the daily cap since .*: it notifies once the cap has room, if it still qualifies$/,
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('says since when a finding’s alert fires, and nothing for one that never notified', async () => {
     const d = structuredClone(fixtures.detail)
     Object.assign(d.finding, { notified: true, alert_start: '2026-11-06T09:40:00Z', end: undefined })

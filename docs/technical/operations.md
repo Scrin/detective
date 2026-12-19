@@ -86,6 +86,8 @@ weeks of history from the metrics store and Loki and a day of log lines.
   ([Investigating alerts](alerts.md#restarts-and-the-store)).
 - Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come
   back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
+- Findings keep their alerts' state: an alert resolved early stays resolved, and the daily cap
+  (`notify.alertmanager.max_per_day`) counts the notifications of the 24 hours before the restart too.
 
 The learned models are saved and restored too ([Learned models](learned-models.md#how-it-works)).
 

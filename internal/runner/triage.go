@@ -1,16 +1,19 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -545,12 +548,16 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 		r.realert(ctx, f, now)
 	case !r.withinDailyLimit(now):
 		decide("daily_cap")
+		if !f.HeldByCap() {
+			f.HeldBack = now // it notifies when the cap has room, if it still qualifies (sendCapped)
+		}
 		r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
 			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
 	default:
 		decide("notify")
 		v := f.Verdict
 		f.Alerted = &v // a new alert, from this verdict, whatever an alert that ended early carried
+		f.HeldBack = time.Time{}
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.m.notifications.WithLabelValues("error").Inc()
 			r.unsent[f.ID] = true
@@ -597,7 +604,8 @@ func (r *Runner) unalert(ctx context.Context, f *finding.Finding, now time.Time,
 }
 
 // followFeedback acts on the feedback people give open findings, which the store holds: a finding that notified, or
-// would have, marked noise holds its candidate back at its alert's severity, and has its alert resolved; one whose
+// would have, or that the daily cap holds back, marked noise holds its candidate back at its alert's severity, and has
+// its alert resolved; one whose
 // noise becomes another label before it's judged again is let go, and its alert, resolved for the noise, fires
 // again if its judgement still notifies.
 func (r *Runner) followFeedback(ctx context.Context, now time.Time) {
@@ -612,7 +620,7 @@ func (r *Runner) followFeedback(ctx context.Context, now time.Time) {
 	for _, f := range r.findings {
 		noise := feedback[f.ID] == finding.Noise
 		switch {
-		case noise && f.Alerting() && f.NoiseJudgement != f.Judgements():
+		case noise && (f.Alerting() || f.HeldByCap()) && f.NoiseJudgement != f.Judgements():
 			f.NoiseSeverity, f.NoiseJudgement = f.AlertSeverity(), f.Judgements()
 			r.logs.notify.DebugContext(ctx, "held for noise", "finding", f.Short(), "severity", f.NoiseSeverity)
 			if f.Firing() {
@@ -647,8 +655,14 @@ func (r *Runner) sendUnsent(ctx context.Context, now time.Time) {
 			continue
 		case !r.withinDailyLimit(now):
 			delete(r.unsent, id)
+			if !f.HeldByCap() {
+				f.HeldBack = now
+			}
 			r.logs.notify.Log(ctx, logging.LevelNotice, "held back by the daily cap", "finding", f.Short(), "severity", f.Verdict.Severity,
 				"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
+			if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
+				r.storeFailed(ctx, "finding", err, "finding", f.Short())
+			}
 			continue
 		}
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
@@ -720,6 +734,55 @@ func (r *Runner) withinDailyLimit(now time.Time) bool {
 	limit := r.cfg.Notify.Alertmanager.MaxPerDay
 	r.notifiedOn = slices.DeleteFunc(r.notifiedOn, func(t time.Time) bool { return now.Sub(t) > 24*time.Hour })
 	return limit <= 0 || len(r.notifiedOn) < limit
+}
+
+// sendCapped sends the alerts of the open findings notify.alertmanager.max_per_day held back, while it has room, the
+// most severe first, then those held longest: each that still qualifies, isn't marked noise, and has no alert of the
+// person's own as severe beside it.
+func (r *Runner) sendCapped(ctx context.Context, now time.Time) {
+	var held []*finding.Finding
+	for id, f := range r.findings {
+		if !f.HeldByCap() || f.Firing() || r.unsent[id] || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity) || f.HeldForNoise() {
+			continue
+		}
+		if covered := holdsAlerts(f) && r.alertsCover(f); !covered {
+			held = append(held, f)
+		}
+	}
+	slices.SortFunc(held, func(a, b *finding.Finding) int {
+		if c := cmp.Compare(severityRank(b.Verdict.Severity), severityRank(a.Verdict.Severity)); c != 0 {
+			return c
+		}
+		if c := a.HeldBack.Compare(b.HeldBack); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	for _, f := range held {
+		if !r.withinDailyLimit(now) {
+			return
+		}
+		r.m.notifyDecisions.WithLabelValues("cap_freed").Inc()
+		v := f.Verdict
+		f.Alerted = &v
+		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
+			r.m.notifications.WithLabelValues("error").Inc()
+			r.unsent[f.ID] = true
+			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err, "retry", "each evaluation")
+			continue
+		}
+		r.logs.notify.Log(ctx, logging.LevelNotice, "held-back finding notified", "finding", f.Short(), "held_for",
+			now.Sub(f.HeldBack).Round(time.Minute))
+		r.notified(ctx, f, now)
+		if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
+			r.storeFailed(ctx, "finding", err, "finding", f.Short())
+		}
+	}
+}
+
+// severityRank orders severities from info, the lowest, up; one it doesn't know is below them.
+func severityRank(s string) int {
+	return slices.Index([]config.Severity{config.SeverityInfo, config.SeverityWarning, config.SeverityCritical}, config.Severity(s))
 }
 
 // resend keeps the alerts of open findings firing in Alertmanager, until they're resolved.

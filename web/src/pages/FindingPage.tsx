@@ -494,9 +494,17 @@ const endReasons: Record<AlertEndReason, string> = {
  * finding.
  */
 function alertState(f: Finding, tz: string): string | null {
+  const held = f.noise_severity ? `it notifies again only if judged more severe than ${f.noise_severity}` : ''
+  // The daily cap holds it back while no alert went out since it did.
+  const capped = !!f.held_back && (!f.alert_start || new Date(f.held_back) > new Date(f.alert_start))
+  if (capped && !f.end) {
+    const since = `Held back by the daily cap since ${formatFull(f.held_back!, tz)}`
+    return held
+      ? `${since}, then marked noise: ${held}`
+      : `${since}: it notifies once the cap has room, if it still qualifies`
+  }
   if (!f.notified && !f.alert_start) return null
   const its = f.notified ? 'Its alert' : 'In shadow mode, its alert'
-  const held = f.noise_severity ? `it notifies again only if judged more severe than ${f.noise_severity}` : ''
   if (f.alert_end) {
     const noise = f.alert_end_reason === 'noise'
     const reason = f.alert_end_reason ? `: ${endReasons[f.alert_end_reason]}` : ''
@@ -505,7 +513,8 @@ function alertState(f: Finding, tz: string): string | null {
   }
   if (f.end) return null
   const since = f.alert_start ? ` since ${formatFull(f.alert_start, tz)}` : ''
-  return `${its} ${f.notified ? 'is' : 'would be'} firing${since}${held ? `. Marked noise before: ${held}` : ''}`
+  const late = f.held_back && !capped ? `, after the daily cap held it back from ${formatFull(f.held_back, tz)}` : ''
+  return `${its} ${f.notified ? 'is' : 'would be'} firing${since}${late}${held ? `. Marked noise before: ${held}` : ''}`
 }
 
 /** Whether this finding needs a verdict, from whether it notifies people. */
@@ -514,7 +523,8 @@ function hint(f: Finding, shadow: boolean): string {
     return 'This one was sent to Alertmanager. Give it a verdict: that’s how you tell whether notifications are worth it.'
   if (f.would_notify && shadow)
     return 'This one would have notified. Give it a verdict: that’s how you tell whether notifications would be worth it.'
-  if (f.would_notify) return 'This one qualified for a notification, but the daily cap held it back. Give it a verdict.'
+  if (f.would_notify)
+    return 'This one qualified for a notification, but the daily cap held it back: it notifies once the cap has room, if it still qualifies. Give it a verdict.'
   return 'This one doesn’t notify. Mark it only if the verdict is wrong; a correct dismissal needs nothing.'
 }
 

@@ -377,3 +377,82 @@ func TestRecheckSkips(t *testing.T) {
 		t.Fatalf("an alert marked noise checked: %+v", r.pending[c.ID])
 	}
 }
+
+// TestCapFreed: findings the daily cap held back notify once it has room, the most severe first, then the longest
+// held, each saying it was sent late; one marked noise meanwhile doesn't; and the store holds when each notified, for
+// a restart's cap.
+func TestCapFreed(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	sink := &alertSink{}
+	r := notifyRunner(t, sink, t0)
+	r.cfg.Notify.Alertmanager.MaxPerDay = 1
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+	cand := func(id string) correlate.Candidate {
+		return correlate.Candidate{ID: id + "@1", Fingerprint: id, Start: t0, Title: id, Signals: []detect.Signal{{ID: id, Entity: host, Start: t0}}}
+	}
+	judge(t, r, cand("disk"), 1, t0, "anomaly", "warning")
+	cpu := judge(t, r, cand("cpu"), 1, t0.Add(time.Hour), "anomaly", "warning")
+	oom := judge(t, r, cand("oom"), 1, t0.Add(2*time.Hour), "anomaly", "critical")
+	swap := judge(t, r, cand("swap"), 1, t0.Add(2*time.Hour), "anomaly", "warning")
+	if len(sink.received()) != 1 || !cpu.HeldByCap() || !oom.HeldByCap() || !swap.HeldByCap() || cpu.Notified {
+		t.Fatalf("held back: cpu %+v, oom %+v, alerts %d", cpu, oom, len(sink.received()))
+	}
+	if err := r.st.SetFeedback(ctx, swap.ID, finding.Noise, "", t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	r.followFeedback(ctx, t0.Add(3*time.Hour))
+	if !swap.HeldForNoise() {
+		t.Fatalf("a held-back finding marked noise: %+v", swap)
+	}
+	r.sendCapped(ctx, t0.Add(23*time.Hour))
+	if len(sink.received()) != 1 {
+		t.Fatalf("sent with the cap full: %v", sink.received()[1:])
+	}
+
+	// A day after the first notification, room for one: the critical goes first, saying how late it is.
+	r.sendCapped(ctx, t0.Add(24*time.Hour+time.Minute))
+	got := sink.received()
+	want := "S. Sent late: notify.alertmanager.max_per_day held it back for 22h1m."
+	if len(got) != 2 || got[1][0].Labels["finding"] != oom.Short() || got[1][0].Annotations["description"] != want ||
+		!oom.Firing() || oom.HeldByCap() || !cpu.HeldByCap() {
+		t.Fatalf("room for one: alerts %+v, oom %+v", got[1:], oom)
+	}
+	if stored, err := r.st.FindingOf(ctx, oom.ID); err != nil || !stored.Notified || stored.HeldByCap() {
+		t.Errorf("stored: %+v, %v", stored, err)
+	}
+	// Sent again, it still says so.
+	r.resend(ctx, t0.Add(24*time.Hour+2*time.Minute))
+	if got := sink.received(); len(got) != 3 || len(got[2]) != 2 {
+		t.Fatalf("resent: %+v", got[2:])
+	} else {
+		for _, a := range got[2] {
+			if a.Labels["finding"] == oom.Short() && a.Annotations["description"] != want {
+				t.Errorf("resent: %q, want %q", a.Annotations["description"], want)
+			}
+		}
+	}
+
+	// A day after that, the warning; the one marked noise never.
+	r.sendCapped(ctx, t0.Add(48*time.Hour+2*time.Minute))
+	if got := sink.received(); len(got) != 4 || got[3][0].Labels["finding"] != cpu.Short() || !cpu.Firing() {
+		t.Fatalf("room for the warning: %+v", got[3:])
+	}
+	r.sendCapped(ctx, t0.Add(72*time.Hour+3*time.Minute))
+	if len(sink.received()) != 4 || swap.Firing() {
+		t.Fatalf("the one marked noise sent: %+v", sink.received()[4:])
+	}
+	if got := series(r.m.notifyDecisions); got[`decision="cap_freed"`] != 2 || got[`decision="daily_cap"`] != 3 {
+		t.Errorf("decisions %v", got)
+	}
+
+	// A restart counts the last day's notifications from the store: the warning's, at a cap of one.
+	since, err := r.st.NotifiedSince(ctx, t0.Add(48*time.Hour+3*time.Minute-24*time.Hour))
+	if err != nil || len(since) != 1 || !since[0].Equal(t0.Add(48*time.Hour+2*time.Minute)) {
+		t.Fatalf("notified since: %v, %v; want the warning's", since, err)
+	}
+	r.notifiedOn = since
+	if r.withinDailyLimit(t0.Add(48*time.Hour + 3*time.Minute)) {
+		t.Error("a restart freed the cap")
+	}
+}

@@ -630,6 +630,10 @@ func (r *Runner) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The daily cap counts the last 24 hours' notifications, an earlier run's too, so a restart doesn't free it.
+	if r.notifiedOn, err = r.st.NotifiedSince(ctx, now.Add(-24*time.Hour)); err != nil {
+		return err
+	}
 	if cfg.LLM != nil {
 		if err := r.startWorker(ctx, eps); err != nil {
 			return fmt.Errorf("llm: %w", err)
@@ -817,6 +821,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	if r.notifier != nil && !r.cfg.Notify.Shadow {
 		r.sendUnsent(ctx, to)
+		r.sendCapped(ctx, to)
 		r.resend(ctx, to)
 	}
 

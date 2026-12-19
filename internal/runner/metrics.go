@@ -224,7 +224,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"kind", "prompt", "verdict", "would_notify"}),
 		notifyDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_notify_decisions_total",
-			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity, suppressed, enriched or noise.",
+			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity, suppressed, enriched, noise, or cap_freed for a finding the daily cap held back, sent once it had room.",
 		}, []string{"decision"}),
 		alertsResolved: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_notifications_resolved_total",
@@ -547,7 +547,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.rejudgeChanges, []string{"notify", "quiet"}, []string{"notify", "quiet"})
 	zeroCounters(m.notifyDecisions, []string{
 		"notify", "changed", "shadow", "daily_cap", finding.NotAnomaly, finding.LowConfidence,
-		finding.BelowMinSeverity, finding.Suppressed, "enriched", "noise",
+		finding.BelowMinSeverity, finding.Suppressed, "enriched", "noise", "cap_freed",
 	})
 	zeroCounters(m.alertsResolved, []string{"ended", finding.AlertRejudged, finding.AlertRechecked, finding.AlertNoise})
 	zeroCounters(m.enrichments, []string{"sent", "updated", "resolved", "error", "shadow", "daily_cap"})
