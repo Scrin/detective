@@ -159,7 +159,7 @@ func TestNotifyRetries(t *testing.T) {
 }
 
 // TestNotifyUntriaged notifies a critical candidate the LLM hasn't judged after half an hour, as untriaged and
-// critical; the triage that comes later follows it as a judgement again, and leaves the alert as it was.
+// critical; the triage that comes later follows it as a judgement again, and resolves the alert when it's harmless.
 func TestNotifyUntriaged(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
@@ -184,7 +184,7 @@ func TestNotifyUntriaged(t *testing.T) {
 		t.Fatalf("after half an hour: finding %+v, alerts %v", f, sink.received())
 	}
 
-	// The LLM answers: harmless. The finding has its verdict now, and the alert stays as it was.
+	// The LLM answers: harmless. The finding has its verdict now, and the alert is resolved, saying so.
 	r.work.triaged <- triaged{candidate: job.candidate, cs: &agent.Case{Candidate: c.ID, Verdict: &agent.Verdict{
 		Verdict: "expected", Severity: "info", Confidence: "high", Title: "a batch job hit its own limit", Summary: "S.",
 	}}}
@@ -192,11 +192,12 @@ func TestNotifyUntriaged(t *testing.T) {
 	f = r.findings[c.ID]
 	earlier, err := r.st.Judgements(ctx, c.ID)
 	if f.Judgements() != 2 || f.Verdict.Verdict != "expected" || !f.Notified || f.Alerted == nil || f.Alerted.Severity != "critical" ||
-		err != nil || len(earlier) != 1 || earlier[0].Verdict.Verdict != finding.VerdictUntriaged || len(sink.received()) != 1 {
+		f.Firing() || err != nil || len(earlier) != 1 || earlier[0].Verdict.Verdict != finding.VerdictUntriaged || len(sink.received()) != 2 {
 		t.Fatalf("after the triage: finding %+v, earlier %+v %v, alerts %d", f, earlier, err, len(sink.received()))
 	}
-	if a := r.notifier.Alert(ctx, *f, t0.Add(32*time.Minute)); a.Labels["severity"] != "critical" || !a.EndsAt.Equal(t0.Add(32*time.Minute+time.Hour)) {
-		t.Errorf("the alert sent again: %+v", a)
+	if a := sink.received()[1]; len(a) != 1 || a[0].Labels["severity"] != "critical" || !a[0].EndsAt.Equal(t0.Add(31*time.Minute)) ||
+		a[0].Annotations["summary"] != "Triaged as expected, info: a batch job hit its own limit" {
+		t.Errorf("the resolve: %+v", a)
 	}
 	// Both judgements counted: the untriaged one, notifying, and the LLM's first triage, not.
 	want := map[string]float64{

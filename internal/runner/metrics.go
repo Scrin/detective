@@ -81,6 +81,7 @@ type metrics struct {
 	verifierNotes    *prometheus.CounterVec
 	judgements       *prometheus.CounterVec
 	notifyDecisions  *prometheus.CounterVec
+	alertsResolved   *prometheus.CounterVec
 	enrichments      *prometheus.CounterVec
 	suppressed       *prometheus.CounterVec
 	loggedLines      *prometheus.CounterVec
@@ -225,6 +226,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_notify_decisions_total",
 			Help: "What the notification gate decided for each judgement: notify, changed, shadow, daily_cap, not_anomaly, low_confidence, below_min_severity, suppressed or enriched.",
 		}, []string{"decision"}),
+		alertsResolved: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_notifications_resolved_total",
+			Help: "Alerts of findings resolved, by reason (ended: with the finding; rejudged: a judgement again didn't notify); in shadow mode, those that would have been.",
+		}, []string{"reason"}),
 		enrichments: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_enrichments_total",
 			Help: "Enrichments of the alerts that joined candidates, by result: sent, updated, resolved, error, shadow or daily_cap.",
@@ -406,6 +411,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.verifierNotes)
 	f(m.judgements)
 	f(m.notifyDecisions)
+	f(m.alertsResolved)
 	f(m.enrichments)
 	f(m.suppressed)
 	f(m.loggedLines)
@@ -543,6 +549,7 @@ func (m *metrics) zero(cfg *config.Config) {
 		"notify", "changed", "shadow", "daily_cap", finding.NotAnomaly, finding.LowConfidence,
 		finding.BelowMinSeverity, finding.Suppressed, "enriched",
 	})
+	zeroCounters(m.alertsResolved, []string{"ended", finding.AlertRejudged})
 	zeroCounters(m.enrichments, []string{"sent", "updated", "resolved", "error", "shadow", "daily_cap"})
 	zeroCounters(m.notifications, result)
 	ams := make([]string, len(cfg.Alertmanagers))

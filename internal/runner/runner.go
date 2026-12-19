@@ -1101,7 +1101,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	for id, f := range r.findings {
 		r.seal(ctx, id, f.Judgements())
 		// Saved with the candidate since it notified, unless an earlier version saved it, or the run stopped first.
-		if f.Notified || r.cfg.Notify.Shadow && f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity) == "" {
+		if f.Notified || !f.AlertStart.IsZero() || r.cfg.Notify.Shadow && f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity) == "" {
 			r.corr.MarkNotified(id)
 		}
 	}

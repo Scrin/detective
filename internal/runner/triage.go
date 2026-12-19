@@ -408,11 +408,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if prev != nil {
 		f.Judgement = prev.Judgements() + 1
 		f.Added = slices.DeleteFunc(slices.Clone(f.Signals), func(s string) bool { return slices.Contains(prev.Signals, s) })
-		f.Notified, f.Alerted = prev.Notified, prev.Alerted
-		if prev.Notified && prev.Alerted == nil {
-			v := prev.Verdict
-			f.Alerted = &v
-		}
+		f.CarryAlert(*prev)
 	}
 	notifiable := f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)
 	if notifiable && (prev == nil || !prev.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)) {
@@ -474,21 +470,29 @@ func judgementKind(again bool) string {
 	return "first"
 }
 
-// notify sends finding f to Alertmanager when it qualifies, outside shadow mode: a finding an earlier judgement
-// notified has its alert moved to f's verdict; another is sent within max_per_day. A send that fails is tried again
-// each evaluation (sendUnsent). An alert an earlier judgement sent stays as it was when f doesn't qualify, until the
-// candidate ends.
+// notify sends finding f to Alertmanager when it qualifies, outside shadow mode: a finding whose alert is out has it
+// moved to f's verdict; another is sent within max_per_day, again when its alert ended early. A send that fails is
+// tried again each evaluation (sendUnsent). An alert that fires is resolved when f doesn't qualify. In shadow mode
+// nothing new is sent, and f records the alert that would have been.
 func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) {
 	decide := func(d string) { r.m.notifyDecisions.WithLabelValues(d).Inc() }
+	// Its alert fires, or ended with its candidate: either way, it's moved to f's verdict.
+	out := f.Notified && (f.AlertEnd.IsZero() || !f.End.IsZero())
 	switch why := f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity); {
 	case why != "":
 		decide(why)
-	case holdsAlerts(f) && !f.Notified && r.alertsCover(f):
+		if f.Firing() {
+			r.unalert(ctx, f, now)
+		}
+	case holdsAlerts(f) && !out && !f.Firing() && r.alertsCover(f):
 		decide("enriched") // the person has an alert as urgent; its enrichment says what's behind it
 	case r.cfg.Notify.Shadow:
 		decide("shadow")
 		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would
-	case f.Notified:
+		if !f.Firing() {
+			f.AlertStart, f.AlertEnd, f.AlertEndReason = now, time.Time{}, ""
+		}
+	case out:
 		decide("changed")
 		r.realert(ctx, f, now)
 	case !r.withinDailyLimit(now):
@@ -497,6 +501,8 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 			"max_per_day", r.cfg.Notify.Alertmanager.MaxPerDay)
 	default:
 		decide("notify")
+		v := f.Verdict
+		f.Alerted = &v // a new alert, from this verdict, whatever an alert that ended early carried
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.m.notifications.WithLabelValues("error").Inc()
 			r.unsent[f.ID] = true
@@ -510,16 +516,35 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 // notified records that f's alert went out, and that its candidate isn't to be folded into another, which would end
 // the alert.
 func (r *Runner) notified(ctx context.Context, f *finding.Finding, now time.Time) {
+	again := f.Notified
 	f.Notified = true
 	r.corr.MarkNotified(f.ID)
-	if f.Judgements() > 1 {
-		v := f.Verdict
-		f.Alerted = &v
-	}
+	v := f.Verdict
+	f.Alerted = &v
+	f.AlertStart, f.AlertEnd, f.AlertEndReason = now, time.Time{}, ""
 	r.notifiedOn = append(r.notifiedOn, now)
 	r.m.notifications.WithLabelValues("ok").Inc()
 	r.logs.notify.Log(ctx, logging.LevelNotice, "notified", "finding", f.Short(), "severity", f.Verdict.Severity, "title", f.Verdict.Title,
-		"judgement", f.Judgements(), "after", now.Sub(f.JudgedAt).Round(time.Minute))
+		"judgement", f.Judgements(), "after", now.Sub(f.JudgedAt).Round(time.Minute), "again", again)
+}
+
+// unalert resolves f's firing alert while f goes on, f being a judgement again that doesn't notify; in shadow mode
+// f records the alert that would have been resolved. A resolve that fails isn't tried again: the alert is no longer
+// sent, so it lapses within the hour.
+func (r *Runner) unalert(ctx context.Context, f *finding.Finding, now time.Time) {
+	f.AlertEnd, f.AlertEndReason = now, finding.AlertRejudged
+	r.m.alertsResolved.WithLabelValues(finding.AlertRejudged).Inc()
+	if !f.Notified {
+		r.logs.notify.InfoContext(ctx, "notification resolved", "finding", f.Short(), "reason", finding.AlertRejudged, "shadow", true,
+			"verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity)
+		return
+	}
+	if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Resolved(ctx, *f, now)}); err != nil {
+		r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err, "then", "the alert lapses within the hour")
+		return
+	}
+	r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "reason", finding.AlertRejudged,
+		"verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity)
 }
 
 // sendUnsent tries again to send the findings whose notification failed, until it goes, or the finding ends or no
@@ -528,7 +553,7 @@ func (r *Runner) sendUnsent(ctx context.Context, now time.Time) {
 	for id := range r.unsent {
 		f := r.findings[id]
 		switch {
-		case f == nil || f.Notified || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity):
+		case f == nil || f.Firing() || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity):
 			delete(r.unsent, id)
 			continue
 		case !r.withinDailyLimit(now):
@@ -608,11 +633,11 @@ func (r *Runner) withinDailyLimit(now time.Time) bool {
 	return limit <= 0 || len(r.notifiedOn) < limit
 }
 
-// resend keeps notified open findings firing in Alertmanager.
+// resend keeps the alerts of open findings firing in Alertmanager, until they're resolved.
 func (r *Runner) resend(ctx context.Context, now time.Time) {
 	var alerts []alertmanager.Alert
 	for _, f := range r.findings {
-		if f.Notified {
+		if f.Notified && f.Firing() {
 			alerts = append(alerts, r.notifier.Alert(ctx, *f, now))
 		}
 	}
@@ -634,14 +659,18 @@ func (r *Runner) endFinding(ctx context.Context, id string, end, now time.Time) 
 	if f == nil {
 		return
 	}
+	firing := f.Firing()
 	delete(r.findings, id)
 	f.End = end
 	r.endEnrichments(ctx, f, end, now)
-	if f.Notified {
+	if firing {
+		r.m.alertsResolved.WithLabelValues("ended").Inc()
+	}
+	if firing && f.Notified {
 		if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Alert(ctx, *f, now)}); err != nil {
 			r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err)
 		} else {
-			r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "end", end.UTC())
+			r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "reason", "ended", "end", end.UTC())
 		}
 	}
 	if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {

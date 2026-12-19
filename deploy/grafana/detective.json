@@ -10045,7 +10045,7 @@
     {
       "type": "timeseries",
       "title": "Notifications per hour",
-      "description": "Findings sent to Alertmanager. Nothing is sent in shadow mode.",
+      "description": "Findings sent to Alertmanager, and their alerts resolved before the findings ended, such as when a judgement again no longer notifies. Nothing is sent in shadow mode; resolved early then counts those that would have been.",
       "id": 18,
       "datasource": {
         "type": "prometheus",
@@ -10078,6 +10078,18 @@
           "expr": "sum(increase(detective_notifications_total{job=\"$job\", instance=~\"$instance\", result=\"error\"}[1h]))",
           "legendFormat": "failed",
           "refId": "B",
+          "range": true,
+          "instant": false,
+          "interval": "1h"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(detective_notifications_resolved_total{job=\"$job\", instance=~\"$instance\", reason!=\"ended\"}[1h]))",
+          "legendFormat": "resolved early",
+          "refId": "C",
           "range": true,
           "instant": false,
           "interval": "1h"
@@ -10134,6 +10146,21 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "#d03b3b"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "resolved early"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8e"
                 }
               }
             ]

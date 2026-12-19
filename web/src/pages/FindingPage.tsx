@@ -1,7 +1,18 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useFinding, useFindings, useGiveFeedback, useSettings } from '../api/queries'
-import type { AlertNote, Case, Cause, Detail, Enrichment, Evidence, Feedback, Finding, Message } from '../api/types'
+import type {
+  AlertEndReason,
+  AlertNote,
+  Case,
+  Cause,
+  Detail,
+  Enrichment,
+  Evidence,
+  Feedback,
+  Finding,
+  Message,
+} from '../api/types'
 import {
   ConfidenceMeter,
   FeedbackBadge,
@@ -69,6 +80,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
   const problems = f.problems ?? cs?.problems
   const causes = numberCauses(cs?.answer, v, problems)
   const notes = otherProblems(problems, causes)
+  const alert = alertState(f, tz)
 
   return (
     // Labels, IDs and fingerprints run long without spaces: they wrap anywhere rather than widen the page.
@@ -113,6 +125,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
             <Pair key={p}>{p}</Pair>
           ))}
         </div>
+        {alert && <p className="mt-2 text-sm text-zinc-400">{alert}</p>}
       </header>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
@@ -456,6 +469,26 @@ function enrichmentStatus(e: Enrichment, tz: string): string {
   if (e.before) parts.push('judged before they joined')
   parts.push(e.end ? `ended ${formatFull(e.end, tz)}` : 'still firing')
   return parts.join('; ')
+}
+
+const endReasons: Record<AlertEndReason, string> = {
+  rejudged: 'judged again as no longer worth notifying',
+}
+
+/**
+ * What became of the alert of a finding that notified, or would have in shadow mode: still firing, or resolved before
+ * the finding ended, and why. Nothing for an alert that ended with its finding.
+ */
+function alertState(f: Finding, tz: string): string | null {
+  if (!f.notified && !f.alert_start) return null
+  const its = f.notified ? 'Its alert' : 'In shadow mode, its alert'
+  if (f.alert_end) {
+    const reason = f.alert_end_reason ? `: ${endReasons[f.alert_end_reason]}` : ''
+    return `${its} ${f.notified ? 'was' : 'would have been'} resolved ${formatFull(f.alert_end, tz)}${reason}`
+  }
+  if (f.end) return null
+  const since = f.alert_start ? ` since ${formatFull(f.alert_start, tz)}` : ''
+  return `${its} ${f.notified ? 'is' : 'would be'} firing${since}`
 }
 
 /** Whether this finding needs a verdict, from whether it notifies people. */

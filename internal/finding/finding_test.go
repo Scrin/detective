@@ -17,6 +17,7 @@ import (
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 )
@@ -60,6 +61,61 @@ func TestAlert(t *testing.T) {
 	}
 	if !maps.Equal(n.Alert(t.Context(), f, now).Labels, a.Labels) {
 		t.Error("labels changed between updates")
+	}
+}
+
+// TestResolved: an alert resolved while its finding goes on keeps the labels of the verdict it carried, ends now, and
+// says in its text why: the judgement again, the triage of an untriaged alert, or the suppression rule.
+func TestResolved(t *testing.T) {
+	n := finding.NewNotifier(nil, config.NotifyAlertmanager{})
+	f := sample()
+	carried := f.Verdict
+	f.Notified, f.Alerted = true, &carried
+	f.Verdict = agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "high", Title: "Backups rotate at noon", Summary: "They always do."}
+	now := f.Start.Add(time.Hour)
+	a := n.Resolved(t.Context(), f, now)
+	if a.Labels["severity"] != "warning" || !a.EndsAt.Equal(now) || a.Annotations["summary"] != "Judged again as expected, info: Backups rotate at noon" ||
+		a.Annotations["description"] != "Judged again as expected, info. They always do." {
+		t.Errorf("resolved = %+v", a)
+	}
+	for _, c := range []struct {
+		name   string
+		change func(f *finding.Finding)
+		want   string
+	}{
+		{"untriaged", func(f *finding.Finding) { f.Alerted.Verdict = finding.VerdictUntriaged }, "Triaged as expected, info: "},
+		{"low confidence", func(f *finding.Finding) { f.Verdict.Verdict, f.Verdict.Confidence = "anomaly", "low" }, "Judged again as anomaly, info, of low confidence: "},
+		{"suppressed", func(f *finding.Finding) { f.Suppressed = &correlate.Suppression{Rule: "backups", Action: "quiet"} }, "Quieted by the suppression rule backups: "},
+	} {
+		g := f
+		v := *f.Alerted
+		g.Alerted = &v
+		c.change(&g)
+		if got := n.Resolved(t.Context(), g, now).Annotations["summary"]; !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: summary %q, want it to start %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestFiring: an alert fires from its notification, or in shadow mode the one that would have been, until it's
+// resolved early or its finding ends.
+func TestFiring(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		f    finding.Finding
+		want bool
+	}{
+		{"never notified", finding.Finding{}, false},
+		{"notified", finding.Finding{Notified: true, AlertStart: now}, true},
+		{"notified before the start was kept", finding.Finding{Notified: true}, true},
+		{"would have, in shadow mode", finding.Finding{AlertStart: now}, true},
+		{"resolved early", finding.Finding{Notified: true, AlertStart: now, AlertEnd: now, AlertEndReason: finding.AlertRejudged}, false},
+		{"ended", finding.Finding{Notified: true, AlertStart: now, End: now}, false},
+	} {
+		if got := c.f.Firing(); got != c.want {
+			t.Errorf("%s: firing %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

@@ -62,9 +62,17 @@ type Finding struct {
 	JudgedAt time.Time `json:"judged_at,omitzero"`
 	Signals  []string  `json:"signals,omitempty"`
 	Added    []string  `json:"added,omitempty"`
-	// Alerted is the verdict its alert carries, when an earlier judgement notified: a later judgement that wouldn't
-	// notify leaves the alert as it was until the candidate ends.
+	// Alerted is the verdict its alert carries: that of the judgement that last notified, or moved the alert to its
+	// severity. Missing on findings that notified at their first judgement before it was kept for every alert.
 	Alerted *agent.Verdict `json:"alerted,omitempty"`
+	// AlertStart is when its alert last went out as new: at its first notification, and again when it notified after
+	// its alert had ended early. In shadow mode, when it would have. Zero when it never notified, and on findings from
+	// before it was kept.
+	AlertStart time.Time `json:"alert_start,omitzero"`
+	// AlertEnd is when its alert was resolved while the finding went on, and AlertEndReason why (AlertRejudged); zero
+	// while the alert fires, and when it ends with the finding. In shadow mode, when it would have been.
+	AlertEnd       time.Time `json:"alert_end,omitzero"`
+	AlertEndReason string    `json:"alert_end_reason,omitempty"`
 	// Suppressed is the quiet suppression rule that kept this judgement from notifying, if any.
 	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
 	// Enrichments are what was sent beside the alerts that joined the candidate, one for each alert rule.
@@ -112,6 +120,28 @@ func (f *Finding) Enrichment(alert string) *Enrichment {
 
 // Judgements returns how many times the candidate was judged, counting findings from before Judgement as one.
 func (f Finding) Judgements() int { return max(f.Judgement, 1) }
+
+// Why a finding's alert ended while the finding went on, in AlertEndReason.
+const (
+	// AlertRejudged: a judgement again didn't notify.
+	AlertRejudged = "rejudged"
+)
+
+// Firing reports whether f's alert is firing: f notified, or in shadow mode would have, its alert wasn't resolved
+// early, and f goes on.
+func (f Finding) Firing() bool {
+	return (f.Notified || !f.AlertStart.IsZero()) && f.AlertEnd.IsZero() && f.End.IsZero()
+}
+
+// CarryAlert takes over the state of prev's alert, prev being the candidate's judgement before f.
+func (f *Finding) CarryAlert(prev Finding) {
+	f.Notified, f.Alerted = prev.Notified, prev.Alerted
+	f.AlertStart, f.AlertEnd, f.AlertEndReason = prev.AlertStart, prev.AlertEnd, prev.AlertEndReason
+	if prev.Notified && prev.Alerted == nil {
+		v := prev.Verdict
+		f.Alerted = &v
+	}
+}
 
 // New makes the finding for candidate c from a verified verdict.
 func New(c correlate.Candidate, cs *agent.Case) Finding {
@@ -254,6 +284,29 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 		}
 		a.GeneratorURL = a.Annotations[FindingURL]
 	}
+	return a
+}
+
+// Resolved is f's alert resolved at now while f goes on, f being a judgement again that doesn't notify: its labels
+// are those of the alert, from the verdict it carried, and its summary and description say why it ended, from f's
+// judgement, so the message a receiver sends for the resolve explains itself.
+func (n *Notifier) Resolved(ctx context.Context, f Finding, now time.Time) alertmanager.Alert {
+	a := n.Alert(ctx, f, now)
+	a.EndsAt = now
+	v := f.Verdict
+	lead := "Judged again as "
+	if f.Alerted != nil && f.Alerted.Verdict == VerdictUntriaged {
+		lead = "Triaged as "
+	}
+	lead += v.Verdict + ", " + v.Severity
+	switch {
+	case f.Suppressed != nil:
+		lead = "Quieted by the suppression rule " + f.Suppressed.Rule
+	case v.Verdict == "anomaly" && v.Confidence == "low":
+		lead += ", of low confidence"
+	}
+	a.Annotations["summary"] = plain(lead+": "+v.Title, 200)
+	a.Annotations["description"] = plain(lead+". "+description(v), 400)
 	return a
 }
 

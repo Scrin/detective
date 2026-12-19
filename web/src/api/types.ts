@@ -6,6 +6,9 @@ export type VerdictName = 'anomaly' | 'expected' | 'inconclusive' | 'untriaged'
 export type Confidence = 'high' | 'medium' | 'low'
 export type Feedback = 'useful' | 'noise' | 'wrong-cause'
 
+/** Why a finding's alert was resolved while the finding went on: a judgement again didn't notify. */
+export type AlertEndReason = 'rejudged'
+
 export interface Cause {
   text: string
   evidence: string[] | null
@@ -69,8 +72,19 @@ export interface Finding {
   signals?: string[]
   /** The IDs of those that joined after the judgement before. */
   added?: string[]
-  /** The verdict the finding's alert carries, when an earlier judgement notified and this one changed it. */
+  /**
+   * The verdict the finding's alert carries: that of the judgement that last notified, or moved the alert to its
+   * severity. Missing on findings that notified at their first judgement before it was kept for every alert.
+   */
   alerted?: Verdict
+  /**
+   * When its alert last went out as new; in shadow mode, when it would have. Missing when it never notified, and on
+   * findings from before it was kept.
+   */
+  alert_start?: string
+  /** When its alert was resolved while the finding went on (in shadow mode, would have been), and why. */
+  alert_end?: string
+  alert_end_reason?: AlertEndReason
   /** What was sent beside the alerts that joined its candidate, one for each alert rule. */
   enrichments?: Enrichment[]
 }

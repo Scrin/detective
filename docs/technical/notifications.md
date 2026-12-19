@@ -8,7 +8,7 @@ Alertmanager, which routes it like any other alert. People's feedback on finding
 [`notify.shadow`](configuration.md#notify) is on by default: findings are stored and annotated in Grafana, but
 nothing goes to Alertmanager. Start with it on, review what Detective finds in the [web UI](web-ui.md), and turn it
 off once the findings are worth notifying. The overview shows how many findings a day would notify, and how many of
-those were useful.
+those were useful. A finding records the alert it would have had, and when that would have been resolved, as below.
 
 ## Alertmanager
 
@@ -16,14 +16,21 @@ Outside shadow mode, an anomaly at `notify.alertmanager.min_severity` or above, 
 configured [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), up to `max_per_day` a day, and is
 sent again while it's open.
 
-- **Judged again:** a finding judged again that becomes notifiable notifies then; one judged again at another
-  severity moves its alert to it; one judged again lower keeps its alert until its candidate ends.
+- **Judged again:** the alert follows the latest judgement. A finding judged again that becomes notifiable notifies
+  then; one judged again at another severity moves its alert to it; one judged again as no longer notifiable
+  (harmless, below `min_severity`, of low confidence, or quieted by a suppression rule) has its alert resolved at
+  once, and the resolve's summary and description say why, such as "Judged again as expected, info: …", so the
+  message your receiver sends for it explains itself. Judged notifiable once more, it notifies again, as a new alert
+  that counts towards `max_per_day`.
 - **Retries:** a notification that fails to send is tried again each evaluation, until it goes or its candidate ends.
 - **Untriaged:** a candidate critical on its own evidence, such as a disk about to fill, that the LLM hasn't judged
   within 30 minutes notifies as `untriaged` at `critical`; its triage goes on, and its verdict follows as a judgement
-  again does.
+  again does: a harmless one resolves the alert ("Triaged as expected, …").
 - **Resolving:** alerts are sent with an `endsAt` an hour ahead and again each evaluation, so a restart or a slow
-  deploy doesn't resolve them; a finding that ends is resolved at once.
+  deploy doesn't resolve them; a finding that ends is resolved at once, as is one judged again as above. A resolve
+  Alertmanager doesn't take isn't tried again: the alert is no longer sent, so it lapses within the hour.
+  `detective_notifications_resolved_total` counts the resolves by reason, and the finding's page in the web UI says
+  when its alert was resolved, and why.
 - **Alerts from your rules:** with [`alerts`](alerts.md), the judgement of a candidate an alert joined goes beside the
   alert as a `DetectiveEnrichment`, whatever its verdict ([the enrichment](alerts.md#the-enrichment)); the finding
   doesn't notify on its own when one of the alerts is at least as severe as its verdict.

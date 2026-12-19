@@ -33,7 +33,7 @@ import (
 // TestRejudge follows a host's candidate through its judgements, with the worker played by the test: judged
 // harmless; a signal joins and waits for the spacing while another joins, and both are judged together as an
 // anomaly, which notifies; a critical signal is judged at once and raises the alert's severity; a later judgement
-// that wouldn't notify leaves the alert as it was; and the limit holds the next growth back.
+// that wouldn't notify resolves the alert; and the limit holds the next growth back.
 func TestRejudge(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
@@ -170,17 +170,24 @@ func TestRejudge(t *testing.T) {
 		t.Fatalf("re-alert: %+v", sent)
 	}
 
-	// A judgement that wouldn't notify leaves the alert as it was.
+	// A judgement that wouldn't notify resolves the alert: the labels it had, the new judgement's words.
 	grow(sig("swap", 45*time.Minute, true))
 	job = step(45 * time.Minute)
 	answer(job, "expected", "info")
 	step(46 * time.Minute)
 	f = current()
-	if f.Judgements() != 4 || f.Verdict.Verdict != "expected" || !f.Notified || f.Alerted == nil || f.Alerted.Severity != "critical" || len(sent) != 2 {
+	if f.Judgements() != 4 || f.Verdict.Verdict != "expected" || !f.Notified || f.Alerted == nil || f.Alerted.Severity != "critical" ||
+		!f.AlertEnd.Equal(t0.Add(46*time.Minute)) || f.AlertEndReason != finding.AlertRejudged || f.Firing() || len(sent) != 3 {
 		t.Fatalf("lower judgement: %+v, alerts %d", f, len(sent))
 	}
-	if a := r.notifier.Alert(ctx, *r.findings[c.ID], t0.Add(47*time.Minute)); a.Labels["severity"] != "critical" {
-		t.Errorf("the alert sent again: %+v", a)
+	if a := sent[2]; len(a) != 1 || a[0].Labels["severity"] != "critical" || !a[0].EndsAt.Equal(t0.Add(46*time.Minute)) ||
+		a[0].Annotations["summary"] != "Judged again as expected, info: expected info" {
+		t.Errorf("the resolve: %+v", a)
+	}
+	// Resolved, it isn't sent again.
+	r.resend(ctx, t0.Add(47*time.Minute))
+	if len(sent) != 3 {
+		t.Errorf("a resolved alert sent again: %+v", sent[3:])
 	}
 	// The fourth judgement was the last: it sealed the candidate, so new signals go to candidates of their own.
 	if open := r.corr.Open(); len(open) != 1 || !open[0].Sealed || counter(t, r.m.sealed) != 1 {
@@ -210,7 +217,7 @@ func TestRejudge(t *testing.T) {
 	if got := series(r.m.triageSeconds); got[`kind="first"`] != 1 || got[`kind="again"`] != 3 {
 		t.Errorf("triages timed = %v", got)
 	}
-	if got := series(r.m.amPosts); len(got) != 1 || got[`alertmanager="alertmanager",result="ok"`] != 2 {
+	if got := series(r.m.amPosts); len(got) != 1 || got[`alertmanager="alertmanager",result="ok"`] != 3 {
 		t.Errorf("posts = %v", got)
 	}
 }
