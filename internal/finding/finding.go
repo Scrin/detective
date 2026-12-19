@@ -69,10 +69,16 @@ type Finding struct {
 	// its alert had ended early. In shadow mode, when it would have. Zero when it never notified, and on findings from
 	// before it was kept.
 	AlertStart time.Time `json:"alert_start,omitzero"`
-	// AlertEnd is when its alert was resolved while the finding went on, and AlertEndReason why (AlertRejudged); zero
-	// while the alert fires, and when it ends with the finding. In shadow mode, when it would have been.
+	// AlertEnd is when its alert was resolved while the finding went on, and AlertEndReason why (AlertRejudged,
+	// AlertNoise); zero while the alert fires, and when it ends with the finding. In shadow mode, when it would have
+	// been.
 	AlertEnd       time.Time `json:"alert_end,omitzero"`
 	AlertEndReason string    `json:"alert_end_reason,omitempty"`
+	// NoiseSeverity is the severity of its alert when a person marked the finding noise, and NoiseJudgement the
+	// judgement they marked: from then, the candidate notifies only when judged more severe. Empty when no finding of
+	// the candidate that notified, or would have, was marked noise.
+	NoiseSeverity  string `json:"noise_severity,omitempty"`
+	NoiseJudgement int    `json:"noise_judgement,omitempty"`
 	// Suppressed is the quiet suppression rule that kept this judgement from notifying, if any.
 	Suppressed *correlate.Suppression `json:"suppressed,omitempty"`
 	// Enrichments are what was sent beside the alerts that joined the candidate, one for each alert rule.
@@ -125,18 +131,38 @@ func (f Finding) Judgements() int { return max(f.Judgement, 1) }
 const (
 	// AlertRejudged: a judgement again didn't notify.
 	AlertRejudged = "rejudged"
+	// AlertNoise: a person marked the finding noise, or a judgement again wasn't more severe than the one they marked.
+	AlertNoise = "noise"
 )
 
 // Firing reports whether f's alert is firing: f notified, or in shadow mode would have, its alert wasn't resolved
 // early, and f goes on.
 func (f Finding) Firing() bool {
-	return (f.Notified || !f.AlertStart.IsZero()) && f.AlertEnd.IsZero() && f.End.IsZero()
+	return f.Alerting() && f.AlertEnd.IsZero() && f.End.IsZero()
+}
+
+// Alerting reports whether f notified, or in shadow mode would have, whether its alert still fires or not.
+func (f Finding) Alerting() bool { return f.Notified || !f.AlertStart.IsZero() }
+
+// AlertSeverity is the severity of f's alert: that of the verdict it carries.
+func (f Finding) AlertSeverity() string {
+	if f.Alerted != nil {
+		return f.Alerted.Severity
+	}
+	return f.Verdict.Severity
+}
+
+// HeldForNoise reports whether f is kept from notifying because a person marked the candidate noise at a severity
+// f's verdict doesn't exceed.
+func (f Finding) HeldForNoise() bool {
+	return f.NoiseSeverity != "" && atLeast(config.Severity(f.NoiseSeverity), config.Severity(f.Verdict.Severity))
 }
 
 // CarryAlert takes over the state of prev's alert, prev being the candidate's judgement before f.
 func (f *Finding) CarryAlert(prev Finding) {
 	f.Notified, f.Alerted = prev.Notified, prev.Alerted
 	f.AlertStart, f.AlertEnd, f.AlertEndReason = prev.AlertStart, prev.AlertEnd, prev.AlertEndReason
+	f.NoiseSeverity, f.NoiseJudgement = prev.NoiseSeverity, prev.NoiseJudgement
 	if prev.Notified && prev.Alerted == nil {
 		v := prev.Verdict
 		f.Alerted = &v
@@ -287,13 +313,19 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	return a
 }
 
-// Resolved is f's alert resolved at now while f goes on, f being a judgement again that doesn't notify: its labels
-// are those of the alert, from the verdict it carried, and its summary and description say why it ended, from f's
-// judgement, so the message a receiver sends for the resolve explains itself.
-func (n *Notifier) Resolved(ctx context.Context, f Finding, now time.Time) alertmanager.Alert {
+// Resolved is f's alert resolved at now while f goes on, for reason (AlertRejudged, AlertNoise): its labels are those
+// of the alert, from the verdict it carried, and its summary and description say why it ended, from f's judgement,
+// so the message a receiver sends for the resolve explains itself.
+func (n *Notifier) Resolved(ctx context.Context, f Finding, now time.Time, reason string) alertmanager.Alert {
 	a := n.Alert(ctx, f, now)
 	a.EndsAt = now
 	v := f.Verdict
+	if reason == AlertNoise {
+		lead := "Marked noise in Detective"
+		a.Annotations["summary"] = plain(lead+": "+v.Title, 200)
+		a.Annotations["description"] = plain(lead+": it notifies again only if judged more severe than "+f.NoiseSeverity+". "+description(v), 400)
+		return a
+	}
 	lead := "Judged again as "
 	if f.Alerted != nil && f.Alerted.Verdict == VerdictUntriaged {
 		lead = "Triaged as "

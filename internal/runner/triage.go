@@ -472,8 +472,9 @@ func judgementKind(again bool) string {
 
 // notify sends finding f to Alertmanager when it qualifies, outside shadow mode: a finding whose alert is out has it
 // moved to f's verdict; another is sent within max_per_day, again when its alert ended early. A send that fails is
-// tried again each evaluation (sendUnsent). An alert that fires is resolved when f doesn't qualify. In shadow mode
-// nothing new is sent, and f records the alert that would have been.
+// tried again each evaluation (sendUnsent). An alert that fires is resolved when f doesn't qualify, or isn't more
+// severe than what a person marked noise. In shadow mode nothing new is sent, and f records the alert that would
+// have been.
 func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) {
 	decide := func(d string) { r.m.notifyDecisions.WithLabelValues(d).Inc() }
 	// Its alert fires, or ended with its candidate: either way, it's moved to f's verdict.
@@ -482,13 +483,20 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 	case why != "":
 		decide(why)
 		if f.Firing() {
-			r.unalert(ctx, f, now)
+			r.unalert(ctx, f, now, finding.AlertRejudged)
+		}
+	case f.HeldForNoise():
+		decide("noise")
+		if f.Firing() {
+			r.unalert(ctx, f, now, finding.AlertNoise)
 		}
 	case holdsAlerts(f) && !out && !f.Firing() && r.alertsCover(f):
 		decide("enriched") // the person has an alert as urgent; its enrichment says what's behind it
 	case r.cfg.Notify.Shadow:
 		decide("shadow")
 		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would
+		v := f.Verdict
+		f.Alerted = &v
 		if !f.Firing() {
 			f.AlertStart, f.AlertEnd, f.AlertEndReason = now, time.Time{}, ""
 		}
@@ -528,23 +536,64 @@ func (r *Runner) notified(ctx context.Context, f *finding.Finding, now time.Time
 		"judgement", f.Judgements(), "after", now.Sub(f.JudgedAt).Round(time.Minute), "again", again)
 }
 
-// unalert resolves f's firing alert while f goes on, f being a judgement again that doesn't notify; in shadow mode
-// f records the alert that would have been resolved. A resolve that fails isn't tried again: the alert is no longer
-// sent, so it lapses within the hour.
-func (r *Runner) unalert(ctx context.Context, f *finding.Finding, now time.Time) {
-	f.AlertEnd, f.AlertEndReason = now, finding.AlertRejudged
-	r.m.alertsResolved.WithLabelValues(finding.AlertRejudged).Inc()
+// unalert resolves f's firing alert while f goes on, for reason: f is a judgement again that doesn't notify
+// (finding.AlertRejudged), or was marked noise (finding.AlertNoise). In shadow mode f records the alert that would
+// have been resolved. A resolve that fails isn't tried again: the alert is no longer sent, so it lapses within the
+// hour.
+func (r *Runner) unalert(ctx context.Context, f *finding.Finding, now time.Time, reason string) {
+	f.AlertEnd, f.AlertEndReason = now, reason
+	r.m.alertsResolved.WithLabelValues(reason).Inc()
 	if !f.Notified {
-		r.logs.notify.InfoContext(ctx, "notification resolved", "finding", f.Short(), "reason", finding.AlertRejudged, "shadow", true,
+		r.logs.notify.InfoContext(ctx, "notification resolved", "finding", f.Short(), "reason", reason, "shadow", true,
 			"verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity)
 		return
 	}
-	if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Resolved(ctx, *f, now)}); err != nil {
+	if err := r.notifier.Send(ctx, []alertmanager.Alert{r.notifier.Resolved(ctx, *f, now, reason)}); err != nil {
 		r.logs.notify.WarnContext(ctx, "alertmanager", "finding", f.Short(), "err", err, "then", "the alert lapses within the hour")
 		return
 	}
-	r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "reason", finding.AlertRejudged,
+	r.logs.notify.Log(ctx, logging.LevelNotice, "notification resolved", "finding", f.Short(), "reason", reason,
 		"verdict", f.Verdict.Verdict, "severity", f.Verdict.Severity)
+}
+
+// followFeedback acts on the feedback people give open findings, which the store holds: a finding that notified, or
+// would have, marked noise holds its candidate back at its alert's severity, and has its alert resolved; one whose
+// noise becomes another label before it's judged again is let go, and its alert, resolved for the noise, fires
+// again if its judgement still notifies.
+func (r *Runner) followFeedback(ctx context.Context, now time.Time) {
+	if len(r.findings) == 0 {
+		return
+	}
+	feedback, err := r.st.OpenFeedback(ctx)
+	if err != nil {
+		r.storeFailed(ctx, "read", err, "what", "feedback")
+		return
+	}
+	for _, f := range r.findings {
+		noise := feedback[f.ID] == finding.Noise
+		switch {
+		case noise && f.Alerting() && f.NoiseJudgement != f.Judgements():
+			f.NoiseSeverity, f.NoiseJudgement = f.AlertSeverity(), f.Judgements()
+			r.logs.notify.DebugContext(ctx, "held for noise", "finding", f.Short(), "severity", f.NoiseSeverity)
+			if f.Firing() {
+				r.unalert(ctx, f, now, finding.AlertNoise)
+			}
+		case !noise && f.NoiseJudgement == f.Judgements():
+			f.NoiseSeverity, f.NoiseJudgement = "", 0
+			r.logs.notify.DebugContext(ctx, "noise undone", "finding", f.Short(), "feedback", feedback[f.ID])
+			if f.AlertEndReason == finding.AlertNoise && f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity) {
+				// It fires again: resend sends it at this evaluation, as it does every alert that fires.
+				f.AlertEnd, f.AlertEndReason = time.Time{}, ""
+				r.logs.notify.Log(ctx, logging.LevelNotice, "notification restored", "finding", f.Short(), "feedback", feedback[f.ID],
+					"shadow", !f.Notified)
+			}
+		default:
+			continue
+		}
+		if err := r.st.SaveFinding(ctx, *f, nil, now); err != nil {
+			r.storeFailed(ctx, "finding", err, "finding", f.Short())
+		}
+	}
 }
 
 // sendUnsent tries again to send the findings whose notification failed, until it goes, or the finding ends or no
@@ -553,7 +602,7 @@ func (r *Runner) sendUnsent(ctx context.Context, now time.Time) {
 	for id := range r.unsent {
 		f := r.findings[id]
 		switch {
-		case f == nil || f.Firing() || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity):
+		case f == nil || f.Firing() || f.HeldForNoise() || !f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity):
 			delete(r.unsent, id)
 			continue
 		case !r.withinDailyLimit(now):

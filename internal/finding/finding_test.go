@@ -65,7 +65,7 @@ func TestAlert(t *testing.T) {
 }
 
 // TestResolved: an alert resolved while its finding goes on keeps the labels of the verdict it carried, ends now, and
-// says in its text why: the judgement again, the triage of an untriaged alert, or the suppression rule.
+// says in its text why: the judgement again, the triage of an untriaged alert, the suppression rule, or the noise.
 func TestResolved(t *testing.T) {
 	n := finding.NewNotifier(nil, config.NotifyAlertmanager{})
 	f := sample()
@@ -73,7 +73,7 @@ func TestResolved(t *testing.T) {
 	f.Notified, f.Alerted = true, &carried
 	f.Verdict = agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "high", Title: "Backups rotate at noon", Summary: "They always do."}
 	now := f.Start.Add(time.Hour)
-	a := n.Resolved(t.Context(), f, now)
+	a := n.Resolved(t.Context(), f, now, finding.AlertRejudged)
 	if a.Labels["severity"] != "warning" || !a.EndsAt.Equal(now) || a.Annotations["summary"] != "Judged again as expected, info: Backups rotate at noon" ||
 		a.Annotations["description"] != "Judged again as expected, info. They always do." {
 		t.Errorf("resolved = %+v", a)
@@ -91,8 +91,33 @@ func TestResolved(t *testing.T) {
 		v := *f.Alerted
 		g.Alerted = &v
 		c.change(&g)
-		if got := n.Resolved(t.Context(), g, now).Annotations["summary"]; !strings.HasPrefix(got, c.want) {
+		if got := n.Resolved(t.Context(), g, now, finding.AlertRejudged).Annotations["summary"]; !strings.HasPrefix(got, c.want) {
 			t.Errorf("%s: summary %q, want it to start %q", c.name, got, c.want)
+		}
+	}
+	f = sample()
+	f.Notified, f.NoiseSeverity = true, "warning"
+	if a := n.Resolved(t.Context(), f, now, finding.AlertNoise); a.Annotations["summary"] != "Marked noise in Detective: Disk on web1 filling" ||
+		!strings.HasPrefix(a.Annotations["description"], "Marked noise in Detective: it notifies again only if judged more severe than warning. The root") {
+		t.Errorf("resolved for the noise: %+v", a.Annotations)
+	}
+}
+
+// TestHeldForNoise: marked noise at a severity, a candidate is held back at it and below, and notifies above.
+func TestHeldForNoise(t *testing.T) {
+	for _, c := range []struct {
+		noise, severity string
+		want            bool
+	}{
+		{"", "critical", false},
+		{"warning", "info", true},
+		{"warning", "warning", true},
+		{"warning", "critical", false},
+		{"critical", "critical", true},
+	} {
+		f := finding.Finding{NoiseSeverity: c.noise, Verdict: agent.Verdict{Severity: c.severity}}
+		if got := f.HeldForNoise(); got != c.want {
+			t.Errorf("noise at %q, judged %s: held %v, want %v", c.noise, c.severity, got, c.want)
 		}
 	}
 }

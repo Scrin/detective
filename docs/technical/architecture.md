@@ -35,7 +35,8 @@ flowchart LR
 4. **[Verification](verification.md):** code checks the verdict's claims against the evidence and the severity against
    what's deterministic.
 5. **[Notification](notifications.md):** a finding is stored, annotated in Grafana and, outside shadow mode and when it
-   qualifies, sent to Alertmanager; people's feedback on it shapes later triage and suggests suppression rules.
+   qualifies, sent to Alertmanager, its alert following the latest judgement; people's feedback on it shapes later
+   triage and suggests suppression rules, and noise resolves its alert at once.
 
 Alongside the loop: the HTTP server (`/healthz`, `/metrics`, the API and the [web UI](web-ui.md)), the
 [learned models](learned-models.md) fed by pushes as they come, log template classification in batches, and the

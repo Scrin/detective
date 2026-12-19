@@ -53,6 +53,25 @@ describe('FindingPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('says when noise resolved a finding’s alert, and what notifies again', async () => {
+    const d = structuredClone(fixtures.detail)
+    Object.assign(d.finding, {
+      notified: true,
+      alert_start: '2026-11-06T09:40:00Z',
+      alert_end: '2026-11-06T09:45:00Z',
+      alert_end_reason: 'noise',
+      noise_severity: 'warning',
+      noise_judgement: 2,
+    })
+    mockApi({ detail: d })
+    renderAt(`/findings/${d.finding.short_id}`)
+    expect(
+      await screen.findByText(
+        /^Its alert was resolved .*: marked noise, so it notifies again only if judged more severe than warning$/,
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('says since when a finding’s alert fires, and nothing for one that never notified', async () => {
     const d = structuredClone(fixtures.detail)
     Object.assign(d.finding, { notified: true, alert_start: '2026-11-06T09:40:00Z', end: undefined })

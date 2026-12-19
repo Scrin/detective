@@ -22,12 +22,16 @@ sent again while it's open.
   once, and the resolve's summary and description say why, such as "Judged again as expected, info: …", so the
   message your receiver sends for it explains itself. Judged notifiable once more, it notifies again, as a new alert
   that counts towards `max_per_day`.
+- **Marked noise:** [noise feedback](#feedback) on a finding resolves its alert at the next evaluation, saying "Marked
+  noise in Detective", and holds the candidate back at that severity: judged again no more severe, it stays quiet;
+  judged more severe, such as critical after a warning marked noise, it notifies, as new evidence.
 - **Retries:** a notification that fails to send is tried again each evaluation, until it goes or its candidate ends.
 - **Untriaged:** a candidate critical on its own evidence, such as a disk about to fill, that the LLM hasn't judged
   within 30 minutes notifies as `untriaged` at `critical`; its triage goes on, and its verdict follows as a judgement
   again does: a harmless one resolves the alert ("Triaged as expected, …").
 - **Resolving:** alerts are sent with an `endsAt` an hour ahead and again each evaluation, so a restart or a slow
-  deploy doesn't resolve them; a finding that ends is resolved at once, as is one judged again as above. A resolve
+  deploy doesn't resolve them; a finding that ends is resolved at once, as is one judged again or marked noise as
+  above. A resolve
   Alertmanager doesn't take isn't tried again: the alert is no longer sent, so it lapses within the hour.
   `detective_notifications_resolved_total` counts the resolves by reason, and the finding's page in the web UI says
   when its alert was resolved, and why.
@@ -76,6 +80,12 @@ the same signal on the same thing by any detector, sees the label, not the note.
 [`detective eval`](tuning.md#comparing-models-and-prompts) scores models and prompts against, and what suggests
 suppression rules. On a wrong cause, the note is the place for the real one, if you know it: `detective eval` shows it
 beside a model's new explanation of the same finding.
+
+Noise also acts at once on a finding that notified, or would have in shadow mode: `detective run` reads the feedback on
+its open findings each evaluation, wherever it was given, resolves the finding's alert and holds its candidate back at
+that severity ([Alertmanager](#alertmanager)). Changed to `useful` or `wrong-cause` before the finding is judged again,
+the noise is undone, and the alert fires again if the judgement still notifies. `wrong-cause` and `useful` change
+nothing else: the problem is real.
 
 ## Suppression rules
 

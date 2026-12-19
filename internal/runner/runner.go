@@ -799,6 +799,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	}
 	r.triage(ctx, to, r.corr.Open(), closed)
 	r.enrich(ctx, to, r.corr.Open())
+	r.followFeedback(ctx, to)
 	r.forget(closed)
 	r.retryAnnotations(ctx)
 	r.m.pendingTriage.Set(float64(len(r.pending)))

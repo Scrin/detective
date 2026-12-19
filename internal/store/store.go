@@ -810,6 +810,27 @@ func setFeedback(f *finding.Finding, feedback, note *string, at *time.Time) {
 	}
 }
 
+// OpenFeedback returns the feedback on the open findings that have some, by finding ID, for the live loop to follow
+// as people give it: in the web UI, through the API or with detective feedback, which writes from another process.
+func (s *Store) OpenFeedback(ctx context.Context) (_ map[string]string, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
+	rows, err := query(ctx, s.pool, `SELECT id, feedback FROM findings WHERE end_at IS NULL AND feedback IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, feedback string
+		if err := rows.Scan(&id, &feedback); err != nil {
+			return nil, err
+		}
+		out[id] = feedback
+	}
+	return out, rows.Err()
+}
+
 // SetFeedback records a person's feedback on a finding.
 func (s *Store) SetFeedback(ctx context.Context, id, feedback, note string, at time.Time) (err error) {
 	ctx, end := s.call(ctx, OpFinding, "findings")

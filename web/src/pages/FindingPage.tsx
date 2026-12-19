@@ -411,7 +411,8 @@ const choices: { feedback: Feedback; key: string; style: string; active: string 
 /** What each label means, for the buttons' tooltips and the help. */
 const meanings: Record<Feedback, string> = {
   useful: 'It deserved someone’s attention, whatever the verdict says.',
-  noise: 'It didn’t deserve anyone’s attention.',
+  noise:
+    'It didn’t deserve anyone’s attention. Its alert, if it sent one, is resolved, and it notifies again only if judged more severe.',
   'wrong-cause':
     'Something real happened, but the explanation is wrong. Say in the note what really caused it, if you know.',
 }
@@ -473,22 +474,27 @@ function enrichmentStatus(e: Enrichment, tz: string): string {
 
 const endReasons: Record<AlertEndReason, string> = {
   rejudged: 'judged again as no longer worth notifying',
+  noise: 'marked noise',
 }
 
 /**
  * What became of the alert of a finding that notified, or would have in shadow mode: still firing, or resolved before
- * the finding ended, and why. Nothing for an alert that ended with its finding.
+ * the finding ended, and why; and whether noise holds the problem back. Nothing for an alert that ended with its
+ * finding.
  */
 function alertState(f: Finding, tz: string): string | null {
   if (!f.notified && !f.alert_start) return null
   const its = f.notified ? 'Its alert' : 'In shadow mode, its alert'
+  const held = f.noise_severity ? `it notifies again only if judged more severe than ${f.noise_severity}` : ''
   if (f.alert_end) {
+    const noise = f.alert_end_reason === 'noise'
     const reason = f.alert_end_reason ? `: ${endReasons[f.alert_end_reason]}` : ''
-    return `${its} ${f.notified ? 'was' : 'would have been'} resolved ${formatFull(f.alert_end, tz)}${reason}`
+    const then = held ? (noise ? `, so ${held}` : `. Marked noise: ${held}`) : ''
+    return `${its} ${f.notified ? 'was' : 'would have been'} resolved ${formatFull(f.alert_end, tz)}${reason}${then}`
   }
   if (f.end) return null
   const since = f.alert_start ? ` since ${formatFull(f.alert_start, tz)}` : ''
-  return `${its} ${f.notified ? 'is' : 'would be'} firing${since}`
+  return `${its} ${f.notified ? 'is' : 'would be'} firing${since}${held ? `. Marked noise before: ${held}` : ''}`
 }
 
 /** Whether this finding needs a verdict, from whether it notifies people. */

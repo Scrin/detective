@@ -221,6 +221,30 @@ func TestFindings(t *testing.T) {
 	}
 }
 
+// TestOpenFeedback: the live loop reads the feedback on open findings, and only theirs.
+func TestOpenFeedback(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	for _, f := range []finding.Finding{
+		{ID: "open@1", Fingerprint: "a", Start: t0},
+		{ID: "quiet@2", Fingerprint: "b", Start: t0},
+		{ID: "ended@3", Fingerprint: "c", Start: t0, End: t0.Add(time.Hour)},
+	} {
+		if err := s.SaveFinding(ctx, f, nil, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"open@1", "ended@3"} {
+		if err := s.SetFeedback(ctx, id, finding.Noise, "", t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.OpenFeedback(ctx); err != nil || len(got) != 1 || got["open@1"] != finding.Noise {
+		t.Errorf("open feedback = %v, %v: want the open finding's noise alone", got, err)
+	}
+}
+
 // TestSnapshots replaces a prefix's snapshots at once, dropping those of signals that went away, and leaves other
 // prefixes alone.
 func TestSnapshots(t *testing.T) {

@@ -6,8 +6,11 @@ export type VerdictName = 'anomaly' | 'expected' | 'inconclusive' | 'untriaged'
 export type Confidence = 'high' | 'medium' | 'low'
 export type Feedback = 'useful' | 'noise' | 'wrong-cause'
 
-/** Why a finding's alert was resolved while the finding went on: a judgement again didn't notify. */
-export type AlertEndReason = 'rejudged'
+/**
+ * Why a finding's alert was resolved while the finding went on: a judgement again didn't notify (rejudged); a person
+ * marked it noise, or a judgement again wasn't more severe than the one they marked (noise).
+ */
+export type AlertEndReason = 'rejudged' | 'noise'
 
 export interface Cause {
   text: string
@@ -85,6 +88,12 @@ export interface Finding {
   /** When its alert was resolved while the finding went on (in shadow mode, would have been), and why. */
   alert_end?: string
   alert_end_reason?: AlertEndReason
+  /**
+   * The severity of its alert when a person marked the finding noise, and the judgement they marked: from then, the
+   * candidate notifies only when judged more severe.
+   */
+  noise_severity?: Severity
+  noise_judgement?: number
   /** What was sent beside the alerts that joined its candidate, one for each alert rule. */
   enrichments?: Enrichment[]
 }
