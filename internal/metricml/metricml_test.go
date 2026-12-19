@@ -681,13 +681,14 @@ func TestTiers(t *testing.T) {
 	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
 	ts := NewTiers(DefaultRollup(), open, 1)
 	var sent []detect.Signal
+	var held []Hold
 	for m := range 12 {
 		groups := []Group{bad("h1", 2), bad("h2", 2)}
 		if m >= 3 {
 			groups = []Group{bad("h1", 3), bad("h2", 3)} // both meet the open conditions from minute 3
 		}
-		o, _ := ts.Step(t0.Add(time.Duration(m)*time.Minute), groups)
-		sent = append(sent, o...)
+		o, _, h := ts.Step(t0.Add(time.Duration(m)*time.Minute), groups)
+		sent, held = append(sent, o...), append(held, h...)
 	}
 	var joinOnly, promoted []string
 	for _, s := range sent {
@@ -702,6 +703,10 @@ func TestTiers(t *testing.T) {
 	}
 	if st := ts.Stats(); st.Opened != 2 || st.Promoted != 1 || st.Capped != 1 || st.Open != 2 || st.OpenPromoted != 1 {
 		t.Errorf("stats %+v", st)
+	}
+	// The one the cap held back is reported once, for the log.
+	if len(held) != 1 || held[0].Reason != HoldCapped || held[0].Signal.Entity.Scope.Value != "h2" {
+		t.Errorf("held %+v; want h2's, capped, once", held)
 	}
 }
 
@@ -722,17 +727,20 @@ func TestTiersHabitual(t *testing.T) {
 	open := DefaultRollup()
 	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
 	ts := NewTiers(DefaultRollup(), open, 10).Habitual(4)
-	// day runs a 12-minute anomaly on the hosts at noon of day d, then lets the signals close, and returns what was sent.
+	// day runs a 12-minute anomaly on the hosts at noon of day d, then lets the signals close, and returns what was sent
+	// and what was held back.
+	var held []Hold
 	day := func(ts *Tiers, d int, hosts ...string) []detect.Signal {
 		noon := t0.Add(time.Duration(d)*24*time.Hour + 12*time.Hour)
 		var sent []detect.Signal
+		held = nil
 		for m := range 12 {
 			var groups []Group
 			for _, h := range hosts {
 				groups = append(groups, bad(h))
 			}
-			o, _ := ts.Step(noon.Add(time.Duration(m)*time.Minute), groups)
-			sent = append(sent, o...)
+			o, _, h := ts.Step(noon.Add(time.Duration(m)*time.Minute), groups)
+			sent, held = append(sent, o...), append(held, h...)
 		}
 		ts.Step(noon.Add(3*time.Hour), nil)
 		return sent
@@ -757,6 +765,9 @@ func TestTiersHabitual(t *testing.T) {
 	}
 	if p, _ := promotedOn(sent, "h2"); !p {
 		t.Error("day 4: h2's first anomaly not promoted")
+	}
+	if len(held) != 1 || held[0].Reason != HoldHabitual || held[0].Signal.Entity.Scope.Value != "h1" || held[0].Signal.HabitualDays != 4 {
+		t.Errorf("day 4: held %+v; want h1's, habitual on 4 days, once", held)
 	}
 	if st := ts.Stats(); st.Promoted != 5 || st.Habitual != 1 || st.HabitualFamilies != 1 {
 		t.Errorf("stats %+v: want 5 promotions (h1 four days, h2 once), 1 held back, h1 habitual", st)
@@ -809,8 +820,11 @@ func TestTiersRestore(t *testing.T) {
 	after.Restore(state, restart)
 	var sent []detect.Signal
 	for m := range 12 {
-		o, _ := after.Step(restart.Add(time.Duration(m)*time.Minute), []Group{bad("h1", 3), bad("h2", 3), bad("h3", 3)})
+		o, _, held := after.Step(restart.Add(time.Duration(m)*time.Minute), []Group{bad("h1", 3), bad("h2", 3), bad("h3", 3)})
 		sent = append(sent, o...)
+		if len(held) > 0 {
+			t.Errorf("minute %d after the restart: held %+v; the one held before stays held without being reported again", m, held)
+		}
 	}
 	how := map[string]bool{}
 	for _, s := range sent {

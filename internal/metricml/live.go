@@ -118,9 +118,10 @@ func (l *Live) StepTo(to time.Time) Result {
 		start = end.Add(-catchUp + l.step)
 	}
 	for t := start; !t.After(end); t = t.Add(l.step) {
-		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
+		opened, closed, held := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
 		res.Opened = append(res.Opened, opened...)
 		res.Closed = append(res.Closed, closed...)
+		res.Held = append(res.Held, held...)
 	}
 	l.read = end
 	return res
@@ -174,9 +175,10 @@ func (l *Live) FeedTo(ctx context.Context, src Ranger, selectors []string, to ti
 	feeds := l.d.prepare(batch)
 	for t := start; !t.After(end); t = t.Add(l.step) {
 		l.d.feedUntil(feeds, t)
-		opened, closed := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
+		opened, closed, held := l.tiers.Step(t, l.d.Groups(t, RuleNetdata))
 		res.Opened = append(res.Opened, opened...)
 		res.Closed = append(res.Closed, closed...)
+		res.Held = append(res.Held, held...)
 	}
 	l.read = end
 	return res, nil
@@ -185,6 +187,8 @@ func (l *Live) FeedTo(ctx context.Context, src Ranger, selectors []string, to ti
 // Result is one evaluation's signals, and how many series it let go.
 type Result struct {
 	Opened, Closed []detect.Signal
+	// Held are the signals that met the open tier's conditions and weren't promoted, and why.
+	Held []Hold
 	// Forgotten are the series let go after sending nothing for ForgetAfter; Evicted, those let go for room under
 	// MaxSeries.
 	Forgotten, Evicted int

@@ -152,6 +152,10 @@ when its family also meets the `open` conditions. Triage sees the series against
   (`detective_metricml_signals_total{tier="habitual"}`). The family is judged per entity, so it may be habitual on one
   host and not another, and it stops being habitual once it calms down. Nothing is left out of the models. The days
   are saved with the cap, so a restart carries them over; a new routine takes about four days to become habitual.
+- **In the log:** each signal is logged at INFO as it opens (`signal`, with its tier, and `habitual_days` when its
+  family is habitual), and so is each the cap or its family's habit kept from being promoted (`signal held back`,
+  with the `reason`, `capped` or `habitual`). The ID names the family and the entity, so the log says which families
+  are habitual where, and what their signals were.
 - **Anomalous spans:** the spans each series was anomalous in stay in the store for `metricml.keep_intervals`, for its
   page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a
   day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a

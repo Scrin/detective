@@ -306,9 +306,24 @@ func NewTiers(join, open RollupConfig, capPerDay int) *Tiers {
 	}
 }
 
-// Step takes the groups at t and returns the signals that opened, including those promoted, sent again, and those
-// that closed.
-func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Signal) {
+// Why a signal that met the open tier's conditions wasn't promoted, in Hold.
+const (
+	// HoldHabitual: its family is habitual on its entity.
+	HoldHabitual = "habitual"
+	// HoldCapped: the day's promotions reached the cap.
+	HoldCapped = "capped"
+)
+
+// Hold is a signal that met the open tier's conditions and wasn't promoted, and why (HoldHabitual, HoldCapped). It
+// still joins other candidates.
+type Hold struct {
+	Signal detect.Signal
+	Reason string
+}
+
+// Step takes the groups at t and returns the signals that opened, including those promoted, sent again, those that
+// closed, and those held back from promotion.
+func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Signal, held []Hold) {
 	ts.last = t
 	opened, closed = ts.join.Step(t, groups)
 	ts.stats.Opened += len(opened)
@@ -379,11 +394,13 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 			ts.held[id] = true
 			ts.stats.Habitual++
 			o.sig.HabitualDays = n
+			held = append(held, Hold{Signal: o.sig, Reason: HoldHabitual})
 			continue
 		}
 		if ts.cap > 0 && len(ts.promotions) >= ts.cap {
 			ts.capped[id] = true
 			ts.stats.Capped++
+			held = append(held, Hold{Signal: o.sig, Reason: HoldCapped})
 			continue
 		}
 		ts.promoted[id] = true
@@ -397,7 +414,7 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 			opened = append(opened, o.sig)
 		}
 	}
-	return opened, closed
+	return opened, closed, held
 }
 
 // Active returns the signals open now, as they stand.

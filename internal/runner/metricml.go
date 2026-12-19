@@ -444,7 +444,19 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		if !s.JoinOnly {
 			tier = "open"
 		}
-		ml.log.InfoContext(ctx, "signal", "tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary)
+		attrs := []any{"tier", tier, "id", s.ID, "start", s.Start.UTC(), "summary", s.Summary}
+		if s.HabitualDays > 0 {
+			attrs = append(attrs, "habitual_days", s.HabitualDays)
+		}
+		ml.log.InfoContext(ctx, "signal", attrs...)
+	}
+	// What the open tier's conditions would have promoted, but its family's habit or the cap held back: it only joins.
+	for _, h := range mr.Held {
+		attrs := []any{"reason", h.Reason, "id", h.Signal.ID, "start", h.Signal.Start.UTC(), "summary", h.Signal.Summary}
+		if h.Signal.HabitualDays > 0 {
+			attrs = append(attrs, "habitual_days", h.Signal.HabitualDays)
+		}
+		ml.log.InfoContext(ctx, "signal held back", attrs...)
 	}
 }
 
