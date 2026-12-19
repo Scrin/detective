@@ -323,6 +323,7 @@ endpoint and suggests `features`.
 | `notify.alertmanager.min_severity` | `warning` | The lowest severity that notifies: `critical`, `warning` or `info`. Only anomalies notify, and not those of low confidence; and a candidate critical on its own evidence that the LLM hasn't judged within 30 minutes. |
 | `notify.alertmanager.llm_max_severity` | `warning` | The highest severity the LLM may give on its own judgement. Above it, severity needs deterministic evidence, such as a disk forecast to fill within `detect.critical_within`. |
 | `notify.alertmanager.max_per_day` | `5` | A hard cap on notifications in 24 hours. Findings over it are stored and logged as held back. `0` means no cap. |
+| `notify.alertmanager.rejudge_after` | `24h` | How long a finding's alert fires after its last judgement before the finding is [judged again](triage.md#judged-again), to check that it still deserves someone's attention; judged otherwise, the alert is resolved. Each check is a triage. At least `1h`; `0` turns the checks off. |
 | `notify.alertmanager.severity_labels` | none | The `severity` label values your routing tree uses, if they aren't `critical`, `warning` and `info`, such as `{ critical: P1, warning: P2, info: P3 }`. |
 | `notify.alertmanager.extra_labels` | none | Labels added to every alert, such as `{ source: detective }`. Not `alertname` or `severity`, which Detective sets. |
 | `notify.grafana_annotations.tags` | `[detective]` | Tags on Detective's annotations. Annotations with these tags aren't read back as changes. |

@@ -30,7 +30,7 @@ Detective itself is free and open source. What costs money is the AI model, if y
 the text sent to the model and the text it writes back, counted in "tokens", roughly four characters each.
 
 - **Each case** is one request, plus one for each round of lookups the model makes (at most three by default). A case
-  that grows is judged again, up to three more times.
+  that grows is judged again, up to three more times, and one whose alert keeps firing is checked again once a day.
 - **Each judgement** sends about 30,000 tokens, most of them the same conversation sent again for each round, which
   some providers charge less for. What comes back depends on the model: about 1,000 tokens from a model that answers
   straight away, and 15,000 to 20,000 from one that "thinks" at length before answering.

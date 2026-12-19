@@ -52,8 +52,9 @@ type pendingTriage struct {
 	found trace.Link
 	// signals is how many signals the candidate had when due was last set, so a join can put it back.
 	signals int
-	// again is set when the candidate has a finding already, and is judged again.
-	again bool
+	// again is set when the candidate has a finding already, and is judged again; recheck too when that's because
+	// its alert has fired notify.alertmanager.rejudge_after since the last judgement (queueRechecks).
+	again, recheck bool
 }
 
 // late is how long the triage has waited past the time it was meant to start; 0 before then.
@@ -170,6 +171,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		}
 	}
 	r.watchGrowth(ctx, now, open)
+	r.queueRechecks(ctx, now, open)
 	r.releaseHeld(ctx, now, open)
 	r.notifyUntriaged(ctx, now, open)
 	known := map[string]correlate.Candidate{}
@@ -186,7 +188,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		}
 		job := triageJob{candidate: c, others: open, at: now, found: p.found}
 		if p.again {
-			again, n, err := r.again(ctx, c)
+			again, n, err := r.again(ctx, c, p.recheck)
 			if err != nil {
 				r.storeFailed(ctx, "read", err, "candidate", id)
 				continue
@@ -200,7 +202,7 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		p.inflight = true
 		p.attempts++
 		if p.attempts == 1 {
-			r.m.triageWait.WithLabelValues(judgementKind(p.again)).Observe(now.Sub(p.first).Seconds())
+			r.m.triageWait.WithLabelValues(judgementKind(p)).Observe(now.Sub(p.first).Seconds())
 		}
 		r.logs.triage.DebugContext(ctx, "triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals),
 			"judgement", max(job.judgement, 1))
@@ -244,8 +246,8 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 		if len(added) == 0 {
 			continue
 		}
-		if f.Judgements() >= maxJudgements {
-			r.seal(ctx, c.ID, f.Judgements())
+		if f.CountedJudgements() >= maxJudgements {
+			r.seal(ctx, c.ID, f.CountedJudgements())
 			if r.capped[c.ID] != len(added) {
 				r.capped[c.ID] = len(added)
 				r.m.rejudgements.WithLabelValues("capped").Inc()
@@ -266,6 +268,33 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 		r.pending[c.ID] = &pendingTriage{due: due, first: now, wanted: due, found: link, signals: len(c.Signals), again: true}
 		r.logs.triage.DebugContext(ctx, "rejudgement queued", "candidate", c.ID, "finding", f.Short(), "signals_added", len(added),
 			"critical", critical, "due", due.UTC())
+	}
+}
+
+// queueRechecks queues a judgement again of each open finding whose alert has fired notify.alertmanager.rejudge_after
+// since its last judgement, when none is coming already: is it still worth someone's attention? Judged otherwise, its
+// alert is resolved (notify). In shadow mode, the alerts that would be firing are checked too.
+func (r *Runner) queueRechecks(ctx context.Context, now time.Time, open []correlate.Candidate) {
+	after := time.Duration(r.cfg.Notify.Alertmanager.RejudgeAfter)
+	if after <= 0 {
+		return
+	}
+	for _, c := range open {
+		f := r.findings[c.ID]
+		if f == nil || !f.Firing() || r.pending[c.ID] != nil {
+			continue
+		}
+		last := f.JudgedAt
+		if last.IsZero() {
+			last = f.Start
+		}
+		if now.Sub(last) < after {
+			continue
+		}
+		link, _ := tracing.LinkTo(ctx)
+		r.pending[c.ID] = &pendingTriage{due: now, first: now, wanted: now, found: link, signals: len(c.Signals), again: true, recheck: true}
+		r.logs.triage.InfoContext(ctx, "recheck queued", "candidate", c.ID, "finding", f.Short(), "judged", last.UTC(),
+			"judgement", f.Judgements()+1)
 	}
 }
 
@@ -295,8 +324,8 @@ func (r *Runner) settle(p *pendingTriage, c correlate.Candidate, f *finding.Find
 
 // again is what judging candidate c again needs, from its finding as stored, with the feedback given since: the
 // earlier judgement's time and feedback, the signals that joined since, and the number the new judgement gets. It's
-// nil when no signal joined after all.
-func (r *Runner) again(ctx context.Context, c correlate.Candidate) (*agent.Again, int, error) {
+// nil when no signal joined after all, unless it's a recheck of an alert firing long.
+func (r *Runner) again(ctx context.Context, c correlate.Candidate, recheck bool) (*agent.Again, int, error) {
 	f, err := r.st.FindingOf(ctx, c.ID)
 	if err != nil {
 		return nil, 0, err
@@ -307,14 +336,14 @@ func (r *Runner) again(ctx context.Context, c correlate.Candidate) (*agent.Again
 		}
 	}
 	added := addedSignals(c, f.Signals)
-	if len(added) == 0 {
+	if len(added) == 0 && !recheck {
 		return nil, 0, nil
 	}
 	since := f.JudgedAt
 	if since.IsZero() {
 		since = f.Start
 	}
-	return &agent.Again{Since: since, Added: added, Feedback: f.Feedback, Note: f.FeedbackNote}, f.Judgements() + 1, nil
+	return &agent.Again{Since: since, Added: added, Feedback: f.Feedback, Note: f.FeedbackNote, Recheck: recheck}, f.Judgements() + 1, nil
 }
 
 // addedSignals are the IDs of c's signals that aren't among judged, each once.
@@ -353,7 +382,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if t.err != nil {
 		r.lastTriage.Error = t.err.Error()
 	}
-	observe(trace.ContextWithSpanContext(ctx, t.span), r.m.triageSeconds.WithLabelValues(judgementKind(p.again)), t.took)
+	observe(trace.ContextWithSpanContext(ctx, t.span), r.m.triageSeconds.WithLabelValues(judgementKind(p)), t.took)
 	// The finding this judgement follows: an earlier judgement, or one made without the LLM while the candidate
 	// was critical and untriaged. It's in the store when the candidate has ended since.
 	prev := r.findings[id]
@@ -409,6 +438,10 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		f.Judgement = prev.Judgements() + 1
 		f.Added = slices.DeleteFunc(slices.Clone(f.Signals), func(s string) bool { return slices.Contains(prev.Signals, s) })
 		f.CarryAlert(*prev)
+		f.Recheck, f.Rechecks = p.recheck, prev.Rechecks
+		if p.recheck {
+			f.Rechecks++
+		}
 	}
 	notifiable := f.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)
 	if notifiable && (prev == nil || !prev.Notifiable(r.cfg.Notify.Alertmanager.MinSeverity)) {
@@ -421,7 +454,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	} else {
 		err = r.st.SaveFinding(ctx, f, t.cs, now)
 	}
-	kind := judgementKind(p.again)
+	kind := judgementKind(p)
 	if p.again {
 		r.m.rejudgements.WithLabelValues("done").Inc()
 		if prev != nil {
@@ -434,7 +467,7 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	if err != nil {
 		r.storeFailed(ctx, "finding", err, "finding", f.Short())
 	}
-	r.seal(ctx, id, f.Judgement)
+	r.seal(ctx, id, f.CountedJudgements())
 	// A finding that notifies, or would outside shadow mode, is the significant kind.
 	level := slog.LevelInfo
 	if notifiable {
@@ -448,7 +481,8 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 		"judgement", f.Judgement,
 	}
 	if prev != nil {
-		attrs = append(attrs, "signals_added", len(f.Added), "was_verdict", prev.Verdict.Verdict, "was_severity", prev.Verdict.Severity)
+		attrs = append(attrs, "signals_added", len(f.Added), "was_verdict", prev.Verdict.Verdict, "was_severity", prev.Verdict.Severity,
+			"recheck", f.Recheck)
 	}
 	// The finding's log line belongs to its triage's trace.
 	r.logs.triage.Log(trace.ContextWithSpanContext(ctx, t.span), level, "finding", attrs...)
@@ -462,9 +496,13 @@ func (r *Runner) applyVerdict(ctx context.Context, t triaged, open []correlate.C
 	}
 }
 
-// judgementKind is the kind of judgement for metrics: first, or again after signals joined.
-func judgementKind(again bool) string {
-	if again {
+// judgementKind is the kind of p's judgement for metrics: first; again, after signals joined; or recheck, of an
+// alert firing long.
+func judgementKind(p *pendingTriage) string {
+	switch {
+	case p.recheck:
+		return "recheck"
+	case p.again:
 		return "again"
 	}
 	return "first"
@@ -482,7 +520,9 @@ func (r *Runner) notify(ctx context.Context, f *finding.Finding, now time.Time) 
 	switch why := f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity); {
 	case why != "":
 		decide(why)
-		if f.Firing() {
+		if f.Firing() && f.Recheck {
+			r.unalert(ctx, f, now, finding.AlertRechecked)
+		} else if f.Firing() {
 			r.unalert(ctx, f, now, finding.AlertRejudged)
 		}
 	case f.HeldForNoise():
@@ -537,7 +577,7 @@ func (r *Runner) notified(ctx context.Context, f *finding.Finding, now time.Time
 }
 
 // unalert resolves f's firing alert while f goes on, for reason: f is a judgement again that doesn't notify
-// (finding.AlertRejudged), or was marked noise (finding.AlertNoise). In shadow mode f records the alert that would
+// (finding.AlertRejudged, or finding.AlertRechecked for a recheck), or was marked noise (finding.AlertNoise). In shadow mode f records the alert that would
 // have been resolved. A resolve that fails isn't tried again: the alert is no longer sent, so it lapses within the
 // hour.
 func (r *Runner) unalert(ctx context.Context, f *finding.Finding, now time.Time, reason string) {

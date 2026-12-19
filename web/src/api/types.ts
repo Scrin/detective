@@ -7,10 +7,11 @@ export type Confidence = 'high' | 'medium' | 'low'
 export type Feedback = 'useful' | 'noise' | 'wrong-cause'
 
 /**
- * Why a finding's alert was resolved while the finding went on: a judgement again didn't notify (rejudged); a person
- * marked it noise, or a judgement again wasn't more severe than the one they marked (noise).
+ * Why a finding's alert was resolved while the finding went on: a judgement again didn't notify (rejudged); the check
+ * of an alert that had fired notify.alertmanager.rejudge_after since the judgement before didn't notify (rechecked); a
+ * person marked it noise, or a judgement again wasn't more severe than the one they marked (noise).
  */
-export type AlertEndReason = 'rejudged' | 'noise'
+export type AlertEndReason = 'rejudged' | 'rechecked' | 'noise'
 
 export interface Cause {
   text: string
@@ -75,6 +76,12 @@ export interface Finding {
   signals?: string[]
   /** The IDs of those that joined after the judgement before. */
   added?: string[]
+  /**
+   * Set when this judgement checked an alert that had fired notify.alertmanager.rejudge_after since the judgement
+   * before, rather than one that signals joining brought; rechecks counts those among the candidate's judgements.
+   */
+  recheck?: boolean
+  rechecks?: number
   /**
    * The verdict the finding's alert carries: that of the judgement that last notified, or moved the alert to its
    * severity. Missing on findings that notified at their first judgement before it was kept for every alert.

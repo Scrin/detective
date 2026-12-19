@@ -65,8 +65,11 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
   const tz = useTimezone()
   const now = useNow()
   const settings = useSettings()
-  // Each judgement's moment, oldest first: the earlier ones, then this one.
-  const judged = [...detail.earlier, f].flatMap((j) => (j.judged_at ? [j.judged_at] : []))
+  // Each judgement's moment, oldest first: the earlier ones, then this one; and whether it was a recheck.
+  const judgements = [...detail.earlier, f].flatMap((j) =>
+    j.judged_at ? [{ at: j.judged_at, recheck: j.recheck }] : [],
+  )
+  const judged = judgements.map((j) => j.at)
   const [openEvidence, setOpenEvidence] = useState<Set<string>>(() => new Set())
   const showEvidence = (eid: string) => {
     setOpenEvidence((prev) => new Set(prev).add(eid))
@@ -199,7 +202,10 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
             <Panel title="Timeline">
               <Timeline
                 candidate={detail.candidate}
-                marks={judged.map((at, i) => ({ at, label: i === 0 ? 'verdict' : 'judged again' }))}
+                marks={judgements.map((j, i) => ({
+                  at: j.at,
+                  label: i === 0 ? 'verdict' : j.recheck ? 'checked again' : 'judged again',
+                }))}
                 now={now}
                 tz={tz}
               />
@@ -351,8 +357,8 @@ function Judgements({ detail, tz }: { detail: Detail; tz: string }) {
   return (
     <Panel title="Judged again">
       <p className="text-xs text-zinc-400">
-        Signals joined this candidate after its verdict, so it was judged again. Feedback above is for the latest
-        judgement.
+        Signals joined this candidate after its verdict, or its alert kept firing, so it was judged again. Feedback
+        above is for the latest judgement.
       </p>
       <ol className="mt-2 space-y-2">
         {detail.earlier.map((e, i) => (
@@ -360,6 +366,7 @@ function Judgements({ detail, tz }: { detail: Detail; tz: string }) {
             <span className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
               {i + 1} · {e.judged_at ? formatShort(e.judged_at, tz) : formatShort(e.start, tz)}{' '}
               <VerdictBadge verdict={e.verdict.verdict} />
+              {e.recheck && <span className="text-zinc-400">checked again</span>}
               {e.feedback && <FeedbackBadge feedback={e.feedback} />}
             </span>
             <span className="block text-zinc-300">{e.verdict.title}</span>
@@ -371,6 +378,9 @@ function Judgements({ detail, tz }: { detail: Detail; tz: string }) {
             {f.judgement ?? detail.earlier.length + 1} · {f.judged_at ? formatShort(f.judged_at, tz) : '—'}{' '}
             <VerdictBadge verdict={f.verdict.verdict} /> <span className="text-zinc-400">this one</span>
           </span>
+          {f.recheck && (
+            <span className="block text-xs text-zinc-500">a check that its alert, firing since, still deserved it</span>
+          )}
           {(f.added?.length ?? 0) > 0 && (
             <>
               <span className="block text-xs text-zinc-500">after these joined:</span>
@@ -474,6 +484,7 @@ function enrichmentStatus(e: Enrichment, tz: string): string {
 
 const endReasons: Record<AlertEndReason, string> = {
   rejudged: 'judged again as no longer worth notifying',
+  rechecked: 'checked again while it fired, and no longer worth notifying',
   noise: 'marked noise',
 }
 

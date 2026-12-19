@@ -95,7 +95,8 @@ func TestParseFull(t *testing.T) {
 		t.Errorf("llm = %+v", l)
 	}
 	n := cfg.Notify
-	if !n.Shadow || n.Alertmanager.MinSeverity != config.SeverityWarning || n.Alertmanager.MaxPerDay != 5 {
+	if !n.Shadow || n.Alertmanager.MinSeverity != config.SeverityWarning || n.Alertmanager.MaxPerDay != 5 ||
+		time.Duration(n.Alertmanager.RejudgeAfter) != 24*time.Hour {
 		t.Errorf("notify defaults = %+v", n)
 	}
 	if n.Alertmanager.SeverityLabel(config.SeverityCritical) != "P1" || n.Alertmanager.SeverityLabel(config.SeverityWarning) != "warning" {
@@ -135,6 +136,7 @@ func TestParseErrors(t *testing.T) {
 		{"bad preset", "entities: { preset: nomad }\n", `unknown "nomad"`},
 		{"bad severity", "notify: { alertmanager: { min_severity: high } }\n", `unknown severity "high"`},
 		{"reserved extra label", "notify: { alertmanager: { extra_labels: { severity: x } } }\n", "set by Detective"},
+		{"rechecks too often", "notify: { alertmanager: { rejudge_after: 10m } }\n", "rejudge_after: 10m is under an hour"},
 		{"api key twice", "llm: { base_url: https://x, model: m, api_key_file: k, http_config: { authorization: { credentials: y } } }\n", "not both"},
 		{"bad tools", "llm: { base_url: https://x, model: m, features: { tools: maybe } }\n", "features.tools"},
 		{"llm without model", "llm: { base_url: https://x }\n", "model is required"},

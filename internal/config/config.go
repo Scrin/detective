@@ -33,6 +33,7 @@ const (
 	DefaultMaxToolRounds     = 3
 	DefaultGrafanaOrgID      = 1
 	DefaultMaxPerDay         = 5
+	DefaultRejudgeAfter      = 24 * time.Hour
 	DefaultRequestsPerMinute = 10
 	DefaultLLMMaxRetries     = 5
 	DefaultTracingTimeout    = 10 * time.Second
@@ -290,6 +291,9 @@ type NotifyAlertmanager struct {
 	MinSeverity    Severity `yaml:"min_severity"`
 	LLMMaxSeverity Severity `yaml:"llm_max_severity"`
 	MaxPerDay      int      `yaml:"max_per_day"`
+	// RejudgeAfter is how long an alert fires after its finding's last judgement before the finding is judged again,
+	// to check that it still needs someone's attention. 0 turns the check off.
+	RejudgeAfter model.Duration `yaml:"rejudge_after"`
 	// SeverityLabels maps Detective's severities to the values a routing tree expects.
 	SeverityLabels map[Severity]string `yaml:"severity_labels"`
 	ExtraLabels    map[string]string   `yaml:"extra_labels"`
@@ -617,6 +621,7 @@ func Default() Config {
 				MinSeverity:    SeverityWarning,
 				LLMMaxSeverity: SeverityWarning,
 				MaxPerDay:      DefaultMaxPerDay,
+				RejudgeAfter:   model.Duration(DefaultRejudgeAfter),
 			},
 			GrafanaAnnotations: NotifyAnnotations{Tags: []string{"detective"}},
 		},
@@ -904,6 +909,9 @@ func (n *Notify) validate() error {
 	}
 	if am.MaxPerDay < 0 {
 		return errors.New("alertmanager.max_per_day must not be negative (0 means no cap)")
+	}
+	if d := time.Duration(am.RejudgeAfter); d < 0 || d > 0 && d < time.Hour {
+		return fmt.Errorf("alertmanager.rejudge_after: %s is under an hour, and each check is a triage the LLM is paid for; use 1h or more, or 0 to turn the check off", am.RejudgeAfter)
 	}
 	for s, v := range am.SeverityLabels {
 		if err := s.Validate(); err != nil {

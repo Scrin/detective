@@ -62,6 +62,11 @@ type Finding struct {
 	JudgedAt time.Time `json:"judged_at,omitzero"`
 	Signals  []string  `json:"signals,omitempty"`
 	Added    []string  `json:"added,omitempty"`
+	// Recheck is set on a judgement that checked an alert that had fired notify.alertmanager.rejudge_after since the
+	// judgement before, rather than one that signals joining brought; Rechecks counts those among the candidate's
+	// judgements, which don't count towards the limit on judging again.
+	Recheck  bool `json:"recheck,omitempty"`
+	Rechecks int  `json:"rechecks,omitempty"`
 	// Alerted is the verdict its alert carries: that of the judgement that last notified, or moved the alert to its
 	// severity. Missing on findings that notified at their first judgement before it was kept for every alert.
 	Alerted *agent.Verdict `json:"alerted,omitempty"`
@@ -70,7 +75,7 @@ type Finding struct {
 	// before it was kept.
 	AlertStart time.Time `json:"alert_start,omitzero"`
 	// AlertEnd is when its alert was resolved while the finding went on, and AlertEndReason why (AlertRejudged,
-	// AlertNoise); zero while the alert fires, and when it ends with the finding. In shadow mode, when it would have
+	// AlertRechecked, AlertNoise); zero while the alert fires, and when it ends with the finding. In shadow mode, when it would have
 	// been.
 	AlertEnd       time.Time `json:"alert_end,omitzero"`
 	AlertEndReason string    `json:"alert_end_reason,omitempty"`
@@ -127,10 +132,17 @@ func (f *Finding) Enrichment(alert string) *Enrichment {
 // Judgements returns how many times the candidate was judged, counting findings from before Judgement as one.
 func (f Finding) Judgements() int { return max(f.Judgement, 1) }
 
+// CountedJudgements returns the candidate's judgements that count towards the limit on judging again: all but the
+// rechecks of an alert firing long.
+func (f Finding) CountedJudgements() int { return f.Judgements() - f.Rechecks }
+
 // Why a finding's alert ended while the finding went on, in AlertEndReason.
 const (
 	// AlertRejudged: a judgement again didn't notify.
 	AlertRejudged = "rejudged"
+	// AlertRechecked: the check of an alert that had fired notify.alertmanager.rejudge_after since the judgement before
+	// didn't notify.
+	AlertRechecked = "rechecked"
 	// AlertNoise: a person marked the finding noise, or a judgement again wasn't more severe than the one they marked.
 	AlertNoise = "noise"
 )
@@ -313,7 +325,7 @@ func (n *Notifier) Alert(ctx context.Context, f Finding, now time.Time) alertman
 	return a
 }
 
-// Resolved is f's alert resolved at now while f goes on, for reason (AlertRejudged, AlertNoise): its labels are those
+// Resolved is f's alert resolved at now while f goes on, for reason (AlertRejudged, AlertRechecked, AlertNoise): its labels are those
 // of the alert, from the verdict it carried, and its summary and description say why it ended, from f's judgement,
 // so the message a receiver sends for the resolve explains itself.
 func (n *Notifier) Resolved(ctx context.Context, f Finding, now time.Time, reason string) alertmanager.Alert {
@@ -327,7 +339,10 @@ func (n *Notifier) Resolved(ctx context.Context, f Finding, now time.Time, reaso
 		return a
 	}
 	lead := "Judged again as "
-	if f.Alerted != nil && f.Alerted.Verdict == VerdictUntriaged {
+	switch {
+	case reason == AlertRechecked:
+		lead = "Checked again as "
+	case f.Alerted != nil && f.Alerted.Verdict == VerdictUntriaged:
 		lead = "Triaged as "
 	}
 	lead += v.Verdict + ", " + v.Severity

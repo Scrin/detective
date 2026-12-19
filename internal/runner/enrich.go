@@ -145,7 +145,7 @@ func (r *Runner) enrich(ctx context.Context, now time.Time, open []correlate.Can
 func (r *Runner) enrichGroup(ctx context.Context, c correlate.Candidate, f *finding.Finding, g alertGroup, now time.Time) bool {
 	before := false
 	if !subsetOf(g.signals, f.Signals) {
-		if r.pending[c.ID] != nil || f.Judgements() < maxJudgements {
+		if r.pending[c.ID] != nil || f.CountedJudgements() < maxJudgements {
 			return false // a judgement that sees them is coming
 		}
 		before = true

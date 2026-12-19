@@ -136,6 +136,32 @@ func TestBuildAgain(t *testing.T) {
 	}
 }
 
+// TestBuildRecheck: a candidate judged again because its alert has fired long since its judgement says so, with no
+// signal joined, or with those that did.
+func TestBuildRecheck(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &agent.Builder{Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1.example.com"}}
+	c := correlate.Candidate{ID: "c", Start: t0, Signals: []detect.Signal{
+		{ID: "disk", Detector: "saturation", Entity: host, Start: t0, Summary: "disk at 91%"},
+	}}
+	p := b.BuildAgain(t.Context(), c, nil, t0.Add(25*time.Hour), agent.Again{Since: t0.Add(5 * time.Minute), Recheck: true})
+	want := "This candidate was judged at 2026-12-18 09:05 UTC, worth someone's attention, and has stayed open since. " +
+		"It's judged again to check that it still is, as it is now. No signal joined it after that judgement."
+	if first := p.Items[0]; first.Kind != "again" || first.Title != "judged before; still open since" || first.Text != want {
+		t.Errorf("first item %s %q:\n%s\nwant\n%s", first.Kind, first.Title, first.Text, want)
+	}
+	c.Signals = append(c.Signals, detect.Signal{ID: "inodes", Detector: "saturation", Entity: host, Start: t0.Add(time.Hour), Summary: "inodes at 95%"})
+	p = b.BuildAgain(t.Context(), c, nil, t0.Add(25*time.Hour), agent.Again{Since: t0.Add(5 * time.Minute), Added: []string{"inodes"}, Recheck: true})
+	if got := p.Items[0].Text; !strings.HasSuffix(got, "These signals joined it after that judgement:\n- inodes at 95% (saturation, from 10:00)") {
+		t.Errorf("with a signal joined:\n%s", got)
+	}
+}
+
 // TestAlertsLead: the alerts from the people's own rules come first among the signals, before the primary one, so the
 // judgement goes back beside them about them, and the pack's limit never leaves them out.
 func TestAlertsLead(t *testing.T) {

@@ -72,6 +72,16 @@ describe('FindingPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('marks a recheck of a long-firing alert on the timeline and among the judgements', async () => {
+    const d = structuredClone(fixtures.detail)
+    Object.assign(d.finding, { recheck: true, rechecks: 1 })
+    mockApi({ detail: d })
+    renderAt(`/findings/${d.finding.short_id}`)
+    const timeline = (await screen.findByText('Timeline', { selector: 'h2' })).closest('section')!
+    expect(within(timeline).getByText(/^verdict .*, checked again /)).toBeInTheDocument()
+    expect(screen.getByText('a check that its alert, firing since, still deserved it')).toBeInTheDocument()
+  })
+
   it('says since when a finding’s alert fires, and nothing for one that never notified', async () => {
     const d = structuredClone(fixtures.detail)
     Object.assign(d.finding, { notified: true, alert_start: '2026-11-06T09:40:00Z', end: undefined })

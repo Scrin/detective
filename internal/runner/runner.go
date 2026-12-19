@@ -1100,7 +1100,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	going = append(going, r.alerts.keepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })...)
 	r.corr.Resume(cands, evaluated, going)
 	for id, f := range r.findings {
-		r.seal(ctx, id, f.Judgements())
+		r.seal(ctx, id, f.CountedJudgements())
 		// Saved with the candidate since it notified, unless an earlier version saved it, or the run stopped first.
 		if f.Notified || !f.AlertStart.IsZero() || r.cfg.Notify.Shadow && f.Unnotifiable(r.cfg.Notify.Alertmanager.MinSeverity) == "" {
 			r.corr.MarkNotified(id)

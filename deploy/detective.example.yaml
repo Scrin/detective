@@ -165,6 +165,7 @@ notify:
     min_severity: warning
     llm_max_severity: warning # critical needs deterministic evidence
     max_per_day: 5
+    rejudge_after: 24h # an alert firing this long since its finding's last judgement has it judged again; 0: never
     # severity_labels: { critical: P1, warning: P2, info: P3 }   # if your routing tree uses another vocabulary
     extra_labels: { source: detective }
   grafana_annotations:

@@ -120,12 +120,14 @@ var untrustedRE = regexp.MustCompile(`(?i)\b(GET|POST|PUT|DELETE|HEAD|PATCH|OPTI
 
 // Again is what a candidate judged before brings to its next judgement: when that was, the IDs of the signals that
 // joined it since, and the feedback a person gave that judgement, if any. The earlier verdict itself stays out, so
-// the new judgement stands on the evidence rather than on what the model said before.
+// the new judgement stands on the evidence rather than on what the model said before. Recheck is set when it's
+// judged again because its alert has fired a long time since that judgement, rather than because signals joined.
 type Again struct {
 	Since    time.Time
 	Added    []string
 	Feedback string
 	Note     string
+	Recheck  bool
 }
 
 // feedbackMeaning says what each feedback means, for a judgement that follows one.
@@ -491,7 +493,8 @@ func (b *Builder) addNeighbours(p *Pack, c correlate.Candidate, others []correla
 	}
 }
 
-// addAgain says what joined the candidate since its earlier judgement, and the feedback that judgement got.
+// addAgain says what joined the candidate since its earlier judgement, or that its alert has fired since, and the
+// feedback that judgement got.
 func (b *Builder) addAgain(p *Pack, c correlate.Candidate, again Again) {
 	var lines []string
 	seen := map[string]bool{}
@@ -502,15 +505,26 @@ func (b *Builder) addAgain(p *Pack, c correlate.Candidate, again Again) {
 		seen[s.ID] = true
 		lines = append(lines, fmt.Sprintf("- %s (%s, from %s)", s.Summary, s.Detector, s.Start.In(b.Location).Format("15:04")))
 	}
-	text := fmt.Sprintf("This candidate was judged at %s. These signals joined it after that:\n%s",
-		again.Since.In(b.Location).Format("2006-01-02 15:04 MST"), strings.Join(lines, "\n"))
+	since := again.Since.In(b.Location).Format("2006-01-02 15:04 MST")
+	title := "judged before; signals joined since"
+	text := fmt.Sprintf("This candidate was judged at %s. These signals joined it after that:\n%s", since, strings.Join(lines, "\n"))
+	if again.Recheck {
+		title = "judged before; still open since"
+		text = fmt.Sprintf("This candidate was judged at %s, worth someone's attention, and has stayed open since. It's judged again "+
+			"to check that it still is, as it is now.", since)
+		if len(lines) > 0 {
+			text += " These signals joined it after that judgement:\n" + strings.Join(lines, "\n")
+		} else {
+			text += " No signal joined it after that judgement."
+		}
+	}
 	if m, ok := feedbackMeaning[again.Feedback]; ok {
 		text += "\nA person marked that judgement " + m + "."
 		if again.Note != "" {
 			text += " Their note: " + again.Note
 		}
 	}
-	p.Add(b.Redact, "again", "judged before; signals joined since", text, false)
+	p.Add(b.Redact, "again", title, text, false)
 }
 
 func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {

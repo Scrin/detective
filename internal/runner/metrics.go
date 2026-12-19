@@ -228,7 +228,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"decision"}),
 		alertsResolved: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_notifications_resolved_total",
-			Help: "Alerts of findings resolved, by reason (ended: with the finding; rejudged: a judgement again didn't notify; noise: marked noise); in shadow mode, those that would have been.",
+			Help: "Alerts of findings resolved, by reason (ended: with the finding; rejudged: a judgement again didn't notify; rechecked: the check of an alert firing long didn't notify; noise: marked noise); in shadow mode, those that would have been.",
 		}, []string{"reason"}),
 		enrichments: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_enrichments_total",
@@ -549,7 +549,7 @@ func (m *metrics) zero(cfg *config.Config) {
 		"notify", "changed", "shadow", "daily_cap", finding.NotAnomaly, finding.LowConfidence,
 		finding.BelowMinSeverity, finding.Suppressed, "enriched", "noise",
 	})
-	zeroCounters(m.alertsResolved, []string{"ended", finding.AlertRejudged, finding.AlertNoise})
+	zeroCounters(m.alertsResolved, []string{"ended", finding.AlertRejudged, finding.AlertRechecked, finding.AlertNoise})
 	zeroCounters(m.enrichments, []string{"sent", "updated", "resolved", "error", "shadow", "daily_cap"})
 	zeroCounters(m.notifications, result)
 	ams := make([]string, len(cfg.Alertmanagers))
@@ -573,7 +573,7 @@ func (m *metrics) zero(cfg *config.Config) {
 // zeroTriage creates at 0 the series of triage's counters, for the prompt it judges with and the tools it has: see
 // zero.
 func (m *metrics) zeroTriage(prompt string, tools []llm.Tool) {
-	for _, kind := range []string{"first", "again"} {
+	for _, kind := range []string{"first", "again", "recheck"} {
 		zeroCounters(m.judgements, []string{kind}, []string{prompt}, []string{"anomaly"}, []string{"true", "false"})
 		zeroCounters(m.judgements, []string{kind}, []string{prompt}, []string{"expected", "inconclusive"}, []string{"false"})
 	}

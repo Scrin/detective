@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
@@ -251,5 +252,128 @@ func TestNoiseOnAQuietFinding(t *testing.T) {
 	}
 	if f = judge(t, r, c, 2, t0.Add(40*time.Minute), "anomaly", "warning"); !f.Firing() || len(sink.received()) != 1 {
 		t.Fatalf("judged again as an anomaly: %+v, alerts %v", f, sink.received())
+	}
+}
+
+// TestRecheck: an alert that has fired notify.alertmanager.rejudge_after since its finding's last judgement has the
+// finding judged again, without new signals, sealed or not; judged harmless, the alert is resolved, saying so, and
+// the finding isn't checked again; still worth notifying, it's checked again a day later. Rechecks don't count
+// towards the limit on judging again, and an alert marked noise isn't checked. In shadow mode, the alert that would
+// be firing is checked the same way.
+func TestRecheck(t *testing.T) {
+	for _, shadow := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live", true: "shadow"}[shadow], func(t *testing.T) {
+			ctx := context.Background()
+			t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+			sink := &alertSink{}
+			r := notifyRunner(t, sink, t0)
+			r.cfg.Notify.Shadow = shadow
+			host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+			c := correlate.Candidate{ID: "disk@1", Fingerprint: "disk", Start: t0, Title: "disk filling", Signals: []detect.Signal{{ID: "disk", Entity: host, Start: t0}}}
+			// step runs the loop's triage at at, and returns the job it handed the worker, if any.
+			step := func(at time.Duration) *triageJob {
+				t.Helper()
+				r.triage(ctx, t0.Add(at), []correlate.Candidate{c}, nil)
+				select {
+				case job := <-r.work.triage:
+					return &job
+				default:
+					return nil
+				}
+			}
+			answer := func(job *triageJob, at time.Duration, verdict, severity string) *finding.Finding {
+				t.Helper()
+				r.work.triaged <- triaged{candidate: job.candidate, judgement: job.judgement, cs: &agent.Case{
+					Candidate: c.ID, Verdict: &agent.Verdict{Verdict: verdict, Severity: severity, Confidence: "high", Title: verdict + " " + severity, Summary: "S."},
+				}}
+				step(at)
+				return r.findings[c.ID]
+			}
+
+			// Four judgements, all notifying: the candidate's last judgement by growth.
+			var f *finding.Finding
+			for n := 1; n <= maxJudgements; n++ {
+				f = judge(t, r, c, n, t0.Add(time.Duration(n)*time.Hour), "anomaly", "warning")
+			}
+			last := t0.Add(maxJudgements * time.Hour)
+			if !f.Firing() || f.CountedJudgements() != maxJudgements {
+				t.Fatalf("after %d judgements: %+v", maxJudgements, f)
+			}
+			if job := step(maxJudgements*time.Hour + 23*time.Hour); job != nil {
+				t.Fatalf("checked before a day: %+v", job)
+			}
+
+			// A day after: checked, without new signals; still worth notifying, the alert stays.
+			job := step(maxJudgements*time.Hour + 24*time.Hour)
+			if job == nil || job.again == nil || !job.again.Recheck || len(job.again.Added) != 0 || job.judgement != maxJudgements+1 ||
+				!job.again.Since.Equal(last) {
+				t.Fatalf("the recheck: %+v %+v", job, job.again)
+			}
+			if job := step(maxJudgements*time.Hour + 25*time.Hour); job != nil {
+				t.Fatalf("a second recheck while the first is out: %+v", job)
+			}
+			f = answer(job, maxJudgements*time.Hour+25*time.Hour, "anomaly", "warning")
+			if !f.Firing() || !f.Recheck || f.Rechecks != 1 || f.CountedJudgements() != maxJudgements || f.Judgements() != maxJudgements+1 {
+				t.Fatalf("still notifying: %+v", f)
+			}
+			posts := len(sink.received())
+
+			// Growth is still held back by the limit, rechecks aside.
+			c.Signals = append(c.Signals, detect.Signal{ID: "inodes", Entity: host, Start: t0.Add(30 * time.Hour)})
+			if job := step(30 * time.Hour); job != nil || r.pending[c.ID] != nil {
+				t.Fatalf("growth judged past the limit: %+v", job)
+			}
+
+			// A day after the recheck: checked again, now with the signal that joined; harmless, so resolved.
+			job = step(maxJudgements*time.Hour + 49*time.Hour)
+			if job == nil || !job.again.Recheck || len(job.again.Added) != 1 || job.judgement != maxJudgements+2 {
+				t.Fatalf("the second recheck: %+v", job)
+			}
+			f = answer(job, maxJudgements*time.Hour+50*time.Hour, "expected", "info")
+			if f.Firing() || f.AlertEndReason != finding.AlertRechecked || f.Rechecks != 2 {
+				t.Fatalf("judged harmless: %+v", f)
+			}
+			if got := sink.received(); !shadow {
+				if len(got) != posts+1 || got[posts][0].Annotations["summary"] != "Checked again as expected, info: expected info" {
+					t.Errorf("the resolve: %+v", got[posts:])
+				}
+			} else if len(got) != 0 {
+				t.Errorf("sent in shadow mode: %+v", got)
+			}
+			if job := step(maxJudgements*time.Hour + 80*time.Hour); job != nil {
+				t.Fatalf("a resolved alert checked: %+v", job)
+			}
+			if got := series(r.m.alertsResolved); got[`reason="rechecked"`] != 1 {
+				t.Errorf("resolved %v", got)
+			}
+			if got := series(r.m.judgements); got[`kind="recheck",prompt="none",verdict="anomaly",would_notify="true"`] != 1 ||
+				got[`kind="recheck",prompt="none",verdict="expected",would_notify="false"`] != 1 {
+				t.Errorf("judgements %v", got)
+			}
+		})
+	}
+}
+
+// TestRecheckSkips: no recheck for an alert marked noise, nor with the check turned off.
+func TestRecheckSkips(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	r := notifyRunner(t, &alertSink{}, t0)
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+	c := correlate.Candidate{ID: "disk@1", Fingerprint: "disk", Start: t0, Title: "disk filling", Signals: []detect.Signal{{ID: "disk", Entity: host, Start: t0}}}
+	judge(t, r, c, 1, t0.Add(3*time.Minute), "anomaly", "warning")
+	r.cfg.Notify.Alertmanager.RejudgeAfter = 0
+	r.triage(ctx, t0.Add(48*time.Hour), []correlate.Candidate{c}, nil)
+	if r.pending[c.ID] != nil {
+		t.Fatalf("checked with the check off: %+v", r.pending[c.ID])
+	}
+	r.cfg.Notify.Alertmanager.RejudgeAfter = config.Default().Notify.Alertmanager.RejudgeAfter
+	if err := r.st.SetFeedback(ctx, c.ID, finding.Noise, "", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	r.followFeedback(ctx, t0.Add(time.Hour))
+	r.triage(ctx, t0.Add(48*time.Hour), []correlate.Candidate{c}, nil)
+	if r.pending[c.ID] != nil {
+		t.Fatalf("an alert marked noise checked: %+v", r.pending[c.ID])
 	}
 }

@@ -22,6 +22,10 @@ sent again while it's open.
   once, and the resolve's summary and description say why, such as "Judged again as expected, info: …", so the
   message your receiver sends for it explains itself. Judged notifiable once more, it notifies again, as a new alert
   that counts towards `max_per_day`.
+- **Checked daily:** a finding whose alert has fired `rejudge_after` (24 hours by default) since its last judgement is
+  [judged again](triage.md#judged-again), without new signals, so an alert doesn't fire for days on a judgement made
+  at its start; judged no longer notifiable, its alert is resolved, saying "Checked again as expected, …". Each check
+  is a triage, at what a judgement costs.
 - **Marked noise:** [noise feedback](#feedback) on a finding resolves its alert at the next evaluation, saying "Marked
   noise in Detective", and holds the candidate back at that severity: judged again no more severe, it stays quiet;
   judged more severe, such as critical after a warning marked noise, it notifies, as new evidence.

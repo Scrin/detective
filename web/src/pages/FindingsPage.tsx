@@ -336,7 +336,7 @@ function Row({
           {(f.judgement ?? 1) > 1 && (
             <span
               className="mr-1.5 text-xs font-normal text-amber-300/90"
-              title="Signals joined after its verdict, so it was judged again"
+              title="Judged again after its verdict, as signals joined or its alert kept firing"
             >
               judged {f.judgement}×
             </span>

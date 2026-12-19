@@ -71,6 +71,12 @@ harmless one isn't lost in it.
   judgements in all.
 - After the fourth judgement, the candidate is sealed: a signal that would join it opens a candidate of its own, which
   is judged, and only the candidate's own signals still come back to it, such as after a restart.
+- **Checked again:** a finding whose alert has fired
+  [`notify.alertmanager.rejudge_after`](configuration.md#notify) (24 hours by default) since its last judgement is
+  judged again, sealed or not, to check that it still deserves someone's attention: the pack says so, and lists the
+  signals that joined since, if any. Judged otherwise, its alert is resolved
+  ([Notifications](notifications.md#alertmanager)); still worth it, it's checked again a day later. These checks
+  don't count towards the four judgements, and in shadow mode the alerts that would be firing are checked too.
 - The finding keeps its ID; its earlier judgements, each with its own feedback, show on its page, and
   `detective_rejudgements_total` counts them.
 
@@ -88,7 +94,8 @@ Every LLM request is counted in `detective_llm_requests_total` and its tokens in
 
 - **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default),
   and one more when its answer isn't in the verdict's form or needs a repair.
-- **A candidate** is judged once, and again up to three times when new signals join it.
+- **A candidate** is judged once, and again up to three times when new signals join it; one whose alert keeps
+  firing is checked again once a day ([`rejudge_after`](configuration.md#notify)).
 - **Classification** is one request for each batch of new templates; there are many in the first days, few after.
 - **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.
 
