@@ -456,7 +456,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		if h.Signal.HabitualDays > 0 {
 			attrs = append(attrs, "habitual_days", h.Signal.HabitualDays)
 		}
-		ml.log.InfoContext(ctx, "signal held back", attrs...)
+		ml.log.InfoContext(ctx, "signal not promoted", attrs...)
 	}
 }
 
