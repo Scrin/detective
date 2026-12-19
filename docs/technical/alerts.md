@@ -101,8 +101,9 @@ candidate's judgement.
   what's behind it. An alert's severity is its `severity` label read as Detective's own (critical, warning and info,
   or what `notify.alertmanager.severity_labels` maps them to). When every alert on the candidate is less severe than
   the verdict, or has no severity Detective can read, the finding notifies as it would without them, beside the
-  enrichment, so a minor alert can't hold back a critical finding. One that notified before the alert came stays,
-  and the enrichment says so.
+  enrichment, so a minor alert can't hold back a critical finding. One whose own alert was out before the alert came
+  keeps it while its judgements still notify ([Notifications](notifications.md#alertmanager)), and the enrichment
+  says so.
 - **Every verdict:** an alert with a harmless cause gets its enrichment too, saying so.
 - **Limits:** at most [`alerts.enrichment.max_per_day`](configuration.md#alerts) new ones in 24 hours (50 by
   default); under `notify.shadow`, none is sent, and each is kept on its finding.

@@ -82,8 +82,8 @@ what's behind it.
 
 ## Feedback closes the loop
 
-People mark each finding "useful", "noise" or "wrong cause" in Detective's web pages. The next time the same thing
-happens, the AI model sees what people said. When something keeps being marked noise, Detective suggests a rule to
+People mark each finding "useful", "noise" or "wrong cause" in Detective's web pages. Marking one noise ends its
+alert at once. The next time the same thing happens, the AI model sees what people said. When something keeps being marked noise, Detective suggests a rule to
 hold it back: judged but never sent, or not judged at all, which also saves the cost of asking the model.
 
 The overview page shows how it's going: how many cases Detective found, how many findings it would send a day, how

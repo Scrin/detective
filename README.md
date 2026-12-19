@@ -26,8 +26,9 @@ monitoring jargon.
 - **Verifies:** code checks every cause against the evidence, quotes and numbers included, and only deterministic
   evidence makes a finding critical. [Verification](docs/technical/verification.md)
 - **Notifies and learns from feedback:** findings go to Grafana as annotations and, once you turn its shadow mode off,
-  to Alertmanager; people mark them useful or noise, which later triage sees and which suggests rules to hold noise
-  back. [Notifications and feedback](docs/technical/notifications.md)
+  to Alertmanager, where a finding's alert resolves once a later look finds it harmless. People mark findings useful
+  or noise: noise ends the alert, later triage sees the label, and the labels suggest rules to hold noise back.
+  [Notifications and feedback](docs/technical/notifications.md)
 - **Explains your alerts:** Alertmanager can send Detective the alerts your own rules raise; each is judged with
   everything else Detective sees, and the judgement goes back beside the alert: what's behind it and why.
   [Investigating alerts](docs/technical/alerts.md)

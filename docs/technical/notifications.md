@@ -38,10 +38,9 @@ sent again while it's open.
   again does: a harmless one resolves the alert ("Triaged as expected, …").
 - **Resolving:** alerts are sent with an `endsAt` an hour ahead and again each evaluation, so a restart or a slow
   deploy doesn't resolve them; a finding that ends is resolved at once, as is one judged again or marked noise as
-  above. A resolve
-  Alertmanager doesn't take isn't tried again: the alert is no longer sent, so it lapses within the hour.
-  `detective_notifications_resolved_total` counts the resolves by reason, and the finding's page in the web UI says
-  when its alert was resolved, and why.
+  above. A resolve Alertmanager doesn't take isn't tried again: the alert is no longer sent, so it lapses within the
+  hour. `detective_notifications_resolved_total` counts the resolves by reason, and the finding's page in the web UI
+  says when its alert was resolved, and why.
 - **Alerts from your rules:** with [`alerts`](alerts.md), the judgement of a candidate an alert joined goes beside the
   alert as a `DetectiveEnrichment`, whatever its verdict ([the enrichment](alerts.md#the-enrichment)); the finding
   doesn't notify on its own when one of the alerts is at least as severe as its verdict.

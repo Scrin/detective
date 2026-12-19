@@ -69,7 +69,8 @@ The finding goes to Alertmanager, which posts it to the team's chat room:
 
 The link opens the finding in Detective's web pages, with every piece of evidence, the model's queries and answers,
 and what the checks did. An annotation in Grafana marks when it started. The alert stays open while the problem lasts,
-and resolves itself when it's over.
+and resolves itself when it's over, or sooner when a later look finds it no longer worth anyone's attention, or
+someone marks it noise.
 
 For comparison, a usual "disk over 90%" alert rule would have fired at about 03:50, with half an hour left and nothing
 about why.
