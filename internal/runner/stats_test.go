@@ -13,7 +13,9 @@ import (
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
 )
 
@@ -44,6 +46,12 @@ func TestStats(t *testing.T) {
 		notifiedOn: []time.Time{t0.Add(-25 * time.Hour), t0.Add(-time.Hour)},
 		amPosts:    map[string]lastPost{"alertmanager[0]": {at: t0.Add(-time.Minute), err: "503 Service Unavailable"}},
 		lastTriage: &LastTriage{At: t0.Add(-2 * time.Minute), Seconds: 31, ShortID: "1234abcd", Verdict: "expected", Severity: "info"},
+		findings: map[string]*finding.Finding{
+			"new@1":      {ID: "new@1", Start: t0.Add(-3 * time.Hour), Notified: true, AlertStart: t0.Add(-time.Hour), Verdict: agent.Verdict{Severity: "warning"}},
+			"old@1":      {ID: "old@1", Start: t0.Add(-50 * time.Hour), Notified: true, Verdict: agent.Verdict{Severity: "critical"}},
+			"resolved@1": {ID: "resolved@1", Start: t0, Notified: true, AlertStart: t0, AlertEnd: t0, AlertEndReason: finding.AlertNoise},
+			"quiet@1":    {ID: "quiet@1", Start: t0},
+		},
 	}
 	r.status.Annotations = "on"
 	r.m.evaluations.WithLabelValues("ok").Add(58)
@@ -85,6 +93,11 @@ func TestStats(t *testing.T) {
 	if d := st.Delivery; d.Unsent != 1 || d.LastDay != 1 || d.Annotations != "on" || len(d.Alertmanagers) != 1 ||
 		d.Alertmanagers[0] != (AlertmanagerStats{Name: "alertmanager[0]", Posts: 2, Errors: 1, Last: t0.Add(-time.Minute), LastError: "503 Service Unavailable"}) {
 		t.Errorf("delivery = %+v", d)
+	}
+	// The alerts firing, the longest first: one notified before its alert's start was kept fires since its start.
+	if f := st.Delivery.Firing; len(f) != 2 || f[0] != (FiringAlert{Finding: correlate.ShortID("old@1"), Severity: "critical", Since: t0.Add(-50 * time.Hour)}) ||
+		f[1] != (FiringAlert{Finding: correlate.ShortID("new@1"), Severity: "warning", Since: t0.Add(-time.Hour)}) {
+		t.Errorf("firing = %+v", f)
 	}
 	if st.Logged["INFO"] != 2 || st.Logged["WARN"] != 1 || st.Setup.Prompt != "triage/9" {
 		t.Errorf("logged %v, setup %+v", st.Logged, st.Setup)

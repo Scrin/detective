@@ -172,10 +172,21 @@ type DeliveryStats struct {
 	// Decisions counts the notification gate's decisions since the start.
 	Decisions     map[string]int      `json:"decisions"`
 	Alertmanagers []AlertmanagerStats `json:"alertmanagers"`
+	// Firing are the alerts of the open findings that fire, or in shadow mode would, the longest firing first.
+	Firing []FiringAlert `json:"firing"`
 	// Annotations says whether annotations are written; Written counts them by op since the start.
 	Annotations      string         `json:"annotations"`
 	Written          map[string]int `json:"annotations_written"`
 	AnnotationErrors int            `json:"annotation_errors"`
+}
+
+// FiringAlert is the alert of an open finding that fires, or in shadow mode would: the finding's short ID, the
+// alert's severity, and since when. Not its title: the status carries no text the LLM wrote from logs.
+type FiringAlert struct {
+	Finding  string    `json:"finding"`
+	Severity string    `json:"severity"`
+	Since    time.Time `json:"since"`
+	Shadow   bool      `json:"shadow,omitempty"`
 }
 
 // AlertmanagerStats is one Alertmanager's posts since the start, and the last one.
@@ -405,6 +416,20 @@ func (r *Runner) stats(now time.Time, signals []detect.SignalStat) Stats {
 			st.Delivery.LastDay++
 		}
 	}
+	st.Delivery.Firing = []FiringAlert{}
+	for _, f := range r.findings {
+		if !f.Firing() {
+			continue
+		}
+		since := f.AlertStart
+		if since.IsZero() {
+			since = f.Start // notified before its alert's start was kept
+		}
+		st.Delivery.Firing = append(st.Delivery.Firing, FiringAlert{Finding: f.Short(), Severity: f.AlertSeverity(), Since: since, Shadow: !f.Notified})
+	}
+	slices.SortFunc(st.Delivery.Firing, func(a, b FiringAlert) int {
+		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.Finding, b.Finding))
+	})
 	posts := ms["detective_alertmanager_posts_total"]
 	for _, name := range slices.Sorted(maps.Keys(sumBy(posts, "alertmanager", nil))) {
 		res := sumBy(posts, "result", map[string]string{"alertmanager": name})

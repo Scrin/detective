@@ -6,6 +6,14 @@ export type VerdictName = 'anomaly' | 'expected' | 'inconclusive' | 'untriaged'
 export type Confidence = 'high' | 'medium' | 'low'
 export type Feedback = 'useful' | 'noise' | 'wrong-cause'
 
+/** The alert of an open finding that fires, or in shadow mode would, on the Status page. */
+export interface FiringAlert {
+  finding: string
+  severity: Severity
+  since: string
+  shadow?: boolean
+}
+
 /**
  * Why a finding's alert was resolved while the finding went on: a judgement again didn't notify (rejudged); the check
  * of an alert that had fired notify.alertmanager.rejudge_after since the judgement before didn't notify (rechecked); a
@@ -496,6 +504,11 @@ export interface RunnerStats {
     last_day: number
     decisions: Record<string, number> | null
     alertmanagers: { name: string; posts: number; errors: number; last?: string; last_error?: string }[]
+    /**
+     * The alerts of the open findings that fire, or in shadow mode would, the longest firing first: each finding's
+     * short ID, the alert's severity and since when. No titles: the status carries no text the LLM wrote.
+     */
+    firing: FiringAlert[]
     annotations: string
     annotations_written: Record<string, number> | null
     annotation_errors: number

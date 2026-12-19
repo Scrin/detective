@@ -169,6 +169,7 @@ export const fixtures = {
         last_day: 0,
         decisions: { shadow: 1, not_anomaly: 4 },
         alertmanagers: [],
+        firing: [],
         annotations: 'on',
         annotations_written: { created: 6, updated: 9 },
         annotation_errors: 0,

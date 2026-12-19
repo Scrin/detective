@@ -33,8 +33,8 @@ default; `server.web_ui: true` turns it on.
   behind, notifications unsent, annotations refused or unwritten, classification behind, a signal skipped that
   shouldn't be, a credential over plain HTTP, memory near its limit, and with `metricml` the learned models taking no
   pushes, too slow, or their backfill failing or behind. Each says what to do and which metric to graph. Below them,
-  panels on Detective itself, evaluation, triage and the LLM (requests, tokens and cost by purpose), logs, delivery,
-  the store, with `metricml` the learned models, and with `alerts` the alerts firing and the enrichments sent over the
+  panels on Detective itself, evaluation, triage and the LLM (requests, tokens and cost by purpose), logs, delivery
+  (with the findings' alerts firing, the longest first, so one firing for days is seen), the store, with `metricml` the learned models, and with `alerts` the alerts firing and the enrichments sent over the
   last day, then the signals. Log levels can be changed here too
   ([Logging](observability.md#logging)).
 - **Metric ML** and **`/showcase`:** with `metricml.enabled`, the learned models and their live displays

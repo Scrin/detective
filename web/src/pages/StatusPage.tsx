@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { useSettings, useStatus, useStore } from '../api/queries'
-import type { MetricMLStats, NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
+import { useFindings, useSettings, useStatus, useStore } from '../api/queries'
+import type { FiringAlert, MetricMLStats, NoiseSource, Problem, RunnerStats, Status, StoreInfo } from '../api/types'
+import { SeverityBadge } from '../components/badges'
 import { LoggingPanel } from '../components/LoggingPanel'
 import { ErrorBox, GrafanaLink, grafanaTitle, Loading, Panel } from '../components/ui'
 import { formatAgo, formatBytes, formatCost, formatCount, formatDuration, formatFull } from '../lib/format'
@@ -457,6 +458,7 @@ function Delivery({ st, now, tz }: { st: RunnerStats; now: number; tz: string })
           </span>
         </Row>
       </dl>
+      {d.firing.length > 0 && <FiringAlerts firing={d.firing} now={now} tz={tz} />}
       {d.alertmanagers.length > 0 && (
         <Counts
           head={['Alertmanager', 'Posts', 'Failed', 'Last']}
@@ -476,6 +478,30 @@ function Delivery({ st, now, tz }: { st: RunnerStats; now: number; tz: string })
         />
       )}
     </div>
+  )
+}
+
+/**
+ * The alerts firing, the longest first, so one firing long is seen; each with its finding's title when the last week's
+ * findings have it, as the status has none.
+ */
+function FiringAlerts({ firing, now, tz }: { firing: FiringAlert[]; now: number; tz: string }) {
+  const findings = useFindings('7d')
+  const titles = new Map((findings.data ?? []).map((f) => [f.short_id, f.verdict.title]))
+  return (
+    <Counts
+      head={['Alerts firing', 'Severity', 'Since']}
+      rows={firing.map((a) => [
+        <Link to={`/findings/${a.finding}`} className="text-zinc-200 hover:text-white">
+          {titles.get(a.finding) ?? a.finding}
+        </Link>,
+        <SeverityBadge severity={a.severity} />,
+        <span title={formatFull(a.since, tz)}>
+          {formatAgo(a.since, now)}
+          {a.shadow && <span className="text-zinc-400">, would be in shadow mode</span>}
+        </span>,
+      ])}
+    />
   )
 }
 

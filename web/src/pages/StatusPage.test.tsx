@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { RunnerStats } from '../api/types'
+import type { RunnerStats, Status } from '../api/types'
 import { fixtures, mockApi, renderAt } from '../test/render'
 
 describe('StatusPage', () => {
@@ -125,6 +125,24 @@ describe('StatusPage', () => {
     const card = (await screen.findByText('Alerts', { selector: 'h2' })).closest('section')!
     expect(within(card).getByText('Firing').nextSibling).toHaveTextContent('2')
     expect(within(card).getByText('Enrichments, last 24 hours').nextSibling).toHaveTextContent('1 of 50 a day')
+  })
+
+  it('lists the alerts firing under Delivery, the longest first, each linking its finding by title', async () => {
+    const status: Status = structuredClone(fixtures.status)
+    const f = fixtures.findings[0]!
+    status.stats!.delivery.firing = [
+      { finding: f.short_id, severity: 'warning', since: '2026-11-04T09:00:00Z' },
+      { finding: 'deadbeef', severity: 'critical', since: '2026-11-06T09:00:00Z', shadow: true },
+    ]
+    mockApi({ status })
+    renderAt('/status')
+    const card = (await screen.findByText('Delivery', { selector: 'h2' })).closest('section')!
+    const first = await within(card).findByRole('link', { name: f.verdict.title })
+    expect(first).toHaveAttribute('href', `/findings/${f.short_id}`)
+    const [, oldest, newest] = within(card).getAllByRole('row')
+    expect(oldest).toContainElement(first)
+    expect(within(newest!).getByRole('link', { name: 'deadbeef' })).toBeInTheDocument()
+    expect(within(newest!).getByText(', would be in shadow mode')).toBeInTheDocument()
   })
 
   it('hides the card without metricml', async () => {
