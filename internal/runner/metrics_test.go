@@ -138,6 +138,20 @@ func TestDecisionsCounted(t *testing.T) {
 // at its first event starts at 1, which increase() doesn't see: after a restart, a single ERROR logged, store failure
 // or cap reached wouldn't alert. And every value set at 0 that the code fixes is one the metrics reference lists for
 // that metric, so the lists here keep to what the reference says the code counts.
+// TestHistoryTakenUp: a start that read some signals' history whole counts the others as restored, not fewer (as at
+// the v0.4.0 upgrade, which counted 3 restored and 30 read whole as -27 restored).
+func TestHistoryTakenUp(t *testing.T) {
+	m := newMetrics(prometheus.NewRegistry())
+	cold := map[string]string{}
+	for i := range 30 {
+		cold[fmt.Sprint("signal", i)] = "the signal's query or the history settings changed"
+	}
+	m.historyTakenUp(detect.Restored{Signals: []string{"a", "b", "c"}, Cold: cold})
+	if got := series(m.startHistory); got[`how="restored"`] != 3 || got[`how="read_whole"`] != 30 {
+		t.Errorf("start history %v, want 3 restored and 30 read whole", got)
+	}
+}
+
 func TestCountersStartAtZero(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := newMetrics(reg)

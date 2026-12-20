@@ -1348,8 +1348,7 @@ func (r *Runner) restoreBaselines(ctx context.Context, now time.Time) error {
 	r.logs.detect.InfoContext(ctx, "baselines restored", "signals", len(res.Signals), "read_whole", len(res.Cold), "why_read_whole", reasons,
 		"signals_open", res.Active)
 	r.baselinesSavedAt, r.readWhole = now, len(res.Cold)
-	r.m.startHistory.WithLabelValues("restored").Set(float64(len(res.Signals) - len(res.Cold)))
-	r.m.startHistory.WithLabelValues("read_whole").Set(float64(len(res.Cold)))
+	r.m.historyTakenUp(res)
 	return nil
 }
 

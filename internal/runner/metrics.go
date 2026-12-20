@@ -685,6 +685,13 @@ func (m *metrics) packed(p *agent.Pack) {
 	m.packBytes.Observe(float64(len(p.String())))
 }
 
+// historyTakenUp records how the start took up the signals' history: restored from their snapshots (res.Signals,
+// only those), or read whole (res.Cold).
+func (m *metrics) historyTakenUp(res detect.Restored) {
+	m.startHistory.WithLabelValues("restored").Set(float64(len(res.Signals)))
+	m.startHistory.WithLabelValues("read_whole").Set(float64(len(res.Cold)))
+}
+
 // rejudged counts a judgement again that switched whether the finding notifies.
 func (m *metrics) rejudged(was, is bool) {
 	if was != is {
