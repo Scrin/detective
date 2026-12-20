@@ -73,8 +73,10 @@ Detective saves each signal's baseline history in its store (every 6 hours and w
 its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two
 weeks of history from the metrics store and Loki and a day of log lines.
 
-- History saved with other settings, such as a changed signal query, entity mapping or scope, is read again whole; so
-  is all of it when the store is empty. On a stack with about 1,700 series of two weeks, the saved history is at most
+- History saved with other settings, such as a changed signal query, scope or entity label lists of the signal's own
+  source, is read again whole; so is all of it when the store is empty. Another source's label lists don't count: a
+  log signal's history stays when only the metrics' lists change. (Upgrading from v0.3.0 to v0.4.0 read it all again
+  once, when the `alerts` source's lists came; history saved by v0.4.0 is still taken up after this change.) On a stack with about 1,700 series of two weeks, the saved history is at most
   about 20 MB.
 - The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the
   looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with

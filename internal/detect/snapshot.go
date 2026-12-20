@@ -94,6 +94,24 @@ func (w *watch) fingerprint() string {
 		Require      string
 		Levels       *config.Levels
 		VersionLabel string
+		Mapping      inventory.MappingFor
+		Step         time.Duration
+		BaselineDays int
+	}{snapshotFormat, w.query, w.source, w.sig.Keep, w.sig.Require, w.sig.Levels, w.sig.VersionLabel, w.mapping.For(w.source), w.set.HistoryStep, w.set.BaselineDays})
+}
+
+// legacyFingerprint is the fingerprint v0.4 and earlier saved, over the whole entity mapping: a snapshot with it is
+// taken up while the settings are the same, so the first start after the change doesn't read every signal's history
+// again. Drop it a release on.
+func (w *watch) legacyFingerprint() string {
+	return hash(struct {
+		Format       int
+		Query        string
+		Source       string
+		Keep         []string
+		Require      string
+		Levels       *config.Levels
+		VersionLabel string
 		Mapping      inventory.Mapping
 		Step         time.Duration
 		BaselineDays int
@@ -188,7 +206,7 @@ func (w *watch) restore(snap Snapshot, now time.Time) string {
 	switch {
 	case snap.Name == "":
 		return "no saved history"
-	case snap.Fingerprint != w.fingerprint():
+	case snap.Fingerprint != w.fingerprint() && snap.Fingerprint != w.legacyFingerprint():
 		return "the signal's query or the history settings changed"
 	case snap.Until.Before(now.Add(-retain)):
 		return "the saved history is older than the baseline window"
@@ -292,6 +310,20 @@ func (in *Intake) fingerprint() string {
 	return hash(struct {
 		Format  int
 		Scopes  [][2]string
+		Mapping inventory.MappingFor
+	}{snapshotFormat, scopes, in.mapping.For(inventory.SourceLoki)})
+}
+
+// legacyFingerprint is the fingerprint v0.4 and earlier saved, over the whole entity mapping; see
+// watch.legacyFingerprint. Drop it a release on.
+func (in *Intake) legacyFingerprint() string {
+	scopes := make([][2]string, 0, len(in.scopes))
+	for _, s := range in.scopes {
+		scopes = append(scopes, [2]string{s.Name, s.Logs})
+	}
+	return hash(struct {
+		Format  int
+		Scopes  [][2]string
 		Mapping inventory.Mapping
 	}{snapshotFormat, scopes, in.mapping})
 }
@@ -313,7 +345,7 @@ func (in *Intake) RestoreSnapshot(snap Snapshot) (time.Time, string) {
 	switch {
 	case snap.Name == "":
 		return time.Time{}, "no saved rates"
-	case snap.Fingerprint != in.fingerprint():
+	case snap.Fingerprint != in.fingerprint() && snap.Fingerprint != in.legacyFingerprint():
 		return time.Time{}, "the scopes or the entity settings changed"
 	}
 	var st intakeState

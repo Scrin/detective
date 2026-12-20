@@ -151,6 +151,21 @@ func TestSnapshotFallbacks(t *testing.T) {
 			}
 		})
 	}
+
+	// Another source's label lists, such as a new source's defaults, leave a metric signal's history as it is; its own
+	// source's lists don't.
+	for _, tc := range []struct {
+		source, want string
+	}{
+		{inventory.SourceAlerts, ""},
+		{inventory.SourceMetrics, "the signal's query or the history settings changed"},
+	} {
+		mapping := inventory.NewMapping(config.Entities{Preset: "compose", Sources: map[string]config.Levels{tc.source: {Scope: []string{"instance"}}}})
+		r := detect.New(settings(), detect.Sources{Metrics: src}, mapping, signals, nil).Restore(context.Background(), snaps, restart)
+		if got := r.Cold["load"]; got != tc.want {
+			t.Errorf("with %s's lists changed: %q, want %q", tc.source, got, tc.want)
+		}
+	}
 }
 
 // TestIntakeRestartFromSnapshot restarts the log intake at 08:00. A usual daily burst of an error comes at 09:00,

@@ -63,6 +63,19 @@ type Mapping struct {
 	PartitionLabels []string
 }
 
+// MappingFor is what of a mapping resolves one source's entities: its levels, and the partition labels. What's saved
+// with a source's entities is fingerprinted with it alone, so a change to another source's lists, such as a new
+// source's defaults, doesn't make it look stale.
+type MappingFor struct {
+	Levels          config.Levels
+	PartitionLabels []string
+}
+
+// For returns what of m resolves source's entities.
+func (m Mapping) For(source string) MappingFor {
+	return MappingFor{Levels: m.Levels[source], PartitionLabels: m.PartitionLabels}
+}
+
 // NewMapping builds the mapping from the entities config: the preset, then Levels, then per-source overrides.
 func NewMapping(e config.Entities) Mapping {
 	preset := e.Preset

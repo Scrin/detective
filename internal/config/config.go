@@ -179,7 +179,7 @@ type Entities struct {
 	Preset string `yaml:"preset"`
 	// Levels replaces the preset's label lists for every source. Empty lists keep the preset's.
 	Levels Levels `yaml:"levels"`
-	// Sources replaces label lists per source (loki, metrics, traces), on top of Levels.
+	// Sources replaces label lists per source (loki, metrics, traces, alerts), on top of Levels.
 	Sources map[string]Levels `yaml:"sources"`
 	// PartitionLabels stay on the evidence but don't split entities, such as HA replica labels.
 	PartitionLabels []string `yaml:"partition_labels"`
