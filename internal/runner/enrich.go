@@ -170,12 +170,17 @@ func (r *Runner) enrichGroup(ctx context.Context, c correlate.Candidate, f *find
 		e.Status = finding.EnrichmentShadow
 		r.corr.MarkNotified(f.ID) // as it would be live, so a shadow run folds candidates as a live one would
 		r.m.enrichments.WithLabelValues("shadow").Inc()
+		r.logs.notify.InfoContext(ctx, "enrichment kept", "finding", f.Short(), "alert", e.Alert, "verdict", f.Verdict.Verdict,
+			"reason", "shadow", "judgement", f.Judgement)
 	case e.Status == "" && !r.withinEnrichmentLimit(now):
 		e.Status = finding.EnrichmentCapped
 		r.m.enrichments.WithLabelValues("daily_cap").Inc()
 		r.logs.notify.Log(ctx, logging.LevelNotice, "enrichment held back by the daily cap", "finding", f.Short(), "alert", g.alert,
 			"max_per_day", r.cfg.Alerts.Enrichment.MaxPerDay)
 	case e.Status == finding.EnrichmentShadow || e.Status == finding.EnrichmentCapped:
+		if ending {
+			r.logs.notify.InfoContext(ctx, "enrichment ended", "finding", f.Short(), "alert", e.Alert, "status", e.Status, "end", e.End.UTC())
+		}
 	default:
 		r.sendEnrichment(ctx, f, e, fresh, now)
 	}
@@ -248,8 +253,11 @@ func (r *Runner) endEnrichments(ctx context.Context, f *finding.Finding, end, no
 			continue
 		}
 		e.End = end
-		if e.Status == finding.EnrichmentSent && r.notifier != nil {
+		switch {
+		case e.Status == finding.EnrichmentSent && r.notifier != nil:
 			out = append(out, r.notifier.Enrichment(ctx, *f, *e, r.cfg.Alerts.Enrichment.Severity, now))
+		case e.Status == finding.EnrichmentShadow || e.Status == finding.EnrichmentCapped:
+			r.logs.notify.InfoContext(ctx, "enrichment ended", "finding", f.Short(), "alert", e.Alert, "status", e.Status, "end", end.UTC())
 		}
 	}
 	if len(out) == 0 {

@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 )
 
@@ -149,12 +152,29 @@ func TestEnrichmentLimits(t *testing.T) {
 		return correlate.Candidate{}, nil
 	}
 
+	// Under shadow mode it's kept, and the log says so as it's kept and as it ends, the only trace outside its finding.
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelInfo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.logs = newLoggers(log)
 	r.cfg.Notify.Shadow = true
-	_, fs := open("shadowed", t0)
+	cs, fs := open("shadowed", t0)
 	r.enrich(ctx, t0, r.corr.Open())
 	if e := fs.Enrichment("A"); e == nil || e.Status != finding.EnrichmentShadow || len(sink.received()) != 0 {
 		t.Errorf("shadow: %+v, sent %d", fs.Enrichments, len(sink.received()))
 	}
+	r.endFinding(ctx, cs.ID, t0.Add(30*time.Minute), t0.Add(31*time.Minute))
+	for _, want := range []string{`"msg":"enrichment kept"`, `"msg":"enrichment ended"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("shadow: no %s in the log:\n%s", want, buf.String())
+		}
+	}
+	if e := fs.Enrichment("A"); e.End.IsZero() || len(sink.received()) != 0 {
+		t.Errorf("shadow, ended: %+v, sent %d", fs.Enrichments, len(sink.received()))
+	}
+	r.logs = newLoggers(nil)
 	r.cfg.Notify.Shadow = false
 
 	c1, f1 := open("h1", t0.Add(time.Hour))

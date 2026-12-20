@@ -157,4 +157,5 @@ trusted network ([Security](operations.md#security)).
 - **The Status page:** the alerts firing, and the enrichments sent over the last day against their cap.
 - **Logs:** the `alerts` component: each alert taken at INFO; each received at DEBUG; a WARN when Alertmanager left
   alerts out of a notification for its `max_alerts`. The `notify` component: each enrichment sent, updated or resolved
-  at NOTICE.
+  at NOTICE; one kept instead under `notify.shadow` (`enrichment kept`), and the end of one kept or held back by the
+  cap (`enrichment ended`), at INFO.
