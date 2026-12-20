@@ -270,6 +270,27 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+// TestSettleJoinOnly: signals that only join, such as the learned models', don't put a triage back as they join, so a
+// candidate on a busy host is judged when its own signals have settled; one that can open a candidate still does.
+func TestSettleJoinOnly(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 11, 28, 0, 0, time.UTC)
+	r := &Runner{}
+	c := correlate.Candidate{Signals: []detect.Signal{{ID: "stopped"}}}
+	p := &pendingTriage{due: t0.Add(settleFor), first: t0, signals: settling(c)}
+	c.Signals = append(c.Signals, detect.Signal{ID: "alert/HTTP check"})
+	r.settle(p, c, nil, t0.Add(2*time.Minute))
+	if want := t0.Add(2*time.Minute + settleFor); !p.due.Equal(want) {
+		t.Fatalf("after an alert joined: due %v, want %v", p.due, want)
+	}
+	for i, at := range []time.Duration{5, 6, 8, 11, 13} {
+		c.Signals = append(c.Signals, detect.Signal{ID: "metricml/" + string(rune('a'+i)), JoinOnly: true})
+		r.settle(p, c, nil, t0.Add(at*time.Minute))
+	}
+	if want := t0.Add(2*time.Minute + settleFor); !p.due.Equal(want) || p.signals != 2 {
+		t.Errorf("after learned-model signals joined: due %v, want %v (signals %d)", p.due, want, p.signals)
+	}
+}
+
 // TestTriageLateAfterRetry: a triage that fails is tried again later, but it goes on counting as late from when it
 // was first meant to start, so an LLM that keeps failing shows as triage falling behind.
 func TestTriageLateAfterRetry(t *testing.T) {

@@ -52,7 +52,9 @@ before it goes live.
 
 A candidate is judged 3 minutes after it opens, so the signals of one problem arrive together; later while signals
 keep joining it (3 minutes after the last, at most 15 minutes after it opened), unless it's critical, which waits no
-longer than the first 3 minutes.
+longer than the first 3 minutes. Signals that only join, such as the [learned models'](learned-models.md#signals),
+don't keep it waiting: they're evidence for the judgement, and on a busy host they'd otherwise put it off to the
+15 minutes.
 
 A triage that fails, such as when the LLM is down, is tried again every 5 minutes. A critical candidate notifies
 without a verdict after half an hour ([untriaged](notifications.md#alertmanager)); after 6 hours, triage is given up

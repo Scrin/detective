@@ -774,7 +774,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 			"changes", len(c.Changes), "recurred_on", len(c.Recurrence))
 		if skip := r.hold(ctx, c, r.suppression(c)); r.work != nil && !skip {
 			link, _ := tracing.LinkTo(ctx)
-			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, wanted: to.Add(settleFor), found: link, signals: len(c.Signals)}
+			r.pending[c.ID] = &pendingTriage{due: to.Add(settleFor), first: to, wanted: to.Add(settleFor), found: link, signals: settling(c)}
 			r.logs.triage.DebugContext(ctx, "triage queued", "candidate", c.ID, "due", to.Add(settleFor).UTC())
 		}
 	}

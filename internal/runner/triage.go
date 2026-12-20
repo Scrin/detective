@@ -53,7 +53,8 @@ type pendingTriage struct {
 	attempts int
 	// found links the triage's trace to the evaluation that opened the candidate.
 	found trace.Link
-	// signals is how many signals the candidate had when due was last set, so a join can put it back.
+	// signals is how many signals that hold a triage back (settling) the candidate had when due was last set, so a
+	// join can put it back.
 	signals int
 	// again is set when the candidate has a finding already, and is judged again; recheck too when that's because
 	// its alert has fired notify.alertmanager.rejudge_after since the last judgement (queueRechecks).
@@ -268,7 +269,7 @@ func (r *Runner) watchGrowth(ctx context.Context, now time.Time, open []correlat
 			due = next
 		}
 		link, _ := tracing.LinkTo(ctx)
-		r.pending[c.ID] = &pendingTriage{due: due, first: now, wanted: due, found: link, signals: len(c.Signals), again: true}
+		r.pending[c.ID] = &pendingTriage{due: due, first: now, wanted: due, found: link, signals: settling(c), again: true}
 		r.logs.triage.DebugContext(ctx, "rejudgement queued", "candidate", c.ID, "finding", f.Short(), "signals_added", len(added),
 			"critical", critical, "due", due.UTC())
 	}
@@ -295,20 +296,34 @@ func (r *Runner) queueRechecks(ctx context.Context, now time.Time, open []correl
 			continue
 		}
 		link, _ := tracing.LinkTo(ctx)
-		r.pending[c.ID] = &pendingTriage{due: now, first: now, wanted: now, found: link, signals: len(c.Signals), again: true, recheck: true}
+		r.pending[c.ID] = &pendingTriage{due: now, first: now, wanted: now, found: link, signals: settling(c), again: true, recheck: true}
 		r.logs.triage.InfoContext(ctx, "recheck queued", "candidate", c.ID, "finding", f.Short(), "judged", last.UTC(),
 			"judgement", f.Judgements()+1)
 	}
+}
+
+// settling counts c's signals that put its triage back as they join: all but those that only join, such as the
+// learned models' and alerts beyond alerts.max_per_day, which add evidence but don't hold a judgement back, so a
+// candidate on a busy host is judged when its own signals have settled, not 15 minutes on.
+func settling(c correlate.Candidate) int {
+	n := 0
+	for _, s := range c.Signals {
+		if !s.JoinOnly {
+			n++
+		}
+	}
+	return n
 }
 
 // settle puts a waiting triage back while signals keep joining its candidate, up to settleUpTo after it opened or
 // grew. A critical signal doesn't wait: a candidate judged for the first time keeps its due time, and one judged
 // again goes now.
 func (r *Runner) settle(p *pendingTriage, c correlate.Candidate, f *finding.Finding, now time.Time) {
-	if len(c.Signals) == p.signals {
+	n := settling(c)
+	if n == p.signals {
 		return
 	}
-	p.signals = len(c.Signals)
+	p.signals = n
 	switch {
 	case p.again && f != nil && criticalAmong(c, addedSignals(c, f.Signals)):
 		p.due, p.wanted = now, now

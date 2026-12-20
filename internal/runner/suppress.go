@@ -58,7 +58,7 @@ func (r *Runner) releaseHeld(ctx context.Context, now time.Time, open []correlat
 		delete(r.held, c.ID)
 		r.hold(ctx, c, s)
 		if r.pending[c.ID] == nil && r.findings[c.ID] == nil {
-			r.pending[c.ID] = &pendingTriage{due: now.Add(settleFor), first: now, signals: len(c.Signals)}
+			r.pending[c.ID] = &pendingTriage{due: now.Add(settleFor), first: now, signals: settling(c)}
 			r.logs.correlate.InfoContext(ctx, "suppression lifted", "candidate", c.ID, "rule", was.Rule, "title", c.Title)
 		}
 	}
