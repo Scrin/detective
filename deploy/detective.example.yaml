@@ -140,7 +140,7 @@ llm:
   requests_per_minute: 10 # the provider's limit; 0 turns pacing off
   max_retries: 5 # on 429 and 5xx, honouring Retry-After
   timeout: 3m
-  max_tool_rounds: 3 # read-only queries triage may make before it answers; 0 for none
+  max_tool_rounds: 5 # rounds of read-only queries triage may make before it answers; 0 for none
   features: { tools: prompt, response_format: none } # `detective probe` tells what the endpoint supports
   # provider_name: example   # the provider in traces (gen_ai.provider.name); default: base_url's host
   # extra_body passes provider options through, for example:

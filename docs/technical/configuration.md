@@ -305,7 +305,7 @@ endpoint and suggests `features`.
 | `llm.requests_per_minute` | `10` | The provider's rate limit, which Detective paces its requests to. `0` turns pacing off. |
 | `llm.max_retries` | `5` | Retries after a 429 or a server error, honouring `Retry-After`. |
 | `llm.timeout` | `3m` | How long one request may take. A model that thinks needs longer. |
-| `llm.max_tool_rounds` | `3` | Rounds of read-only queries triage may make before it must answer. `0` for none. |
+| `llm.max_tool_rounds` | `5` | Rounds of read-only queries, up to 4 each, triage may make before it must answer. Fewer leave most investigations unfinished: at 3, most were asked for their verdict while still looking. `0` for none. |
 | `llm.features.tools` | `prompt` | `native` for OpenAI tool calling, or `prompt` for a JSON protocol in the prompt. |
 | `llm.features.response_format` | `none` | `json_schema`, `json_object` or `none`: what the endpoint honours for a structured answer. |
 | `llm.extra_body` | none | Merged into every request body, for provider options, such as `{ chat_template_kwargs: { enable_thinking: false } }` or OpenRouter's `{ provider: { zdr: true, data_collection: deny } }` ([provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)). |

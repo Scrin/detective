@@ -30,7 +30,7 @@ import (
 const (
 	DefaultSourceTimeout     = 30 * time.Second
 	DefaultLLMTimeout        = 3 * time.Minute
-	DefaultMaxToolRounds     = 3
+	DefaultMaxToolRounds     = 5
 	DefaultGrafanaOrgID      = 1
 	DefaultMaxPerDay         = 5
 	DefaultRejudgeAfter      = 24 * time.Hour

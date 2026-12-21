@@ -29,16 +29,18 @@ models add about 8 KB for every metric they watch, under 1 GB for 100,000
 Detective itself is free and open source. What costs money is the AI model, if you use a paid service: you pay for
 the text sent to the model and the text it writes back, counted in "tokens", roughly four characters each.
 
-- **Each case** is one request, plus one for each round of lookups the model makes (at most three by default). A case
+- **Each case** is one request, plus one for each round of lookups the model makes (at most five by default). A case
   that grows is judged again, up to three more times, and one whose alert keeps firing is checked again once a day.
-- **Each judgement** sends about 30,000 tokens, most of them the same conversation sent again for each round, which
-  some providers charge less for. What comes back depends on the model: about 1,000 tokens from a model that answers
+- **Each judgement** sends about 15,000 tokens when what Detective gathered settles it, and 30,000 to 50,000 when
+  the model looks further, most of them the same conversation sent again for each round, which some providers charge
+  less for. What comes back depends on the model: about 1,000 tokens from a model that answers
   straight away, and 15,000 to 20,000 from one that "thinks" at length before answering.
 - **New log messages** are each classified once, many at a time; there are many in the first days and few after.
 - **On the systems it's developed on,** 25 to 50 judgements a day: on a small system (about 30 kinds of clue watched,
   and logs from four groups of services), with a model that doesn't think, about three-quarters of a million tokens
   sent and twenty thousand written back a day; on a larger one with the learned models, with a model that thinks at
-  length, about 1.6 million sent and 900,000 written back.
+  length, about 1.6 million sent and 900,000 written back. Those were with at most three rounds of lookups; five, the
+  default now, can add up to half as much again.
 
 For scale: at an example price of €0.10 per million tokens sent and €0.40 per million written back, the first is about
 €3 a month and the second about €15. Prices vary a lot between providers and models, so check yours. Detective counts

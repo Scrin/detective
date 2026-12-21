@@ -98,19 +98,22 @@ model for it, and `llm.classify_extra_body` settings of its own, such as less th
 Every LLM request is counted in `detective_llm_requests_total` and its tokens in `detective_llm_tokens_total`
 ([metrics](metrics.md)); the dashboard shows them a day.
 
-- **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (3 by default),
+- **A judgement** is one request, plus one for each round of tool calls, up to `llm.max_tool_rounds` (5 by default),
   and one more when its answer isn't in the verdict's form or needs a repair.
 - **A candidate** is judged once, and again up to three times when new signals join it; one whose alert keeps
   firing is checked again once a day ([`rejudge_after`](configuration.md#notify)).
 - **Classification** is one request for each batch of new templates; there are many in the first days, few after.
 - **`detective backtest -triage`, `detective eval` and `detective investigate`** make requests too.
 
-A judgement's prompt is about 30,000 tokens, most of it the conversation sent again each round. Its completion is
-about 1,000 tokens with the model's thinking off, and 15,000 to 20,000 from a model that reasons at length, most of
-them its reasoning. On a small stack (about 30 signals and four log scopes, some 25 judgements a day), triage took
-about three-quarters of a million prompt tokens and twenty thousand completion tokens a day with thinking off; on a
-larger one with the learned models (some 50 judgements a day) and a model reasoning at length, about 1.6 million
-prompt and 900,000 completion tokens. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the
+A judgement's prompt is about 15,000 tokens when the evidence settles it at once, and 30,000 to 50,000 when it
+investigates, most of it the conversation sent again each round. Its completion is about 1,000 tokens with the
+model's thinking off, and 4,000 to 20,000 from a model that reasons, most of them its reasoning. On a small stack
+(about 30 signals and four log scopes, some 25 judgements a day), triage took about three-quarters of a million
+prompt tokens and twenty thousand completion tokens a day with thinking off; on a larger one with the learned models
+(some 50 judgements a day) and a model reasoning at length, about 1.6 million prompt and 900,000 completion tokens.
+Those were with three rounds: five, the default since, take half as many tokens again for a judgement that uses them
+all, and were worth it in a backtest over a day: fewer judgements cut off, none inconclusive, more of them confident.
+More than five added cost, not better verdicts. [`llm.requests_per_minute`](configuration.md#llm) paces the requests to the
 provider's limit, and `detective probe -burst N` ([commands](cli.md)) measures that limit.
 
 ### Counting the cost
