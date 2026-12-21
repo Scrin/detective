@@ -44,7 +44,11 @@ answer in prose instead is kept, and the model is asked to give that judgement i
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the
 schema.
 
-The prompt has a version, such as `triage/14`; every finding records the one that judged it, the overview compares
+The prompt also gives the budget: how many rounds, up to 4 calls in each, and to make checks that don't depend on
+each other in the same round (with the prompt protocol, one call an answer), so a model can plan its looks rather
+than find out when it's asked for its verdict.
+
+The prompt has a version, such as `triage/15`; every finding records the one that judged it, the overview compares
 them, and [`detective eval`](tuning.md#comparing-models-and-prompts) tries a new one against the labelled findings
 before it goes live.
 

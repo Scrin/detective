@@ -31,10 +31,10 @@ var triagePrompt string
 var investigatePrompt string
 
 // InvestigatePrompt names the investigation prompt's version.
-const InvestigatePrompt = "investigate/3"
+const InvestigatePrompt = "investigate/4"
 
 // TriagePrompt names the triage prompt's version. Every finding records it.
-const TriagePrompt = "triage/14"
+const TriagePrompt = "triage/15"
 
 // maxCallsPerRound caps the tool calls run from one answer, and maxToolResult the characters of one result.
 const (
@@ -499,11 +499,28 @@ func (t *Triager) toolsPrompt(native bool, rounds int, schema map[string]any) st
 	if t.tools == nil || rounds <= 0 {
 		return ""
 	}
-	s := "\n" + promptVerdict(schema)
+	s := "\n" + promptBudget(native, rounds) + promptVerdict(schema)
 	if !native {
 		s = "\n" + promptTools(t.tools.Definitions()) + s
 	}
 	return s
+}
+
+// promptBudget tells the model how many tools it may call: without it, a model that asks for one or two a turn spends
+// its rounds before it has judged, and is asked for the verdict with a look it still wanted.
+func promptBudget(native bool, rounds int) string {
+	if !native {
+		if rounds == 1 {
+			return "You can call one tool, in one answer, before you judge.\n"
+		}
+		return fmt.Sprintf("You can call tools in up to %d answers, one in each, before you judge.\n", rounds)
+	}
+	where := fmt.Sprintf("in up to %d rounds", rounds)
+	if rounds == 1 {
+		where = "in one round"
+	}
+	return fmt.Sprintf("You can call tools %s, up to %d in each, before you judge: when checks don't depend on each "+
+		"other's answers, make them in the same round.\n", where, maxCallsPerRound)
 }
 
 // promptVerdict tells the model the verdict's form from the start. Without it, a model with native tools ends its

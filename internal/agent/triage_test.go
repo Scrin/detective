@@ -393,9 +393,11 @@ func (o *observed) Verified(v agent.Verification) { o.verified = append(o.verifi
 type script struct {
 	replies [][]string
 	n       int
+	reqs    []llm.Request
 }
 
 func (s *script) Chat(_ context.Context, req llm.Request) (*llm.Response, error) {
+	s.reqs = append(s.reqs, req)
 	reply := s.replies[min(s.n, len(s.replies)-1)]
 	s.n++
 	if len(req.Tools) > 0 && len(reply) > 0 && !strings.HasPrefix(reply[0], "{") {
@@ -406,6 +408,30 @@ func (s *script) Chat(_ context.Context, req llm.Request) (*llm.Response, error)
 		return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", ToolCalls: calls}, FinishReason: "tool_calls"}}}, nil
 	}
 	return &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: reply[len(reply)-1]}, FinishReason: "stop"}}}, nil
+}
+
+// TestTriageBudget: the model is told how many tools it may call: rounds of up to 4 with native tools, one call an
+// answer in the prompt protocol.
+func TestTriageBudget(t *testing.T) {
+	answer := `{"verdict":"expected","severity":"info","confidence":"high","title":"Nightly backup","summary":"A backup.","causes":[],"next_checks":[]}`
+	s := &script{replies: [][]string{{"query_metrics", "query_metrics"}, {answer}}}
+	tr := triager(t, s, config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema})
+	if _, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if system := s.reqs[0].Messages[0].Content; !strings.Contains(system, "You can call tools in up to 3 rounds, up to 4 in each") ||
+		!strings.Contains(system, "make them in the same round") {
+		t.Errorf("the system prompt doesn't give the budget: %q", system)
+	}
+
+	f := &fake{replies: []string{answer}}
+	tr = triager(t, f, config.LLMFeatures{Tools: config.ToolsPrompt, ResponseFormat: config.ResponseFormatNone})
+	if _, err := tr.Triage(context.Background(), candidate(false), &agent.Pack{}, config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if system := f.reqs[0].Messages[0].Content; !strings.Contains(system, "You can call tools in up to 3 answers, one in each") {
+		t.Errorf("the system prompt doesn't give the budget: %q", system)
+	}
 }
 
 // none answers every range query with nothing.
