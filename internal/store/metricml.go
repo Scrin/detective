@@ -35,8 +35,13 @@ type MetricMLPosition struct {
 // without it.
 const CursorMetricMLPositions = "metricml_positions"
 
-// MetricMLTiersSnapshot is the snapshot of where the learned models' daily cap stands, for a restart to carry on from.
-const MetricMLTiersSnapshot = "metricml/tiers"
+// The learned models' snapshots, saved together with each checkpoint, under MetricMLSnapshots: where their daily cap
+// stands, and the HA replica each cluster's pushes are taken from, for a restart to carry on from.
+const (
+	MetricMLSnapshots     = "metricml/"
+	MetricMLTiersSnapshot = "metricml/tiers"
+	MetricMLPushSnapshot  = "metricml/push"
+)
 
 // SaveMetricMLPositions replaces the saved positions with ps, taken at at, in one transaction.
 func (s *Store) SaveMetricMLPositions(ctx context.Context, ps []MetricMLPosition, at time.Time) (err error) {

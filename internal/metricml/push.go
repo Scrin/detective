@@ -116,7 +116,8 @@ type pusher struct {
 	step  time.Duration
 	types map[string]string
 	seeds [2]maphash.Seed
-	// elected is each cluster's replica and when it was last heard.
+	// elected is each cluster's replica and when it was last heard: never, for one an earlier run elected
+	// (restoreElected) whose cluster hasn't pushed since.
 	elected map[string]*replica
 	// series is each pushed series' state, by identity; taken, how many there are. Series silent past forget are
 	// forgotten.
@@ -363,12 +364,36 @@ func (p *pusher) fromElected(now time.Time, ls []remotewrite.Label, c *PushCount
 	case r.name == name:
 		r.seen = now
 		return true
+	case r.seen.IsZero():
+		// An earlier run's replica, its cluster's first push since from another: the failover counts from now, so the
+		// replica that pushes a moment later than the other at a start keeps the cluster.
+		r.seen = now
+		return false
 	case now.Sub(r.seen) > p.o.Failover:
 		r.name, r.seen = name, now
 		c.Failovers++
 		return true
 	}
 	return false
+}
+
+// electedReplicas returns each cluster's elected replica, by cluster.
+func (p *pusher) electedReplicas() map[string]string {
+	out := make(map[string]string, len(p.elected))
+	for cluster, r := range p.elected {
+		out[cluster] = r.name
+	}
+	return out
+}
+
+// restoreElected elects the replicas an earlier run had, by cluster, unless a cluster has one already. Each is taken
+// as not heard yet, so it keeps its cluster if it pushes within the failover of the cluster's first push.
+func (p *pusher) restoreElected(replicas map[string]string) {
+	for cluster, name := range replicas {
+		if p.elected[cluster] == nil && name != "" {
+			p.elected[cluster] = &replica{name: name}
+		}
+	}
 }
 
 // pair holds a _sum's or _count's points until the other half of each step comes, and returns the steps both have.
@@ -445,7 +470,7 @@ func (p *pusher) sweep(now time.Time) {
 		}
 	}
 	for k, r := range p.elected {
-		if now.Sub(r.seen) > forget {
+		if !r.seen.IsZero() && now.Sub(r.seen) > forget {
 			delete(p.elected, k)
 		}
 	}

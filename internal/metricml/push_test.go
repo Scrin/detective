@@ -71,6 +71,59 @@ func TestPushTakes(t *testing.T) {
 	}
 }
 
+// TestPushElectionRestored: a replica an earlier run elected keeps its cluster after a restart though the other
+// pushes first, if it pushes within the failover of the cluster's first push, however long the start took; one that
+// never comes is taken over from once the failover has passed; and a cluster with no saved replica elects as before.
+func TestPushElectionRestored(t *testing.T) {
+	labels := func(zone, replica string) []string {
+		return []string{"__name__", "queue_depth", "job", "app", "host", "h1", "zone", zone, "__replica__", replica}
+	}
+	push := func(p *pusher, now time.Time, zone, replica string) PushCounts {
+		_, c := p.take(now, remotewrite.Request{Series: []remotewrite.Series{rw(labels(zone, replica), at(now.Add(-2*time.Second), 1))}})
+		return c
+	}
+	saved := newPusher(pushOptions(10), time.Minute, nil)
+	start := t0.Add(time.Hour)
+	push(saved, start, "z1", "b")
+	push(saved, start, "z2", "b")
+	elected := saved.electedReplicas()
+	if !maps.Equal(elected, map[string]string{"z1": "b", "z2": "b"}) {
+		t.Fatalf("elected %v, want b in both zones", elected)
+	}
+
+	// The next run's first pushes come 20 minutes after it restored the election, as after a long start.
+	p := newPusher(pushOptions(10), time.Minute, nil)
+	p.restoreElected(elected)
+	first := start.Add(20 * time.Minute)
+	if c := push(p, first, "z1", "a"); c.Samples[PushOtherReplica] != 1 {
+		t.Errorf("z1's first push, from a: %+v; want it refused for the saved b", c)
+	}
+	if c := push(p, first.Add(10*time.Second), "z1", "b"); c.Samples[PushAccepted] != 1 {
+		t.Errorf("z1's saved b, 10 s after a: %+v; want it taken", c)
+	}
+	push(p, first.Add(70*time.Second), "z1", "b")
+	if c := push(p, first.Add(2*time.Minute), "z1", "a"); c.Samples[PushOtherReplica] != 1 || c.Failovers != 0 {
+		t.Errorf("z1's a, with b pushing: %+v; want it refused", c)
+	}
+
+	// z2's b never comes: a is refused within the failover of its first push, then takes over.
+	push(p, first, "z2", "a")
+	if c := push(p, first.Add(time.Minute), "z2", "a"); c.Samples[PushOtherReplica] != 1 {
+		t.Errorf("z2's a within the failover: %+v; want it refused", c)
+	}
+	if c := push(p, first.Add(2*time.Minute), "z2", "a"); c.Failovers != 1 || c.Samples[PushAccepted] != 1 {
+		t.Errorf("z2's a past the failover: %+v; want it taking over", c)
+	}
+
+	// A zone the earlier run didn't know elects its first replica at once.
+	if c := push(p, first, "z3", "a"); c.Samples[PushAccepted] != 1 {
+		t.Errorf("z3's first push: %+v; want it taken", c)
+	}
+	if got := p.electedReplicas(); !maps.Equal(got, map[string]string{"z1": "b", "z2": "a", "z3": "a"}) {
+		t.Errorf("elected %v", got)
+	}
+}
+
 // TestPushPairsHalves: a _sum and its _count of a step, in different requests, go to the models together, as one
 // mean; a half whose other never comes is taken as a counter, as a range query's lone half is; one whose mean has had
 // both before is dropped once it's waited two steps.

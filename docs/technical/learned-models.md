@@ -27,8 +27,8 @@ what replaced it.
   restart refreshes them all at once. A timestamp not refreshed in its models' span isn't judged by its range at all,
   as its age grows past every one. An age under two steps (two minutes, at Prometheus's usual interval) reads as 0:
   it's taken against the step a sample is placed on, so for a timestamp taken at each scrape, such as a host's clock,
-  it only says when in the minute the scrape was, which moves when the other replica of an HA pair takes over, as
-  after Detective's restart. Older ages, a timestamp minutes stale, are modelled as they are.
+  it only says when in the minute the scrape was, which moves when the other replica of an HA pair takes over. Older
+  ages, a timestamp minutes stale, are modelled as they are.
 - **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
   in a paced queue, so it's scored within minutes rather than learning for days.
 - **[Signals](#signals):** an entity's anomalous series of one metric family make a `metricml` signal, which joins
@@ -66,9 +66,9 @@ remote_write:
 feedback and changes log levels, which a Prometheus configuration shouldn't hold. Without either, or client
 certificates, anyone who reaches Detective's port can push: keep it on a trusted network, or behind a reverse proxy
 that authenticates Prometheus. `detective run` and `detective check` say how push is protected. Pushes are trusted as they come: anyone who can push can send a real series' samples, or
-send as a replica of a cluster, and once the elected replica has been silent for `push.failover`, or after a start,
-the first replica heard is taken, so a sender that keeps pushing as one keeps the real replicas' samples out. Give push
-only to the Prometheus servers that send it.
+send as a replica of a cluster, and once the elected replica has been silent for `push.failover`, or when a cluster
+has none, the first replica heard is taken, so a sender that keeps pushing as one keeps the real replicas' samples
+out. Give push only to the Prometheus servers that send it.
 
 **How samples are taken:**
 
@@ -81,6 +81,12 @@ only to the Prometheus servers that send it.
   taken replica has been silent for longer than `push.failover`, the next replica to send is taken instead, and what
   that one sent in the meantime is lost, as in the metrics store's HA deduplication. Without a replica label, every
   replica's series are taken as series of their own.
+- **Across restarts:** each cluster's replica is saved with the models, and a start keeps it: the replicas scrape at
+  moments of their own, so taking the other would shift every series that depends on when it's read, such as an
+  uptime or a counter's rate, all at once. The saved replica keeps its cluster if it sends within `push.failover` of
+  the cluster's first push after the start, however long the start took; until then the other's samples are refused.
+  If it doesn't, the other takes over as from a silent replica (`detective_metricml_push_failovers_total`). The start's
+  `learned models set up` line says how many clusters' replicas it kept (`replicas_kept`).
 - **Failover:** make `push.failover` longer than a replica's longest silence between requests: with a scrape interval of
   a minute, and only some series sent, that can be most of a minute. Shorter, the replicas take turns, and as they
   scrape at different moments, a counter's rate jumps at each turn. The metrics store's own HA failover timeout, such as
@@ -186,7 +192,8 @@ when its family also meets the `open` conditions. Triage sees the series against
 The models are saved in the store every 10 minutes and at a stop, and a start restores them, reading no history. A
 stop also saves where each series stands, its last values and its state, and refuses pushes from then on, so
 Prometheus keeps them; the next start puts the series back where they stood, and Prometheus sends what it kept, so no
-series misses a beat. After a crash the series start their run again at their next sample, unscored for about 9
+series misses a beat. Each HA cluster's replica is saved with every checkpoint, and a start keeps taking it
+([HA pairs](#push)). After a crash the series start their run again at their next sample, unscored for about 9
 minutes. The window of values a series trains on isn't saved, so after a start it learns from what came since: a
 series whose turn to train comes before its window holds an hour's values again keeps its models and waits for its
 next turn, three hours on.

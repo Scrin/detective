@@ -85,6 +85,17 @@ func (l *Live) LetGo(now time.Time) ([]query.Series, PushCounts) {
 	return merge(l.push.letGo(now, &c)), c
 }
 
+// Elected returns each HA cluster's replica the pushes are taken from, by cluster, to save for the next start
+// (RestoreElected). It's not safe for concurrent use with Take.
+func (l *Live) Elected() map[string]string { return l.push.electedReplicas() }
+
+// RestoreElected puts back the replicas an earlier run took pushes from, by cluster, before the first push. The
+// replicas of an HA pair scrape at moments of their own, so taking the other after a restart would shift every series
+// of the cluster that depends on when it's read, such as an uptime or a counter's rate, all at once. A restored
+// replica keeps its cluster if it pushes within the failover of the cluster's first push; otherwise the other takes
+// over, as from a replica gone silent.
+func (l *Live) RestoreElected(replicas map[string]string) { l.push.restoreElected(replicas) }
+
 // PushSeries is how many pushed series are taken now.
 func (l *Live) PushSeries() int { return l.push.taken }
 

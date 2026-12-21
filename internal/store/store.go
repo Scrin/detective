@@ -519,7 +519,7 @@ func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect
 	switch prefix {
 	case detect.BaselinePrefix:
 		op = OpBaselines
-	case MetricMLTiersSnapshot:
+	case MetricMLSnapshots, MetricMLTiersSnapshot:
 		op = OpMetricML
 	}
 	ctx, end := s.call(ctx, op, "snapshots")

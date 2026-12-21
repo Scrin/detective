@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -363,8 +364,9 @@ func TestMetricMLBackfill(t *testing.T) {
 	}
 }
 
-// TestMetricMLRestart: a stop saves the models and where each series stands; the next start restores both and takes
-// the positions once, so the series' run goes on; a start after that, as after a crash, finds no positions.
+// TestMetricMLRestart: a stop saves the models, where each series stands, where the cap stands and each cluster's
+// replica; the next start restores them all and takes the positions once, so the series' run goes on; a start after
+// that, as after a crash, finds no positions.
 func TestMetricMLRestart(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, pgtest.Store(t), "test")
@@ -387,13 +389,17 @@ func TestMetricMLRestart(t *testing.T) {
 		Promoted:   []string{"metricml/queue_depth/host=h1/job=app"}, Capped: []string{"metricml/queue_depth/host=h2/job=app"},
 	}
 	ml.live.RestoreTiers(held, stop)
+	// The HA replica each cluster's pushes were taken from.
+	elected := map[string]string{"zone-a": "replica-b", "zone-b": "replica-a"}
+	ml.live.RestoreElected(elected)
 	ml.stop(ctx, stop)
 
-	var promotions int
+	var promotions, replicas int
 	start := func() *mlState {
 		next, _ := newMLState(t, t0, fault, stop, mc)
 		r.restoreMetricML(ctx, next, metricml.DefaultConfig(), stop.Add(2*time.Minute))
 		promotions = r.restoreTiers(ctx, next, stop.Add(2*time.Minute))
+		replicas = r.restoreElected(ctx, next)
 		return next
 	}
 	next := start()
@@ -402,6 +408,9 @@ func TestMetricMLRestart(t *testing.T) {
 	}
 	if got := next.live.TierState(); promotions != 2 || !slices.Equal(got.Promoted, held.Promoted) || !slices.Equal(got.Capped, held.Capped) {
 		t.Errorf("the cap after the restart: %d promotions, %+v; want the last day's two, and the promoted and capped signals", promotions, got)
+	}
+	if got := next.live.Elected(); replicas != 2 || !maps.Equal(got, elected) {
+		t.Errorf("the replicas after the restart: %d, %v; want both clusters' as they were", replicas, got)
 	}
 	if again := start(); again.restored != 1 || again.resumed != 0 {
 		t.Errorf("a start after that: restored %d, resumed %d; want the models, and no positions", again.restored, again.resumed)

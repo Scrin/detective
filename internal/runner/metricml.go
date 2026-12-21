@@ -61,10 +61,10 @@ type mlState struct {
 	lastTiers metricml.TierStats
 	// save writes a checkpoint; savedAt is when the last was, saveAll whether the next saves every series, after
 	// one failed; unsaved are the intervals a failed checkpoint didn't write, and unforgotten the series let go whose
-	// states it didn't delete. saveTiers writes where the daily cap stands, with each checkpoint; savePositions writes
-	// where the series stand, at a stop.
+	// states it didn't delete. saveState writes where the daily cap stands and the replicas pushes are taken from,
+	// with each checkpoint; savePositions writes where the series stand, at a stop.
 	save          func(ctx context.Context, through time.Time, saved []metricml.Saved, ended []metricml.Ended, forget []string) error
-	saveTiers     func(ctx context.Context, st metricml.TierState, at time.Time) error
+	saveState     func(ctx context.Context, st metricml.TierState, elected map[string]string, at time.Time) error
 	savePositions func(ctx context.Context, ps []metricml.Position, at time.Time) error
 	savedAt       time.Time
 	saveAll       bool
@@ -185,7 +185,9 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
 	promotions := r.restoreTiers(ctx, ml, now)
-	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "promotions_today", promotions, "step", step,
+	replicas := r.restoreElected(ctx, ml)
+	log.Log(ctx, logging.LevelNotice, "learned models set up", "restored", ml.restored, "resumed", ml.resumed, "promotions_today", promotions,
+		"replicas_kept", replicas, "step", step,
 		"backfill", time.Duration(mc.Backfill), "backfill_rate", mc.BackfillRate, "backfill_query_rate", mc.BackfillQueryRate)
 	r.metricml = ml
 	if r.api != nil {
@@ -287,13 +289,20 @@ func (r *Runner) storeMetricML(ml *mlState) {
 		}
 		return err
 	}
-	ml.saveTiers = func(ctx context.Context, st metricml.TierState, at time.Time) error {
-		data, err := json.Marshal(st)
+	ml.saveState = func(ctx context.Context, st metricml.TierState, elected map[string]string, at time.Time) error {
+		tiers, err := json.Marshal(st)
 		if err != nil {
 			return err
 		}
-		snap := detect.Snapshot{Name: store.MetricMLTiersSnapshot, Fingerprint: tiersFormat, Until: at, Data: data}
-		if err = r.st.SaveSnapshots(ctx, store.MetricMLTiersSnapshot, []detect.Snapshot{snap}, r.clk.Now()); err != nil {
+		push, err := json.Marshal(elected)
+		if err != nil {
+			return err
+		}
+		snaps := []detect.Snapshot{
+			{Name: store.MetricMLTiersSnapshot, Fingerprint: tiersFormat, Until: at, Data: tiers},
+			{Name: store.MetricMLPushSnapshot, Fingerprint: pushFormat, Until: at, Data: push},
+		}
+		if err = r.st.SaveSnapshots(ctx, store.MetricMLSnapshots, snaps, r.clk.Now()); err != nil {
 			r.storeFailed(ctx, store.OpMetricML, err)
 		}
 		return err
@@ -312,7 +321,35 @@ func (r *Runner) storeMetricML(ml *mlState) {
 }
 
 // tiersFormat is the saved cap's format, its snapshot's fingerprint: another is left, and the cap starts afresh.
-const tiersFormat = "1"
+// pushFormat is the saved replicas', by cluster: another is left, and each cluster elects the replica that pushes
+// first.
+const (
+	tiersFormat = "1"
+	pushFormat  = "1"
+)
+
+// restoreElected puts back the HA replica each cluster's pushes were taken from, so a restart doesn't switch to the
+// other, which scrapes at moments of its own. It returns how many clusters' replicas it put back.
+func (r *Runner) restoreElected(ctx context.Context, ml *mlState) int {
+	snaps, err := r.st.Snapshots(ctx, store.MetricMLPushSnapshot)
+	if err != nil {
+		r.storeFailed(ctx, store.OpMetricML, err)
+		return 0
+	}
+	for _, sn := range snaps {
+		if sn.Name != store.MetricMLPushSnapshot || sn.Fingerprint != pushFormat {
+			continue
+		}
+		var elected map[string]string
+		if err := json.Unmarshal(sn.Data, &elected); err != nil {
+			ml.log.WarnContext(ctx, "the saved replicas can't be read: each cluster takes the replica that pushes first", "err", err)
+			return 0
+		}
+		ml.live.RestoreElected(elected)
+		return len(elected)
+	}
+	return 0
+}
 
 // restoreTiers puts back where an earlier run's daily cap stood, so a restart neither promotes again what it promoted
 // nor lets through what the cap held back. It returns how many promotions of the last day count against the cap.
@@ -410,12 +447,13 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	var ended []metricml.Ended
 	var forgotten []string
 	var tiers metricml.TierState
+	var elected map[string]string
 	through := ml.live.Through()
 	due := to.Sub(ml.savedAt) >= checkpointEvery
 	if due {
 		saved, ended = ml.live.Checkpoint(ml.saveAll, ml.now())
 		forgotten = ml.live.Forgotten()
-		tiers = ml.live.TierState()
+		tiers, elected = ml.live.TierState(), ml.live.Elected()
 	}
 	ml.mu.Unlock()
 	if mr.Forgotten > 0 {
@@ -438,7 +476,7 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		ml.m.backfillRemaining.Set(ml.backfill.Takes().Seconds())
 	}
 	if due {
-		ml.checkpoint(ctx, to, through, saved, ended, forgotten, tiers)
+		ml.checkpoint(ctx, to, through, saved, ended, forgotten, tiers, elected)
 	}
 	if ml.keep > 0 && ml.prune != nil && to.Sub(ml.prunedAt) >= pruneEvery {
 		// A failure waits for the next day too: it costs only space, and the store's problem says so meanwhile.
@@ -586,7 +624,7 @@ func (ml *mlState) record(at time.Time, t metricml.Totals, ts metricml.TierStats
 // checkpoint writes what changed by through, how far the models have read, outside the lock. After a failure the
 // next checkpoint saves every series, and the intervals this one didn't write go with it.
 func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved []metricml.Saved, ended []metricml.Ended, forgotten []string,
-	tiers metricml.TierState,
+	tiers metricml.TierState, elected map[string]string,
 ) {
 	if ml.save == nil {
 		return // nowhere to save to
@@ -597,8 +635,8 @@ func (ml *mlState) checkpoint(ctx context.Context, at, through time.Time, saved 
 		ml.saveAll, ml.unsaved, ml.unforgotten = true, ended, forgotten
 		return
 	}
-	if ml.saveTiers != nil {
-		_ = ml.saveTiers(ctx, tiers, at) // the store's problem says when it fails; the next checkpoint tries again
+	if ml.saveState != nil {
+		_ = ml.saveState(ctx, tiers, elected, at) // the store's problem says when it fails; the next checkpoint tries again
 	}
 	ml.savedAt, ml.saveAll, ml.unsaved, ml.unforgotten, ml.lastSave = at, false, nil, nil, at
 	ml.savedSeries += len(saved)
@@ -630,11 +668,11 @@ func (ml *mlState) stop(ctx context.Context, at time.Time) {
 	ml.stopping = true
 	saved, ended := ml.live.Checkpoint(ml.saveAll, ml.now())
 	forgotten := ml.live.Forgotten()
-	tiers := ml.live.TierState()
+	tiers, elected := ml.live.TierState(), ml.live.Elected()
 	through := ml.live.Through()
 	ps := ml.live.Positions()
 	ml.mu.Unlock()
-	ml.checkpoint(ctx, at, through, saved, ended, forgotten, tiers)
+	ml.checkpoint(ctx, at, through, saved, ended, forgotten, tiers, elected)
 	if ml.savePositions == nil {
 		return
 	}
