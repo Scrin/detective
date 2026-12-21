@@ -146,8 +146,13 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	cfg := metricml.DefaultConfig()
 	cfg.Workers = mc.Workers
 	cfg.FreshAge = 2 * step
+	joinOnly, err := metricml.FamilyMatcher(mc.JoinOnly)
+	if err != nil {
+		return fmt.Errorf("metricml.join_only: %w", err)
+	}
 	closeAfter := time.Duration(mc.CloseAfter)
-	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay).Habitual(mc.HabitualDays)
+	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay).
+		Habitual(mc.HabitualDays).JoinOnly(joinOnly)
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
 		ForgetAfter: time.Duration(mc.ForgetAfter), OnSeries: r.learnSeries,
@@ -451,7 +456,8 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		}
 		ml.log.InfoContext(ctx, "signal", attrs...)
 	}
-	// What the open tier's conditions would have promoted, but its family's habit or the cap held back: it only joins.
+	// What the open tier's conditions would have promoted, but metricml.join_only, its family's habit or the cap held
+	// back: it only joins.
 	for _, h := range mr.Held {
 		attrs := []any{"reason", h.Reason, "id", h.Signal.ID, "start", h.Signal.Start.UTC(), "summary", h.Signal.Summary}
 		if h.Signal.HabitualDays > 0 {
@@ -636,7 +642,8 @@ type MetricMLStats struct {
 	Models    int       `json:"models"`
 	Anomalous int       `json:"anomalous"`
 	// Open is the signals open now, by tier: join and open. Raised counts them since the start: join, open (those
-	// promoted), capped (held back by CapPerDay; 0 is no cap) and habitual (held back as their family's habitual).
+	// promoted), and those held back from promotion: capped (by CapPerDay; 0 is no cap), habitual (as their family's
+	// habitual) and join_only (their family in metricml.join_only).
 	Open      map[string]int `json:"open"`
 	Raised    map[string]int `json:"raised"`
 	CapPerDay int            `json:"cap_per_day"`
@@ -680,8 +687,10 @@ func (ml *mlState) stats() *MetricMLStats {
 	st := &MetricMLStats{
 		Started: ml.started, Restored: ml.restored, Resumed: ml.resumed,
 		Series: t.Series, Models: t.Models, Anomalous: t.Anomalous,
-		Open:      map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
-		Raised:    map[string]int{"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped, "habitual": ts.Habitual},
+		Open: map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
+		Raised: map[string]int{
+			"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped, "habitual": ts.Habitual, "join_only": ts.JoinOnly,
+		},
 		CapPerDay: ml.capPerDay, HabitualDays: ml.habitualDays, HabitualFamilies: ts.HabitualFamilies,
 		SavedAt: ml.lastSave, Saved: ml.savedSeries,
 		Candidates: map[string]int{correlate.RoleAlone: 0, correlate.RoleLed: 0, correlate.RoleJoined: 0},
@@ -921,7 +930,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_retyped_total", Help: "Series retyped by how they behaved: to rate (a counter typed as a gauge) or back to gauge.",
 		}, []string{"to"}),
 		signals: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted), capped (held back by the daily cap) or habitual (held back as their family's anomalous most days on its entity).",
+			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted), or held back from promotion: capped (by the daily cap), habitual (their family anomalous most days on its entity) or join_only (their family in metricml.join_only).",
 		}, []string{"tier"}),
 		habitual: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "detective_metricml_habitual_families", Help: "Families habitual now, each on its entity: their signals active there on metricml.habitual_days of the 7 days before, so they only join.",
@@ -958,7 +967,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 	zeroCounters(m.backfilled, []string{"found", "empty", "not_found", "failed"})
 	zeroCounters(m.forgotten, []string{"silent", "full"})
 	zeroCounters(m.candidates, []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined})
-	zeroCounters(m.signals, []string{"join", "open", "capped", "habitual"})
+	zeroCounters(m.signals, []string{"join", "open", "capped", "habitual", "join_only"})
 	zeroCounters(m.bits, []string{"kmeans", "level"})
 	zeroCounters(m.trainings, []string{"trained", "absorbed", "kept_old", "too_few"})
 	zeroCounters(m.retyped, []string{"rate", "gauge"})
@@ -988,6 +997,7 @@ func (m *mlMetrics) observe(was, t metricml.Totals, wasTiers, ts metricml.TierSt
 	add(m.signals.WithLabelValues("open"), ts.Promoted, wasTiers.Promoted)
 	add(m.signals.WithLabelValues("capped"), ts.Capped, wasTiers.Capped)
 	add(m.signals.WithLabelValues("habitual"), ts.Habitual, wasTiers.Habitual)
+	add(m.signals.WithLabelValues("join_only"), ts.JoinOnly, wasTiers.JoinOnly)
 	m.habitual.Set(float64(ts.HabitualFamilies))
 	m.open.WithLabelValues("join").Set(float64(ts.Open - ts.OpenPromoted))
 	m.open.WithLabelValues("open").Set(float64(ts.OpenPromoted))

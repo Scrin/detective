@@ -145,23 +145,26 @@ func meets(cfg RollupConfig, t time.Time, g Group) string {
 
 // Tiers raises signals in two tiers. The join rollup's signals only join other detectors' candidates, as evidence;
 // one whose family also meets the open conditions for their hold is promoted: sent again without JoinOnly, so it may
-// open a candidate of its own. At most cap a day are promoted; the rest stay join-only. And a family habitual on its
-// entity, its signals active there on habitual of the habitualWindow days before, isn't promoted at all: anomalous
-// that often, it's part of the entity's ordinary life there, and its signals only join others' candidates.
+// open a candidate of its own. At most cap a day are promoted; the rest stay join-only. Some aren't promoted at all,
+// and only join others' candidates: those of a family that only joins (JoinOnly), and those of a family habitual on
+// its entity, its signals active there on habitual of the habitualWindow days before: anomalous that often, it's
+// part of the entity's ordinary life there.
 type Tiers struct {
 	join     *Rollup
 	open     RollupConfig
 	cap      int
 	habitual int
+	joinOnly func(family string) bool
 	// seen is the days, numbered from the epoch in UTC, each family's signal was active on its entity, by the
 	// signal's ID: the last habitualWindow of them and today.
 	seen map[string][]int32
 	// pending is since when each open signal's family has met the open conditions; promoted and capped, the
-	// signals promoted and those the cap held back, by ID; promotions, when each promotion of the last day was.
+	// signals promoted and those the cap held back, by ID; held, those held back for good, with why (a Hold's
+	// reason); promotions, when each promotion of the last day was.
 	pending    map[string]time.Time
 	promoted   map[string]bool
 	capped     map[string]bool
-	held       map[string]bool
+	held       map[string]string
 	promotions []time.Time
 	stats      TierStats
 	// restoredAt is when Restore put back an earlier run's promoted and capped signals: those that haven't opened
@@ -179,13 +182,14 @@ const restoreGrace = time.Hour
 const habitualWindow = 7
 
 // TierState is where the tiers' daily cap stands, for a restart to carry on from: when each promotion of the last day
-// was, the open signals promoted, those the cap held back and those held back as habitual, and the days each family's
-// signals were active, by signal ID.
+// was, the open signals promoted, those the cap held back, those held back as habitual and those held back for
+// another reason, with it, and the days each family's signals were active, by signal ID.
 type TierState struct {
 	Promotions []time.Time        `json:"promotions"`
 	Promoted   []string           `json:"promoted,omitempty"`
 	Capped     []string           `json:"capped,omitempty"`
 	Habitual   []string           `json:"habitual,omitempty"`
+	Held       map[string]string  `json:"held,omitempty"`
 	Seen       map[string][]int32 `json:"seen,omitempty"`
 }
 
@@ -198,8 +202,15 @@ func (ts *Tiers) State() TierState {
 	for id := range ts.capped {
 		s.Capped = append(s.Capped, id)
 	}
-	for id := range ts.held {
-		s.Habitual = append(s.Habitual, id)
+	for id, why := range ts.held {
+		if why == HoldHabitual {
+			s.Habitual = append(s.Habitual, id)
+			continue
+		}
+		if s.Held == nil {
+			s.Held = map[string]string{}
+		}
+		s.Held[id] = why
 	}
 	if len(ts.seen) > 0 {
 		s.Seen = make(map[string][]int32, len(ts.seen))
@@ -231,7 +242,10 @@ func (ts *Tiers) Restore(s TierState, now time.Time) {
 		ts.capped[id] = true
 	}
 	for _, id := range s.Habitual {
-		ts.held[id] = true
+		ts.held[id] = HoldHabitual
+	}
+	for id, why := range s.Held {
+		ts.held[id] = why
 	}
 	today := dayOf(now)
 	for id, days := range s.Seen {
@@ -248,6 +262,30 @@ func (ts *Tiers) Restore(s TierState, now time.Time) {
 func (ts *Tiers) Habitual(days int) *Tiers {
 	ts.habitual = days
 	return ts
+}
+
+// JoinOnly sets the families whose signals only join others' candidates, never promoted: those match reports; nil,
+// the default, is none. It returns ts.
+func (ts *Tiers) JoinOnly(match func(family string) bool) *Tiers {
+	ts.joinOnly = match
+	return ts
+}
+
+// FamilyMatcher returns whether a family's name matches one of patterns, each a regular expression matched against
+// the whole name, as PromQL's =~ matches; nil for no patterns. It's what Tiers.JoinOnly takes.
+func FamilyMatcher(patterns []string) (func(family string) bool, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	alts := make([]string, len(patterns))
+	for i, p := range patterns {
+		if _, err := regexp.Compile(p); err != nil {
+			return nil, fmt.Errorf("%q: %w", p, err)
+		}
+		alts[i] = "(?:" + p + ")"
+	}
+	re := regexp.MustCompile("^(?:" + strings.Join(alts, "|") + ")$")
+	return re.MatchString, nil
 }
 
 // dayOf is t's day, numbered from the epoch in UTC.
@@ -286,9 +324,9 @@ func (ts *Tiers) see(t time.Time) {
 
 // TierStats count what the tiers did.
 type TierStats struct {
-	// Opened counts the join tier's signals, Promoted those promoted, Capped those the cap held back, and Habitual
-	// those held back as their family's habitual on its entity.
-	Opened, Promoted, Capped, Habitual int
+	// Opened counts the join tier's signals, Promoted those promoted, Capped those the cap held back, Habitual those
+	// held back as their family's habitual on its entity, and JoinOnly those of a family that only joins.
+	Opened, Promoted, Capped, Habitual, JoinOnly int
 	// HabitualFamilies counts the families habitual now, each on its entity.
 	HabitualFamilies int
 	// Open and OpenPromoted are the signals open now, and those of them promoted.
@@ -301,21 +339,23 @@ func NewTiers(join, open RollupConfig, capPerDay int) *Tiers {
 	join.JoinOnly = true
 	return &Tiers{
 		join: NewRollup(join), open: open, cap: capPerDay,
-		pending: map[string]time.Time{}, promoted: map[string]bool{}, capped: map[string]bool{}, held: map[string]bool{},
+		pending: map[string]time.Time{}, promoted: map[string]bool{}, capped: map[string]bool{}, held: map[string]string{},
 		seen: map[string][]int32{},
 	}
 }
 
 // Why a signal that met the open tier's conditions wasn't promoted, in Hold.
 const (
+	// HoldJoinOnly: its family only joins (Tiers.JoinOnly).
+	HoldJoinOnly = "join_only"
 	// HoldHabitual: its family is habitual on its entity.
 	HoldHabitual = "habitual"
 	// HoldCapped: the day's promotions reached the cap.
 	HoldCapped = "capped"
 )
 
-// Hold is a signal that met the open tier's conditions and wasn't promoted, and why (HoldHabitual, HoldCapped). It
-// still joins other candidates.
+// Hold is a signal that met the open tier's conditions and wasn't promoted, and why (HoldJoinOnly, HoldHabitual,
+// HoldCapped). It still joins other candidates.
 type Hold struct {
 	Signal detect.Signal
 	Reason string
@@ -374,7 +414,7 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 	for _, g := range groups {
 		id := signalID(g)
 		o := ts.join.open[id]
-		if o == nil || ts.promoted[id] || ts.capped[id] || ts.held[id] {
+		if o == nil || ts.promoted[id] || ts.capped[id] || ts.held[id] != "" {
 			continue
 		}
 		if meets(ts.open, t, g) == "" {
@@ -390,8 +430,14 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 			continue
 		}
 		delete(ts.pending, id)
+		if ts.joinOnly != nil && ts.joinOnly(g.Family) {
+			ts.held[id] = HoldJoinOnly
+			ts.stats.JoinOnly++
+			held = append(held, Hold{Signal: o.sig, Reason: HoldJoinOnly})
+			continue
+		}
 		if n, ok := ts.habitualDays(id, t); ok {
-			ts.held[id] = true
+			ts.held[id] = HoldHabitual
 			ts.stats.Habitual++
 			o.sig.HabitualDays = n
 			held = append(held, Hold{Signal: o.sig, Reason: HoldHabitual})

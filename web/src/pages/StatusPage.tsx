@@ -538,6 +538,7 @@ function MetricML({ ml, now, tz }: { ml: MetricMLStats; now: number; tz: string 
           ; {formatCount(ml.raised.open)} promoted
           {ml.cap_per_day > 0 && `, ${formatCount(ml.raised.capped)} held back by the cap of ${ml.cap_per_day} a day`}
           {ml.habitual_days > 0 && `, ${formatCount(ml.raised.habitual)} joining only as their family is habitual`}
+          {`, ${formatCount(ml.raised.join_only)} as their family only joins`}
         </span>
       </Row>
       {ml.habitual_days > 0 && (

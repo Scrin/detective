@@ -541,9 +541,10 @@ export interface MetricMLStats {
   anomalous: number
   /** Signals open now, by tier: join and open. */
   open: Record<'join' | 'open', number>
-  /** Signals since the start: join, open (promoted), capped (held back by cap_per_day; 0 is no cap) and habitual
-   * (held back as their family's habitual on its entity). */
-  raised: Record<'join' | 'open' | 'capped' | 'habitual', number>
+  /** Signals since the start: join, open (promoted), and those held back from promotion: capped (by cap_per_day; 0
+   * is no cap), habitual (as their family's habitual on its entity) and join_only (their family in
+   * metricml.join_only). */
+  raised: Record<'join' | 'open' | 'capped' | 'habitual' | 'join_only', number>
   cap_per_day: number
   /** metricml.habitual_days (0: off), and the families habitual now, each on its entity. */
   habitual_days: number

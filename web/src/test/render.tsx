@@ -184,7 +184,7 @@ export const fixtures = {
         models: 263000,
         anomalous: 12,
         open: { join: 3, open: 1 },
-        raised: { join: 40, open: 4, capped: 0, habitual: 2 },
+        raised: { join: 40, open: 4, capped: 0, habitual: 2, join_only: 3 },
         cap_per_day: 10,
         habitual_days: 4,
         habitual_families: 3,

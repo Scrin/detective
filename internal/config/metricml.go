@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,6 +37,11 @@ type MetricML struct {
 	// family to be habitual there: anomalous that often, it's part of the entity's ordinary life, and its signals only
 	// join others' candidates there, never open one. 0 turns it off.
 	HabitualDays int `yaml:"habitual_days"`
+	// JoinOnly are the families whose signals only join others' candidates, never open one: regular expressions,
+	// each matched against a family's whole name, as PromQL's =~ matches. The default is the Go runtime's internals,
+	// which every Go program exports and which shift with its garbage collector's moods; not go_goroutines or
+	// go_threads, whose growth can be a leak.
+	JoinOnly []string `yaml:"join_only"`
 	// Workers is how many goroutines feed, score and train the series at once; 0 is one per CPU.
 	Workers int `yaml:"workers"`
 	// KeepIntervals is how long the spans each series was anomalous in stay in the store, for its page in the web UI;
@@ -96,6 +102,7 @@ func DefaultMetricML() MetricML {
 		CloseAfter:          model.Duration(30 * time.Minute),
 		MaxCandidatesPerDay: 10,
 		HabitualDays:        4,
+		JoinOnly:            []string{"go_gc_.*", "go_memstats_.*", "go_sched_.*"},
 		Push:                MetricMLPush{MaxSeries: 20000, Failover: model.Duration(90 * time.Second)},
 		KeepIntervals:       model.Duration(7 * 24 * time.Hour),
 		ForgetAfter:         model.Duration(24 * time.Hour),
@@ -162,6 +169,11 @@ func (m *MetricML) validate() error {
 	}
 	if m.HabitualDays < 0 || m.HabitualDays > 7 {
 		errs = append(errs, errors.New("habitual_days must be 0 (off) to 7, of the 7 days before"))
+	}
+	for _, p := range m.JoinOnly {
+		if _, err := regexp.Compile("^(?:" + p + ")$"); err != nil || strings.TrimSpace(p) == "" {
+			errs = append(errs, fmt.Errorf("join_only %q isn't a regular expression for family names, such as go_gc_.*", p))
+		}
 	}
 	if m.Workers < 0 {
 		errs = append(errs, errors.New("workers must not be negative (0 means one per CPU)"))

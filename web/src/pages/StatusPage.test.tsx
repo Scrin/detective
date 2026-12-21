@@ -110,6 +110,7 @@ describe('StatusPage', () => {
       within(card).getByText(/15,200 series' models restored from the store, 15,100 of them where they stood/),
     ).toBeInTheDocument()
     expect(within(card).getByText(/held back by the cap of 10 a day/)).toBeInTheDocument()
+    expect(within(card).getByText(/3 as their family only joins/)).toBeInTheDocument()
     expect(within(card).getByText(/2 alone, 1 led, 9 joined/)).toBeInTheDocument()
     expect(within(card).getByText('400 waiting')).toBeInTheDocument()
     expect(within(card).getByText(/about 25 min left/)).toBeInTheDocument()

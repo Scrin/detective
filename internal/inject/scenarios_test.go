@@ -122,7 +122,7 @@ func learning(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome 
 		Share: 0.5, MinAnomalous: 3, EscapeAfter: time.Hour, EscapeRatio: 8, Established: 24 * time.Hour, Hold: 15 * time.Minute,
 		CloseAfter: 30 * time.Minute,
 	}
-	return run(t, w, from, to, &inject.MetricML{Metrics: []string{"cpu"}, Join: join, Open: open, Cap: 10})
+	return run(t, w, from, to, &inject.MetricML{Metrics: []string{"cpu"}, Join: join, Open: open, Cap: 10, JoinOnly: config.DefaultMetricML().JoinOnly})
 }
 
 func run(t *testing.T, w *inject.World, from, to time.Time, ml *inject.MetricML) inject.Outcome {

@@ -148,6 +148,12 @@ when its family also meets the `open` conditions. Triage sees the series against
   join others (`detective_metricml_signals_total{tier="capped"}`). A restart carries on where the cap stood, saved with
   each checkpoint: the last day's promotions still count, a signal promoted before it is still promoted, and one the
   cap held back still waits.
+- **Families that only join** (`metricml.join_only`): by default the Go runtime's internals, `go_gc_.*`,
+  `go_memstats_.*` and `go_sched_.*`, which every Go program exports and which shift with its garbage collector. Their
+  signals join other detectors' candidates as evidence, but they're never promoted, and don't count against the cap
+  (`detective_metricml_signals_total{tier="join_only"}`). `go_goroutines` and `go_threads` aren't among them: their
+  growth can be a leak. The patterns are regular expressions on the family's whole name; an empty list lets every
+  family open candidates.
 - **Habitual families:** a family whose signals were active on an entity on `metricml.habitual_days` (4) of the 7 days
   before is habitual there: anomalous that often, it's part of the entity's ordinary life, such as a cache that gives
   memory back whenever something takes it. Its signals there still join other detectors' candidates, as evidence, and
@@ -155,10 +161,12 @@ when its family also meets the `open` conditions. Triage sees the series against
   (`detective_metricml_signals_total{tier="habitual"}`). The family is judged per entity, so it may be habitual on one
   host and not another, and it stops being habitual once it calms down. Nothing is left out of the models. The days
   are saved with the cap, so a restart carries them over; a new routine takes about four days to become habitual.
+- **Held back for good:** a signal held back as its family only joins or as its family is habitual stays join-only
+  until it ends; the cap's state saves it, so a restart doesn't promote it either.
 - **In the log:** each signal is logged at INFO as it opens (`signal`, with its tier, and `habitual_days` when its
-  family is habitual), and so is each the cap or its family's habit kept from being promoted (`signal not promoted`,
-  with the `reason`, `capped` or `habitual`). The ID names the family and the entity, so the log says which families
-  are habitual where, and what their signals were.
+  family is habitual), and so is each kept from being promoted (`signal not promoted`, with the `reason`: `capped`,
+  `habitual` or `join_only`). The ID names the family and the entity, so the log says which families are habitual
+  where, and what their signals were.
 - **Anomalous spans:** the spans each series was anomalous in stay in the store for `metricml.keep_intervals`, for its
   page in the web UI, which shows the last 7 days: older ones serve nothing there. They're deleted at start and once a
   day. On a calm stack a series has about one a day, some 600 bytes with its indexes: at the default, some 4 KB a

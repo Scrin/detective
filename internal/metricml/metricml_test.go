@@ -832,6 +832,87 @@ func TestTiersHabitual(t *testing.T) {
 	}
 }
 
+// TestTiersHeldBack: a family that only joins isn't promoted, though it meets the open conditions; it's reported
+// once, and doesn't count against the cap. A restart keeps it held back without reporting it again.
+func TestTiersHeldBack(t *testing.T) {
+	ent := func(h string) inventory.Entity {
+		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: h}, Group: inventory.Ref{Label: "job", Value: "app"}}
+	}
+	bad := func(h, family string) Group {
+		var vs []SeriesView
+		for i := range 3 {
+			vs = append(vs, SeriesView{Key: h + strconv.Itoa(i), Labels: gauge(h), Ratio: 2, Since: t0, KMeans: true, Established: 48 * time.Hour})
+		}
+		return Group{Entity: ent(h), Family: family, Scored: 4, Anomalous: vs}
+	}
+	joinOnly, err := FamilyMatcher([]string{"go_gc_.*", "go_memstats_.*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := DefaultRollup()
+	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
+	groups := []Group{bad("h1", "go_gc_duration_seconds"), bad("h3", "queue_depth")}
+	steps := func(ts *Tiers, from time.Time) (sent []detect.Signal, held []Hold) {
+		for m := range 12 {
+			o, _, h := ts.Step(from.Add(time.Duration(m)*time.Minute), groups)
+			sent, held = append(sent, o...), append(held, h...)
+		}
+		return sent, held
+	}
+	promoted := func(sent []detect.Signal) map[string]bool {
+		out := map[string]bool{}
+		for _, s := range sent {
+			out[s.Entity.Scope.Value] = out[s.Entity.Scope.Value] || !s.JoinOnly
+		}
+		return out
+	}
+
+	ts := NewTiers(DefaultRollup(), open, 1).JoinOnly(joinOnly)
+	sent, held := steps(ts, t0)
+	if p := promoted(sent); p["h1"] || !p["h3"] {
+		t.Errorf("promoted %v; want only h3", p)
+	}
+	if len(held) != 1 || held[0].Reason != HoldJoinOnly || held[0].Signal.Entity.Scope.Value != "h1" {
+		t.Errorf("held %+v; want h1's as join_only, once", held)
+	}
+	if st := ts.Stats(); st.JoinOnly != 1 || st.Promoted != 1 || st.Capped != 0 {
+		t.Errorf("stats %+v: want h1 held back, h3 promoted within the cap of 1", st)
+	}
+	state := ts.State()
+	if state.Held["metricml/go_gc_duration_seconds/host=h1/job=app"] != HoldJoinOnly || len(state.Habitual) != 0 {
+		t.Fatalf("state %+v: want h1 held, with why", state)
+	}
+
+	// After a restart: h1 stays held back, unreported.
+	after := NewTiers(DefaultRollup(), open, 10).JoinOnly(joinOnly)
+	after.Restore(state, t0.Add(20*time.Minute))
+	sent, held = steps(after, t0.Add(20*time.Minute))
+	if p := promoted(sent); p["h1"] || !p["h3"] || len(held) > 0 {
+		t.Errorf("after a restart, promoted %v and held %+v; want h1 still held back, unreported", p, held)
+	}
+}
+
+func TestFamilyMatcher(t *testing.T) {
+	match, err := FamilyMatcher([]string{"go_gc_.*", "go_memstats_.*", "go_sched_.*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for family, want := range map[string]bool{
+		"go_gc_duration_seconds": true, "go_memstats_alloc_bytes_total": true, "go_sched_latencies_seconds": true,
+		"go_goroutines": false, "go_threads": false, "process_resident_memory_bytes": false, "my_go_gc_duration_seconds": false,
+	} {
+		if match(family) != want {
+			t.Errorf("%s: matched %v, want %v", family, !want, want)
+		}
+	}
+	if m, err := FamilyMatcher(nil); m != nil || err != nil {
+		t.Errorf("no patterns: %v, %v; want no matcher", m != nil, err)
+	}
+	if _, err := FamilyMatcher([]string{"go_(gc"}); err == nil {
+		t.Error("a pattern that isn't a regular expression: no error")
+	}
+}
+
 // TestTiersRestore: tiers restored from an earlier run's state carry on with its cap. The signal it promoted opens
 // again sent as promoted, without counting again; the one its cap held back stays join-only though the cap has room
 // now; the day's promotion still counts against the cap; a restored signal that doesn't open again within the grace

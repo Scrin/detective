@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,7 @@ func TestParseErrors(t *testing.T) {
 		{"backfill without a query rate", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, backfill_query_rate: 0 }\n", "backfill_query_rate must be positive"},
 		{"a label to mask that isn't one", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: friendly_name, jobs: [home] }, { label: 'friendly name' }] }\n", `mask_labels[1].label: "friendly name" isn't a label that can be masked`},
 		{"a label to mask in an empty job", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: name, jobs: [''] }] }\n", `mask_labels[0].jobs: an empty job`},
+		{"join_only not a regular expression", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, join_only: ['go_(gc'] }\n", "join_only \"go_(gc\" isn't a regular expression"},
 		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,6 +221,28 @@ func TestMetricMLKeepIntervals(t *testing.T) {
 		}
 		if got := time.Duration(cfg.MetricML.ForgetAfter); got != tc.forget {
 			t.Errorf("%q: forget_after %v, want %v", tc.extra, got, tc.forget)
+		}
+	}
+}
+
+// The Go runtime's internals only join by default; join_only replaces the list, and an empty one lets every family
+// open candidates.
+func TestMetricMLJoinOnly(t *testing.T) {
+	const base = "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true%s }\n"
+	for _, tc := range []struct {
+		extra string
+		want  []string
+	}{
+		{"", []string{"go_gc_.*", "go_memstats_.*", "go_sched_.*"}},
+		{", join_only: [jvm_gc_.*]", []string{"jvm_gc_.*"}},
+		{", join_only: []", []string{}},
+	} {
+		cfg, err := config.Parse([]byte(fmt.Sprintf(base, tc.extra)), ".")
+		if err != nil {
+			t.Fatalf("%q: %v", tc.extra, err)
+		}
+		if got := cfg.MetricML.JoinOnly; !slices.Equal(got, tc.want) {
+			t.Errorf("%q: join_only %q, want %q", tc.extra, got, tc.want)
 		}
 	}
 }
