@@ -44,7 +44,7 @@ func TestReplayFlags(t *testing.T) {
 	lokiURL, _ := url.Parse("https://loki.example.com")
 	eps := &conn.Endpoints{Prometheus: &conn.Endpoint{Base: mimir}, Loki: &conn.Endpoint{Base: lokiURL}}
 	m, l := query.NewMetrics(nil, 1), query.NewLogs(nil)
-	if err := rf.apply(eps, m, l); err != nil {
+	if err := rf.apply(eps, m, l, nil); err != nil {
 		t.Fatal(err)
 	}
 	if m.Pace == nil || m.Pace.Share != 0.25 || l.Pace == nil || l.Pace.Share != 0.25 {
@@ -54,7 +54,7 @@ func TestReplayFlags(t *testing.T) {
 		t.Errorf("caches: %p, %p; want one each", m.Cache, l.Cache)
 	}
 	load := &queryLoad{}
-	if line := paceSummary(load, m, l); line != "" || len(load.Backends) != 0 {
+	if line := paceSummary(load, m, l, nil); line != "" || len(load.Backends) != 0 {
 		t.Errorf("before any request: %q, %+v; want nothing", line, load.Backends)
 	}
 }

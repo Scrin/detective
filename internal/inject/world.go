@@ -41,6 +41,16 @@ type World struct {
 	// them to Detective's webhook; AlertsMaxPerDay is alerts.max_per_day for them, 0 the default.
 	Alerts          []alerts.Alert
 	AlertsMaxPerDay int
+	// TraceErrors are the error spans where failures start, as the trace detector's query counts them in Tempo.
+	TraceErrors []TraceError
+}
+
+// TraceError is N error spans of one kind in the minute starting at At, on Service: a failing span Name, and its
+// status message.
+type TraceError struct {
+	At                     time.Time
+	Service, Name, Message string
+	N                      float64
 }
 
 // Range answers a range query: a metric by name, or a log-volume LogQL query over the streams.

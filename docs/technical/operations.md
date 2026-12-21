@@ -86,6 +86,9 @@ weeks of history from the metrics store and Loki and a day of log lines.
   just after the restart, it draws nothing else into its candidate.
 - With `alerts.enabled`, the alerts firing are taken back from the store; those in candidates go on in them
   ([Investigating alerts](alerts.md#restarts-and-the-store)).
+- The error patterns the [trace detector](detection.md#traces) knows are saved with the log templates' rates, and
+  taken back, unless its query or your masks changed; a first start reads the days Tempo still holds instead, a few
+  dozen queries.
 - Either way a restart doesn't triage, annotate or notify the same problem twice. A candidate whose signals don't come
   back in that time ends at the stop, and one that had already gone quiet ends where it did, as without the restart.
 - Findings keep their alerts' state: an alert resolved early stays resolved, and the daily cap

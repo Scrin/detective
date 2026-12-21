@@ -13,6 +13,8 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   to tell a part that moved from a mix that changed);
 - log examples with the lines around the first one and counts of the values their fields take;
 - a learned model's signal's series against the range its models saw;
+- a [trace signal](detection.md#traces)'s failing span and message, and example traces, which the trace tools can
+  summarise;
 - changes, recurrence, alerts, neighbouring problems;
 - earlier findings for the same problem (by any detector) with their feedback;
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't

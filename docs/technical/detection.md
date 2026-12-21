@@ -1,7 +1,7 @@
 # Detection
 
-Detection is the deterministic part: detectors read the metrics store and Loki every minute and open a signal when a
-series does something it usually doesn't. A signal is a clue, not a finding; [correlation](correlation.md) groups
+Detection is the deterministic part: detectors read the metrics store, Loki and Tempo every minute and open a signal
+when a series does something it usually doesn't, or a service fails in a way it hasn't lately. A signal is a clue, not a finding; [correlation](correlation.md) groups
 signals into candidates, and [triage](triage.md) judges those.
 
 ## Metrics
@@ -60,6 +60,34 @@ For the [log scopes](configuration.md#scopes) you list:
 
 The LLM classifies each new log template once, as `error`, `warning`, `info` or `debug`, in batches, so the template
 detectors know which ones are errors; see [Triage](triage.md#classifying-log-templates).
+
+## Traces
+
+With [`sources.tempo`](configuration.md#sources), a detector looks for new kinds of error: a service failing in a way
+it hasn't in the last [`detect.traces.known_days`](configuration.md#detect) (7). Span metrics' error share tells
+how much fails; this tells when something fails that didn't before, however little.
+
+- **What it counts:** each evaluation, one TraceQL metrics query counts the error spans where failures start, those
+  with no error span below them (`{ status = error } !<< { status = error }`), by service and the traces source's
+  other entity attributes, span name and status message. One failure marks its callers too; counting only where it
+  starts makes it one pattern rather than a chain of parents.
+- **Patterns:** names and messages are reduced as log lines are: numbers, IDs and addresses masked, a URL path's
+  opaque segments too, and what your [`mask_patterns`](configuration.md#redact) match, so an ID doesn't make a new
+  pattern. A pattern is the service and the message, or the span name when the message is empty: one cause on many
+  operations, such as a 401 on every endpoint, is one pattern.
+- **A new pattern** makes a `trace` signal, "new error on checkout: `POST /pay` failing with `gateway timeout`",
+  with up to three example traces, from the query's exemplars or a search, and is logged at INFO (`trace error new`).
+  It ends `close_after` (30 minutes) after the pattern's last error span. A known pattern makes nothing: span
+  metrics' `span_errors` covers rates.
+- **Join-only for now:** trace signals join other detectors' candidates as evidence, and open none, while
+  [`detective_trace_patterns_new_total`](metrics.md) measures how many there are; a rule for opening candidates comes
+  from what it shows.
+- **What it knows** is kept in the store with the rest of the state, so a restart carries on and the days known may
+  be longer than Tempo keeps traces. A first start reads the days Tempo holds before any pattern is new; if that
+  fails, it learns for a day first. Detective's own service is watched like any other;
+  [`ignore_services`](configuration.md#detect) leaves one out.
+- **It needs TraceQL metrics** in Tempo (the metrics-generator's local-blocks processor) and its structural
+  operators; without them it stays off, and the Status page says so ([compatibility](compatibility.md)).
 
 ## Changes
 

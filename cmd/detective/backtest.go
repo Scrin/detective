@@ -27,10 +27,13 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/grafana"
 	"github.com/Scrin/detective/internal/source/loki"
 	"github.com/Scrin/detective/internal/source/prom"
+	"github.com/Scrin/detective/internal/source/tempo"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/traces"
 	"github.com/Scrin/detective/internal/tracing"
 )
 
@@ -101,7 +104,13 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		logs.Observe = load.observe
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
-	if err := rf.apply(eps, src, logs); err != nil {
+	var tq *query.Traces
+	if cfg.Detect.Traces.On(cfg.Sources.Tempo != nil) && eps.Tempo != nil {
+		tq = query.NewTraces(tempo.New(eps.Tempo))
+		tq.Log = component(logging.Query)
+		tq.Observe = load.observe
+	}
+	if err := rf.apply(eps, src, logs, tq); err != nil {
 		return err
 	}
 	if *only != "" {
@@ -137,6 +146,29 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "  %d lines, %d templates\n", intake.Lines, intake.Templates())
+		}
+	}
+
+	// The trace detector, as detective run has it: its signals join-only, after learning the days before -from that
+	// Tempo still holds.
+	var tr *traces.Detector
+	if tq != nil {
+		tc := cfg.Detect.Traces
+		tr, err = traces.New(traces.Options{
+			Source: tq, Mapping: mapping, Step: set.Interval, KnownDays: tc.KnownDays, CloseAfter: time.Duration(tc.CloseAfter),
+			Ignore: tc.IgnoreServices, Masks: redact.Patterns(cfg), JoinOnly: true, Log: component(logging.Detect),
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "learning trace error patterns from the %d days before -from\n", tc.KnownDays)
+		if err := tr.Learn(ctx, from.Add(-time.Duration(tc.KnownDays)*24*time.Hour), from); err != nil {
+			fmt.Fprintf(os.Stderr, "  warning: traces left out, as their history can't be read: %v\n", err)
+			tr = nil
+		} else {
+			_, known := tr.Stats()
+			fmt.Fprintf(os.Stderr, "  %d patterns\n", known)
+			tr.Warm(from)
 		}
 	}
 
@@ -196,6 +228,12 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 			res.Opened = append(res.Opened, opened...)
 			res.Closed = append(res.Closed, closed...)
 		}
+		if tr != nil {
+			r := tr.Evaluate(ctx, cur, next)
+			res.Opened = append(res.Opened, r.Opened...)
+			res.Closed = append(res.Closed, r.Closed...)
+			res.Errors = append(res.Errors, r.Errors...)
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -218,6 +256,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		}
 		if replay != nil {
 			active = append(active, replay.Active(next)...)
+		}
+		if tr != nil {
+			active = append(active, tr.Active()...)
 		}
 		corr.Refresh(active)
 		bt.Candidates = append(bt.Candidates, closed...)
@@ -258,7 +299,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		}
 		bt.Triage = rs
 	}
-	if line := paceSummary(load, src, logs); line != "" {
+	if line := paceSummary(load, src, logs, tq); line != "" {
 		fmt.Fprintln(os.Stderr, line)
 	}
 
@@ -452,7 +493,7 @@ func (bt *backtest) writeText(w io.Writer, loc *time.Location) error {
 	for _, k := range order {
 		dc, n := days[k], cands[k]
 		var parts []string
-		for _, det := range append(slices.Clone(config.Detectors), detect.DetectorSignature, detect.DetectorTemplate, alerts.DetectorName) {
+		for _, det := range append(slices.Clone(config.Detectors), detect.DetectorSignature, detect.DetectorTemplate, traces.DetectorName, alerts.DetectorName) {
 			if c := dc.by[det]; c > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d", det, c))
 			}

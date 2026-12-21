@@ -22,6 +22,7 @@ import (
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
+	"github.com/Scrin/detective/internal/traces"
 )
 
 // The evaluation scenarios, staged in a small synthetic stack: one host running a shop (api, worker), a
@@ -424,6 +425,67 @@ func TestLearnedJoinsDeviation(t *testing.T) {
 	}
 	if !has(c, "deviation", "cpu") || !has(c, metricml.DetectorName, "cpu") {
 		t.Errorf("want the deviation and the learned models' signal on the api's CPU: %+v", c.Signals)
+	}
+}
+
+// TestTraceErrorJoinsDeviation: the api's CPU triples for an hour, and from the same minute its POST /checkout fails
+// with a message it has never shown, while an error it showed three days before goes on. The deviation opens the
+// candidate; the new error pattern joins it as evidence; the old one makes nothing.
+func TestTraceErrorJoinsDeviation(t *testing.T) {
+	at := day.Add(14 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "api")
+	f := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		v, ok := f(t)
+		if !t.Before(at) && t.Before(at.Add(time.Hour)) {
+			v *= 3
+		}
+		return v, ok
+	}
+	w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: day.Add(-3 * 24 * time.Hour), Service: "api", Name: "GET /health", Message: "context canceled", N: 2})
+	for m := range 30 {
+		w.TraceErrors = append(w.TraceErrors,
+			inject.TraceError{At: at.Add(time.Duration(m) * time.Minute), Service: "api", Name: "POST /checkout", Message: "payment gateway timeout after 30s", N: 4},
+			inject.TraceError{At: at.Add(time.Duration(m) * time.Minute), Service: "api", Name: "GET /health", Message: "context canceled", N: 1})
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, at, at.Add(time.Hour))
+	if p := c.Primary(); p.Detector == traces.DetectorName {
+		t.Errorf("the candidate is the trace detector's: %+v", p)
+	}
+	i := slices.IndexFunc(c.Signals, func(s detect.Signal) bool { return s.Detector == traces.DetectorName })
+	if !has(c, "deviation", "cpu") || i < 0 {
+		t.Fatalf("want the deviation and the new error pattern in the candidate: %+v", c.Signals)
+	}
+	if s := c.Signals[i]; !s.JoinOnly || !strings.Contains(s.Summary, `POST /checkout failing with "payment gateway timeout after <NUM>"`) {
+		t.Errorf("the trace signal %+v", s)
+	}
+	var trace []string
+	for _, s := range out.Signals {
+		if s.Detector == traces.DetectorName {
+			trace = append(trace, s.Summary)
+		}
+	}
+	if len(trace) != 1 {
+		t.Errorf("trace signals %q: want only the new pattern's", trace)
+	}
+}
+
+// TestTraceErrorAlone: the worker's job starts failing with a message never seen, and nothing else happens. Its
+// signal only joins, so there's no candidate.
+func TestTraceErrorAlone(t *testing.T) {
+	at := day.Add(9 * time.Hour)
+	w := world()
+	for m := range 20 {
+		w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: at.Add(time.Duration(m) * time.Minute), Service: "worker", Name: "process batch", Message: "deadlock detected", N: 2})
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	for _, c := range out.Candidates {
+		t.Errorf("a candidate at %s: %s", c.Start.In(loc).Format("15:04"), c.Title)
+	}
+	if !slices.ContainsFunc(out.Signals, func(s detect.Signal) bool { return s.Detector == traces.DetectorName && s.JoinOnly }) {
+		t.Errorf("no join-only trace signal: %+v", out.Signals)
 	}
 }
 

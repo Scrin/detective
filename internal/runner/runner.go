@@ -92,7 +92,11 @@ type Runner struct {
 	metricml *mlState
 	// alerts is the intake of Alertmanager's webhook, with alerts.enabled.
 	alerts *alertsState
-	api    *webapi.API
+	// traces is the detector of new kinds of error in traces, when Tempo is configured and answers its query;
+	// tracesOff, since when it's been off because Tempo doesn't.
+	traces    *traceState
+	tracesOff time.Time
+	api       *webapi.API
 	// load is Detective's record of its own requests, which triage gets as evidence.
 	load *query.Load
 
@@ -597,6 +601,10 @@ func (r *Runner) setup(ctx context.Context) error {
 		r.saveState(ctx)
 	}
 
+	if err := r.startTraces(ctx, eps, observe, mapping, now); err != nil {
+		return err
+	}
+
 	r.corr = correlate.New(cfg.Location)
 	starts, err := r.st.Starts(ctx, now.AddDate(0, 0, -(correlate.RecurrenceDays+1)))
 	if err != nil {
@@ -698,6 +706,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		res.Closed = append(res.Closed, lr.Closed...)
 		res.Errors = append(res.Errors, lr.Errors...)
 	}
+	r.evaluateTraces(ctx, from, to, &res)
 	if r.metricml != nil {
 		r.metricml.evaluate(ctx, to, &res)
 	}
@@ -715,6 +724,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if r.intake != nil {
 		active = append(active, r.intake.Active()...)
 	}
+	active = append(active, r.traceSignals()...)
 	active = append(active, r.metricml.active()...)
 	active = append(active, r.alerts.active()...)
 	r.corr.Refresh(active)
@@ -858,7 +868,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	r.update(func(s *Status) {
 		s.LastEvaluation, s.EvaluatedUpTo, s.LastErrors, s.Problems, s.Stats = r.clk.Now(), to, errs, problems, &stats
 		s.OpenCandidates = len(r.corr.Open())
-		s.ActiveSignals = len(r.engine.Active())
+		s.ActiveSignals = len(r.engine.Active()) + len(r.traceSignals())
 		if r.intake != nil {
 			s.ActiveSignals += len(r.intake.Active())
 			s.Templates = r.intake.Templates()
@@ -1308,6 +1318,7 @@ func (r *Runner) countStore(ctx context.Context) {
 func (r *Runner) saveState(ctx context.Context) {
 	r.savedAt = r.clk.Now()
 	r.alerts.deleteEnded(ctx, r, r.savedAt)
+	r.saveTraces(ctx)
 	if r.intake == nil {
 		return
 	}

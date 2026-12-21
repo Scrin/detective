@@ -39,14 +39,17 @@ func (f replayFlags) check() error {
 	return nil
 }
 
-// apply paces m and l, which may be nil, and gives them the cache, for the backends in eps.
-func (f replayFlags) apply(eps *conn.Endpoints, m *query.Metrics, l *query.Logs) error {
+// apply paces m, l and t, any of which may be nil, and gives them the cache, for the backends in eps.
+func (f replayFlags) apply(eps *conn.Endpoints, m *query.Metrics, l *query.Logs, t *query.Traces) error {
 	log := component(logging.Query)
 	if m != nil {
 		m.Pace = &query.Pace{Share: *f.pace, Log: log}
 	}
 	if l != nil {
 		l.Pace = &query.Pace{Share: *f.pace, Log: log}
+	}
+	if t != nil {
+		t.Pace = &query.Pace{Share: *f.pace, Log: log}
 	}
 	if f.cache == nil || *f.cache == "" {
 		return nil
@@ -63,12 +66,17 @@ func (f replayFlags) apply(eps *conn.Endpoints, m *query.Metrics, l *query.Logs)
 			return err
 		}
 	}
+	if t != nil && eps.Tempo != nil {
+		if t.Cache, err = query.NewCache(*f.cache, eps.Tempo.Base.String(), settled); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // paceSummary adds what the pacing and the cache did to load, the replay's requests, when load isn't nil, and
 // returns a line saying so for the progress output, empty when there's nothing to say.
-func paceSummary(load *queryLoad, m *query.Metrics, l *query.Logs) string {
+func paceSummary(load *queryLoad, m *query.Metrics, l *query.Logs, t *query.Traces) string {
 	var paused time.Duration
 	var hits int64
 	add := func(backend string, p *query.Pace, c *query.Cache) {
@@ -87,6 +95,9 @@ func paceSummary(load *queryLoad, m *query.Metrics, l *query.Logs) string {
 	}
 	if l != nil {
 		add(query.BackendLoki, l.Pace, l.Cache)
+	}
+	if t != nil {
+		add(query.BackendTempo, t.Pace, t.Cache)
 	}
 	if paused == 0 && hits == 0 {
 		return ""

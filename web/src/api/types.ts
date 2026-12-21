@@ -612,6 +612,7 @@ export interface Problem {
     | 'metricml_backfill_failing'
     | 'metricml_backfill_behind'
     | 'memory_high'
+    | 'traces_off'
   text: string
   since?: string
   metric?: string

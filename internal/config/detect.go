@@ -76,7 +76,25 @@ type Detect struct {
 	CriticalWithin model.Duration `yaml:"critical_within"`
 	// Disable lists shipped catalogue signals to skip.
 	Disable []string `yaml:"disable"`
+	// Traces is the detector of new kinds of error in traces (internal/traces).
+	Traces DetectTraces `yaml:"traces"`
 }
+
+// DetectTraces configures the detector of new kinds of error in traces: an error pattern, a service's failing operation
+// and its message, it hasn't shown in KnownDays. It reads Tempo with TraceQL metrics.
+type DetectTraces struct {
+	// Enabled turns it off when false; unset, it's on whenever sources.tempo is.
+	Enabled *bool `yaml:"enabled"`
+	// KnownDays is how long a pattern stays known after it was last seen.
+	KnownDays int `yaml:"known_days"`
+	// IgnoreServices lists services, by service.name, whose errors it leaves out.
+	IgnoreServices []string `yaml:"ignore_services"`
+	// CloseAfter is how long a signal stays after its pattern's last error span.
+	CloseAfter model.Duration `yaml:"close_after"`
+}
+
+// On reports whether the detector runs, with tempo whether sources.tempo is set.
+func (t DetectTraces) On(tempo bool) bool { return tempo && (t.Enabled == nil || *t.Enabled) }
 
 func (d *Detect) UnmarshalYAML(unmarshal func(any) error) error {
 	*d = DefaultDetect()
@@ -94,6 +112,7 @@ func DefaultDetect() Detect {
 		Persist:        DefaultPersist,
 		Horizon:        model.Duration(DefaultHorizon),
 		CriticalWithin: model.Duration(DefaultCriticalWithin),
+		Traces:         DetectTraces{KnownDays: 7, CloseAfter: model.Duration(30 * time.Minute)},
 	}
 }
 
@@ -116,6 +135,12 @@ func (d *Detect) validate() error {
 	}
 	if d.Horizon <= 0 || d.CriticalWithin <= 0 || d.CriticalWithin > d.Horizon {
 		errs = append(errs, errors.New("horizon and critical_within: must be positive, and critical_within no longer than horizon"))
+	}
+	if d.Traces.KnownDays < 1 || d.Traces.KnownDays > 90 {
+		errs = append(errs, errors.New("traces.known_days: must be between 1 and 90"))
+	}
+	if d.Traces.CloseAfter < model.Duration(time.Minute) {
+		errs = append(errs, errors.New("traces.close_after: must be at least 1m"))
 	}
 	return errors.Join(errs...)
 }

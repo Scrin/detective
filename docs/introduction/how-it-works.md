@@ -15,9 +15,9 @@ flowchart LR
 
 ## 1. Find clues
 
-Every minute, Detective reads your metrics and, if you choose, your logs. It compares each value with what's usual
-for it at this time of day over the last two weeks, so a busy Monday morning isn't news but a quiet Monday morning
-might be.
+Every minute, Detective reads your metrics and, if you choose, your logs and traces. It compares each value with
+what's usual for it at this time of day over the last two weeks, so a busy Monday morning isn't news but a quiet Monday
+morning might be. In traces it looks for services failing in ways they haven't lately.
 
 It comes with a list of what to watch for common software (servers, containers, Kubernetes, web services), and you
 can add your own. It looks for:
@@ -26,7 +26,8 @@ can add your own. It looks for:
 - disks, memory and storage that will fill up within hours;
 - things that stopped reporting, and services that keep crashing;
 - log messages never seen before, error messages far more often than usual, and well-known failure messages such as
-  "out of memory".
+  "out of memory";
+- services failing in ways they haven't in the last week, in their traces.
 
 Each of these is a **signal**: a clue, not yet a conclusion.
 

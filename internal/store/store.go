@@ -68,8 +68,12 @@ const (
 	OpRead            = "read"
 	OpMetricML        = "metricml"
 	OpAlerts          = "alerts"
+	OpTraces          = "traces"
 	OpLock            = "lock"
 )
+
+// TracesSnapshot is the snapshot of the error patterns the trace detector knows, for a restart to carry on from.
+const TracesSnapshot = "traces/known"
 
 // Observer hears of each store call: what it was about (an Op), how long it took and how it ended. A record that
 // isn't there isn't a failure.
@@ -521,6 +525,8 @@ func (s *Store) SaveSnapshots(ctx context.Context, prefix string, snaps []detect
 		op = OpBaselines
 	case MetricMLSnapshots, MetricMLTiersSnapshot:
 		op = OpMetricML
+	case TracesSnapshot:
+		op = OpTraces
 	}
 	ctx, end := s.call(ctx, op, "snapshots")
 	defer end(&err)

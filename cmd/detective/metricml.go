@@ -178,7 +178,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 	src.Log = component(logging.Query)
 	src.Observe = load.observe
 	src.KeepName = true
-	if err := rf.apply(eps, src, nil); err != nil {
+	if err := rf.apply(eps, src, nil, nil); err != nil {
 		return err
 	}
 	if *step == 0 {
@@ -233,7 +233,7 @@ func runMetricMLReplay(ctx context.Context, args []string, stdout io.Writer) (er
 		matches = metricml.MatchEvents(evs, rep.Signals[0], *window)
 		trimmedMatches = metricml.MatchEvents(evs, rep.TrimmedSignals[0], *window)
 	}
-	if line := paceSummary(load, src, nil); line != "" {
+	if line := paceSummary(load, src, nil, nil); line != "" {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	out := replayOutput{Report: rep, Rollups: rollups.labels, Window: *window, Matches: matches, TrimmedMatches: trimmedMatches, Queries: load}

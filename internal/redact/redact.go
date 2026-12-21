@@ -135,21 +135,29 @@ func (r *Redactor) Label(job, name, value string) string {
 // declared for one applies to all.
 func ForConfig(cfg *config.Config) (*Redactor, error) {
 	builtins := slices.Clone(cfg.Redact.Mask)
-	patterns := map[string]string{}
-	maps.Copy(patterns, cfg.Redact.MaskPatterns)
 	for _, sc := range cfg.Scopes {
 		for _, m := range sc.Mask {
 			if !slices.Contains(builtins, m) {
 				builtins = append(builtins, m)
 			}
 		}
-		maps.Copy(patterns, sc.MaskPatterns)
 	}
-	r, err := New(builtins, patterns)
+	r, err := New(builtins, Patterns(cfg))
 	if err != nil {
 		return nil, err
 	}
 	return r.MaskLabels(cfg.Redact.LabelJobs()), nil
+}
+
+// Patterns returns the masks of your own, redact's and every scope's, by placeholder name: what ForConfig masks
+// besides the built-in ones, and what the trace detector reduces names and messages by.
+func Patterns(cfg *config.Config) map[string]string {
+	patterns := map[string]string{}
+	maps.Copy(patterns, cfg.Redact.MaskPatterns)
+	for _, sc := range cfg.Scopes {
+		maps.Copy(patterns, sc.MaskPatterns)
+	}
+	return patterns
 }
 
 // Secrets returns s with the secrets replaced, and nothing else: for text kept outside the LLM's path, such as a log

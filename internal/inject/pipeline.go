@@ -13,6 +13,7 @@ import (
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/traces"
 )
 
 // Outcome is what the pipeline found: closed and still-open candidates, every signal and change.
@@ -76,6 +77,20 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			return Outcome{}, err
 		}
 	}
+	// With trace errors in the world, the trace detector runs too, its signals join-only as in detective run, after
+	// learning the week before from.
+	var tr *traces.Detector
+	if len(w.TraceErrors) > 0 {
+		var err error
+		tr, err = traces.New(traces.Options{Source: traceSource{w}, Mapping: mapping, Step: set.Interval, JoinOnly: true})
+		if err != nil {
+			return Outcome{}, err
+		}
+		if err := tr.Learn(ctx, from.Add(-7*24*time.Hour), from); err != nil {
+			return Outcome{}, err
+		}
+		tr.Warm(from)
+	}
 	var replay *alerts.Replay
 	if len(w.Alerts) > 0 {
 		cfg := config.DefaultAlerts()
@@ -112,6 +127,12 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			res.Opened = append(res.Opened, opened...)
 			res.Closed = append(res.Closed, closed...)
 		}
+		if tr != nil {
+			r := tr.Evaluate(ctx, cur, next)
+			res.Opened = append(res.Opened, r.Opened...)
+			res.Closed = append(res.Closed, r.Closed...)
+			res.Errors = append(res.Errors, r.Errors...)
+		}
 		if len(res.Errors) > 0 {
 			return out, errors.Join(res.Errors...)
 		}
@@ -133,6 +154,9 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		}
 		if replay != nil {
 			active = append(active, replay.Active(next)...)
+		}
+		if tr != nil {
+			active = append(active, tr.Active()...)
 		}
 		corr.Refresh(active)
 		out.Candidates = append(out.Candidates, closed...)

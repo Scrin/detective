@@ -2,11 +2,11 @@
 
 What Detective reads and writes, which of it is optional, and what CI tests against. `detective check` tries every
 configured connection and probes the optional features, so it's the quickest way to see what works with your stack.
-It also reports Loki's patterns and Tempo's TraceQL metrics: Detective uses neither, but they tell you what the stack
-offers.
+It also reports Loki's patterns, which Detective doesn't use but which tell you what the stack offers, and Tempo's
+TraceQL metrics, which the trace detector needs.
 
 Only the metrics store and PostgreSQL are required. Each of the others adds something: Loki the log signals, Tempo the
-trace tools, Grafana annotations and links, Alertmanager notifications, the LLM triage.
+trace signals and trace tools, Grafana annotations and links, Alertmanager notifications, the LLM triage.
 
 | Part | What Detective needs | Optional |
 |---|---|---|
@@ -14,7 +14,7 @@ trace tools, Grafana annotations and links, Alertmanager notifications, the LLM 
 | **Store** | PostgreSQL 15 or newer, a database of Detective's own | |
 | **LLM** | An OpenAI-compatible [chat completions](https://developers.openai.com/api/reference/resources/chat) endpoint | The whole of it: without one, Detective detects without judging. Native tool calling and structured answers (`llm.features`; `detective probe` tells which the endpoint has) |
 | **Loki** | The [query API](https://grafana.com/docs/loki/latest/reference/loki-http-api/), for the log scopes you list and triage's log tools | |
-| **Tempo** | The [search and trace APIs](https://grafana.com/docs/tempo/latest/api_docs/), for triage's trace tools | |
+| **Tempo** | The [search and trace APIs](https://grafana.com/docs/tempo/latest/api_docs/), for triage's trace tools | [TraceQL metrics](https://grafana.com/docs/tempo/latest/metrics-from-traces/metrics-queries/) with negated structural operators (`!<<`), for the [trace detector](detection.md#traces); tested with Tempo 3.1 |
 | **Grafana** | The [HTTP API](https://grafana.com/docs/grafana/latest/developer-resources/api-reference/http-api/api-legacy/), for annotations, datasources and links into Explore | Annotations (a token that can write them); the datasource proxy |
 | **Alertmanager** | The [v2 API](https://github.com/prometheus/alertmanager/blob/main/api/v2/openapi.yaml), to send findings and to read the alerts firing | |
 | **Learned models** (experimental) | Prometheus's [`remote_write` 1.0](https://prometheus.io/docs/specs/prw/remote_write_spec/) (snappy-compressed protobuf) | |

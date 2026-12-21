@@ -77,6 +77,7 @@ for restarts, and the learned models. One `detective run` holds a lock on its da
 | `internal/logmine` | The Drain template miner, line preparation and the signature pack |
 | `internal/metricml` | The learned models: features, k-means rings, signals, push, backfill and the live displays' views |
 | `internal/alerts` | The alerts Alertmanager sends to the webhook: held, kept in the store, and made signals |
+| `internal/traces` | New kinds of error in traces: error patterns where failures start, new on their service, made signals |
 | `internal/correlate` | Grouping signals into candidates, with changes and recurrence |
 | `internal/agent` | What the LLM does: template classification, evidence packs, triage with tools, the verifier; the prompts, versioned, in `prompts/` |
 | `internal/redact` | What's masked before anything reaches the LLM |

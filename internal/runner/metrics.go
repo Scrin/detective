@@ -25,6 +25,7 @@ import (
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/store"
+	"github.com/Scrin/detective/internal/traces"
 	"github.com/Scrin/detective/internal/tracing"
 	"github.com/Scrin/detective/internal/version"
 )
@@ -474,7 +475,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.evaluations, result)
 	detectors := []string{
 		"deviation", "shift", "saturation", "health", "absence", "restart", "version", "reload",
-		detect.DetectorTemplate, detect.DetectorSignature, metricml.DetectorName, alerts.DetectorName,
+		detect.DetectorTemplate, detect.DetectorSignature, metricml.DetectorName, alerts.DetectorName, traces.DetectorName,
 	}
 	zeroCounters(m.signalsOpened, detectors)
 	zeroCounters(m.signalsClosed, detectors)
@@ -482,7 +483,11 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.heldBack, []string{"shift"}, []string{detect.HeldTooSmall, detect.HeldUsualPattern, detect.HeldInconsistent})
 	zeroCounters(m.seriesEvents, []string{detect.SeriesAppeared, detect.SeriesGone, detect.SeriesRearmed, detect.SeriesSettled, detect.SeriesGrown})
 	zeroCounters(m.changes, []string{"restart", "version", "reload", "annotation"})
-	zeroCounters(m.queries, []string{"prometheus", "loki"}, result)
+	backends := []string{"prometheus", "loki"}
+	if cfg.Detect.Traces.On(cfg.Sources.Tempo != nil) {
+		backends = append(backends, query.BackendTempo)
+	}
+	zeroCounters(m.queries, backends, result)
 	zeroCounters(m.lokiHalved, []string{"chunk", "page"})
 	scopes := make([]string, len(cfg.Scopes))
 	for i, s := range cfg.Scopes {

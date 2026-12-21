@@ -64,6 +64,7 @@ with their `kind`, worst first.
 | `metricml_push_silent` | The learned models have taken no pushed sample for 5 minutes |
 | `metricml_backfill_failing` | Reads of new series' history fail |
 | `metricml_backfill_behind` | A new series has waited for its history an hour longer than the backfill's pace accounts for |
+| `traces_off` | Tempo answers no TraceQL metrics for the trace detector's query, so new kinds of error in traces aren't looked for |
 
 ## Serving it
 

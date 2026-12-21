@@ -68,12 +68,70 @@ func (c *Client) TagValues(ctx context.Context, tag string, start, end time.Time
 	return out, nil
 }
 
-// MetricsQueryRange runs a TraceQL metrics query. It needs TraceQL metrics enabled in Tempo.
-func (c *Client) MetricsQueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) error {
+// MetricSeries is one series of a TraceQL metrics query: its labels, by attribute name as the query grouped by them
+// (resource.service.name, name, statusMessage), its samples, a step apart, and a few exemplars.
+type MetricSeries struct {
+	Labels    map[string]string
+	Samples   []Sample
+	Exemplars []Exemplar
+}
+
+// Sample is a series' value at a step.
+type Sample struct {
+	T time.Time
+	V float64
+}
+
+// Exemplar is a span behind a series, with the trace it's in.
+type Exemplar struct {
+	T       time.Time
+	TraceID string
+}
+
+// MetricsQueryRange runs a TraceQL metrics query from start to end at step, asking for up to exemplars exemplars (0:
+// Tempo's default). It needs TraceQL metrics enabled in Tempo.
+func (c *Client) MetricsQueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration, exemplars int) ([]MetricSeries, error) {
 	q := timeRange(start, end)
 	q.Set("q", query)
 	q.Set("step", step.String())
-	return c.ep.GetJSON(ctx, "/api/metrics/query_range", q, nil)
+	if exemplars > 0 {
+		q.Set("exemplars", strconv.Itoa(exemplars))
+	}
+	var r struct {
+		Series []struct {
+			Labels  []attribute `json:"labels"`
+			Samples []struct {
+				TimestampMs string  `json:"timestampMs"`
+				Value       float64 `json:"value"`
+			} `json:"samples"`
+			Exemplars []struct {
+				Labels      []attribute `json:"labels"`
+				TimestampMs string      `json:"timestampMs"`
+			} `json:"exemplars"`
+		} `json:"series"`
+	}
+	if err := c.ep.GetJSON(ctx, "/api/metrics/query_range", q, &r); err != nil {
+		return nil, err
+	}
+	out := make([]MetricSeries, 0, len(r.Series))
+	for _, s := range r.Series {
+		ms := MetricSeries{Labels: make(map[string]string, len(s.Labels))}
+		for _, l := range s.Labels {
+			ms.Labels[l.Key] = l.Value.String()
+		}
+		for _, p := range s.Samples {
+			ms.Samples = append(ms.Samples, Sample{T: unixMilli(p.TimestampMs), V: p.Value})
+		}
+		for _, e := range s.Exemplars {
+			for _, l := range e.Labels {
+				if l.Key == "trace:id" {
+					ms.Exemplars = append(ms.Exemplars, Exemplar{T: unixMilli(e.TimestampMs), TraceID: l.Value.String()})
+				}
+			}
+		}
+		out = append(out, ms)
+	}
+	return out, nil
 }
 
 // TraceHit is a trace that a search matched.
@@ -153,10 +211,36 @@ func (c *Client) Trace(ctx context.Context, id string) ([]Span, error) {
 }
 
 type attribute struct {
-	Key   string `json:"key"`
-	Value struct {
-		StringValue string `json:"stringValue"`
-	} `json:"value"`
+	Key   string    `json:"key"`
+	Value attrValue `json:"value"`
+}
+
+// attrValue is an OTLP attribute's value: a string, or a number or boolean, which a label is the text of.
+type attrValue struct {
+	StringValue string   `json:"stringValue"`
+	IntValue    string   `json:"intValue"` // an int64, which JSON carries as a string
+	DoubleValue *float64 `json:"doubleValue"`
+	BoolValue   *bool    `json:"boolValue"`
+}
+
+func (v attrValue) String() string {
+	switch {
+	case v.IntValue != "":
+		return v.IntValue
+	case v.DoubleValue != nil:
+		return strconv.FormatFloat(*v.DoubleValue, 'g', -1, 64)
+	case v.BoolValue != nil:
+		return strconv.FormatBool(*v.BoolValue)
+	}
+	return v.StringValue
+}
+
+func unixMilli(s string) time.Time {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.UnixMilli(n)
 }
 
 func unixNano(s string) time.Time {

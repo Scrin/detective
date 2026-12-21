@@ -24,6 +24,7 @@ import (
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/stats"
+	"github.com/Scrin/detective/internal/traces"
 	"github.com/Scrin/detective/internal/tracing"
 )
 
@@ -244,7 +245,9 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 		}
 	}
 	untrusted := false
-	if len(s.Examples) > 0 {
+	if len(s.Examples) > 0 && s.Detector == traces.DetectorName {
+		text += "\nexample traces: " + strings.Join(s.Examples, ", ")
+	} else if len(s.Examples) > 0 {
 		text += "\nlines like:\n" + strings.Join(s.Examples, "\n")
 		untrusted = untrustedRE.MatchString(strings.Join(s.Examples, "\n"))
 	}

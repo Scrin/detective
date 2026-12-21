@@ -15,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/traces"
 )
 
 // Timing.
@@ -154,6 +155,7 @@ var detectorRank = map[string]int{
 	config.DetectorHealth:     5,
 	config.DetectorRestart:    4,
 	detect.DetectorTemplate:   3,
+	traces.DetectorName:       3,
 	config.DetectorAbsence:    3,
 	config.DetectorShift:      2,
 	config.DetectorDeviation:  1,

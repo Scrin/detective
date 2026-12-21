@@ -171,6 +171,10 @@ The presets:
 | `detect.horizon` | `24h` | How far ahead saturation forecasts look: a disk that fills later than this isn't a signal yet. |
 | `detect.critical_within` | `4h` | A forecast to full this close is critical on its own evidence. At most `horizon`. |
 | `detect.disable` | none | Shipped signals to skip, by name. `detective backtest` shows what each finds. |
+| `detect.traces.enabled` | on with `sources.tempo` | The [detector of new kinds of error in traces](detection.md#traces). `false` turns it off. It needs TraceQL metrics in Tempo; without them it stays off, and the Status page says why. |
+| `detect.traces.known_days` | `7` | How long an error pattern stays known after its service last showed it; one not seen for longer is new again. `1` to `90`. The known patterns are kept in the store, so this may be longer than Tempo keeps traces. |
+| `detect.traces.ignore_services` | none | Services, by `service.name`, whose errors are left out. |
+| `detect.traces.close_after` | `30m` | How long a trace signal stays after its pattern's last error span. At least `1m`. |
 
 ### The shipped signals
 

@@ -155,7 +155,7 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if stack != nil {
-		if line := paceSummary(nil, stack.metrics, stack.logs); line != "" {
+		if line := paceSummary(nil, stack.metrics, stack.logs, nil); line != "" {
 			fmt.Fprintln(os.Stderr, line)
 		}
 	}
@@ -435,7 +435,7 @@ func connectLive(ctx context.Context, cfg *config.Config, rf replayFlags) (*live
 		s.sources.Logs, s.lines = logs, logs
 		signals = append(signals, detect.ScopeSignals(cfg.Scopes)...)
 	}
-	if err := rf.apply(eps, metrics, logs); err != nil {
+	if err := rf.apply(eps, metrics, logs, nil); err != nil {
 		return nil, err
 	}
 	s.metrics, s.logs = metrics, logs

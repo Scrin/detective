@@ -266,7 +266,7 @@ func (c *Checker) tempoCaps(ctx context.Context, res *report.Section, cl *tempo.
 		res.AddCap(report.Item{Name: "services", Status: report.Info, Detail: fmt.Sprintf("%d with traces in the last hour", len(services))})
 	}
 
-	err = cl.MetricsQueryRange(ctx, "{} | count_over_time()", now.Add(-5*time.Minute), now, 5*time.Minute)
+	_, err = cl.MetricsQueryRange(ctx, "{} | count_over_time()", now.Add(-5*time.Minute), now, 5*time.Minute, 0)
 	res.AddCap(featureItem("TraceQL metrics", err, "", "trace detectors use span metrics or search instead"))
 }
 

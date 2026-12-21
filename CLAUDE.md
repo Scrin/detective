@@ -30,12 +30,13 @@ Branches: work goes on `dev`, which CI builds as the `edge` image. `main`, the d
 - `internal/source/*`: thin clients for Loki, the Prometheus API, Tempo, Grafana and Alertmanager.
 - `internal/check`: step-by-step connection diagnostics and capability probing.
 - `internal/inventory`: entity presets, label-to-entity mapping, discovery.
-- `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL and LogQL, the pacing (`Pace`) and disk cache (`Cache`) of history replays, and `Load`, Detective's record of its own requests, which triage gets as evidence; replays rebuild it from Detective's own metrics (`LoadFromMetrics`).
+- `internal/query`: the polite query layer: concurrency caps and chunked ranges for PromQL, LogQL and TraceQL metrics, the pacing (`Pace`) and disk cache (`Cache`) of history replays, and `Load`, Detective's record of its own requests, which triage gets as evidence; replays rebuild it from Detective's own metrics (`LoadFromMetrics`).
 - `internal/stats`: robust statistics (median, MAD, linear fits). Pure functions.
 - `internal/detect`: the signal catalogue (`catalogue.yaml`), the engine and its detectors over metrics and log volume, and the log intake (templates, signatures).
 - `internal/metricml`: learned models of metric series (Netdata's ML, written from its description): typing and transforms, features, k-means rings, the k-means and level bits, the rollup into `metricml` signals in two tiers (join-only, promoted to open candidates, capped a day), the live models on samples pushed by `remote_write`, saving where each series stands at a stop for the next start (`position.go`), the paced backfill of new series' history from the metrics store (`backfill.go`), and the replay over history. Experimental: `detective run` runs it with `metricml.enabled` (`internal/runner/metricml.go`); `detective metricml replay` replays it over history.
 - `internal/logmine`: the Drain template miner, line preparation and the signature pack.
 - `internal/alerts`: the alerts Alertmanager sends to the webhook (`POST /api/alertmanager`): parsed, held and kept in the store, ended when resolved, gone from Alertmanager's API or unheard too long, and made signals (detector `alert`) for correlation, with a daily cap beyond which they only join.
+- `internal/traces`: new kinds of error in traces: one TraceQL metrics query each evaluation counts the error spans where failures start (`{ status = error } !<< { status = error }`) by service, span name and message; names and messages reduced to patterns (logmine's masks and your `mask_patterns`); a pattern its service hasn't shown in `detect.traces.known_days` makes a `trace` signal, join-only for now; the known patterns are kept in the store (`internal/runner/traces.go`), as Tempo may keep traces for less.
 - `internal/correlate`: grouping signals into candidates, with changes and recurrence.
 - `internal/store`: PostgreSQL through pgx, with embedded migrations, and the lock that keeps one `detective run` per database; also the snapshots of baseline history and log rates a restart starts from (`detect.Snapshot`).
 - `internal/finding`: findings, Grafana annotations and the Alertmanager notifier.
@@ -92,6 +93,7 @@ A change updates the docs that describe it, in the same commit: what it changes 
 | `internal/finding`, `internal/suppress` | `technical/notifications.md`, `technical/tuning.md` |
 | `internal/metricml`, `internal/runner/metricml.go` | `technical/learned-models.md`; their memory in `technical/operations.md` |
 | `internal/alerts`, `internal/runner/alerts.go` | `technical/alerts.md` |
+| `internal/traces`, `internal/runner/traces.go` | `technical/detection.md`; `detect.traces` in `technical/configuration.md`; Tempo in `technical/compatibility.md` |
 | `internal/runner` | `technical/architecture.md`, restarts in `technical/operations.md`, the Status page's problems in `technical/web-ui.md` |
 | A metric, an alert rule (`deploy/prometheus`), the dashboard (`deploy/grafana`) | `technical/metrics.md`, `technical/observability.md` |
 | `internal/logging`, `internal/tracing` | `technical/observability.md` |

@@ -39,6 +39,7 @@ const (
 	ProblemMetricMLBackfillFailing = "metricml_backfill_failing"
 	ProblemMetricMLBackfillBehind  = "metricml_backfill_behind"
 	ProblemMemoryHigh              = "memory_high"
+	ProblemTracesOff               = "traces_off"
 )
 
 const (
@@ -131,6 +132,14 @@ func (r *Runner) problems(now time.Time) []Problem {
 			Kind: ProblemAnnotationsUnwritten, Since: since, Metric: "detective_annotations_unwritten",
 			Text: fmt.Sprintf("Grafana didn't take the latest write of %d %s; Detective tries again each evaluation, for an "+
 				"hour. Until then Grafana shows them as they were. Run detective check to see what fails.", n, plural(n, "annotation", "annotations")),
+		})
+	}
+	if !r.tracesOff.IsZero() {
+		add(Problem{
+			Kind: ProblemTracesOff, Since: r.tracesOff,
+			Text: "Tempo answers no TraceQL metrics for the trace detector's query, so new kinds of error in traces aren't " +
+				"looked for. Turn TraceQL metrics on in Tempo (its metrics-generator's local-blocks processor), or set " +
+				"detect.traces.enabled: false, and restart Detective. detective check says what Tempo answers.",
 		})
 	}
 	if !r.annotationsOff.IsZero() {

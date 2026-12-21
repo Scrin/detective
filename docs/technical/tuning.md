@@ -21,7 +21,9 @@ store's rules API, as `ALERTS` has labels only ([Alerts](alerts.md#setting-it-up
 
 A backtest reads the whole period from your stack. A week on a small stack is some 5,000 requests to Loki, reading
 several million log lines, and a thousand to the metrics store; Loki splits each request into many subqueries, and a
-Loki that traces its own work sends Tempo spans for each of them. Flat out, that keeps the backends busy for as long as
+Loki that traces its own work sends Tempo spans for each of them. With the [trace detector](detection.md#traces) on,
+it also reads Tempo, eight requests a day of the period and as many for the days known before it, paced and cached
+like the rest; only what Tempo still holds can be replayed. Flat out, that keeps the backends busy for as long as
 the replay runs, and two replays at once can be more than a small stack has room for. So `backtest`, `eval -live` and
 `metricml replay` pace themselves, and `backtest` and `eval -live` can keep what they read:
 
