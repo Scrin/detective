@@ -145,6 +145,7 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	}
 	cfg := metricml.DefaultConfig()
 	cfg.Workers = mc.Workers
+	cfg.FreshAge = 2 * step
 	closeAfter := time.Duration(mc.CloseAfter)
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay).Habitual(mc.HabitualDays)
 	live, err := metricml.NewLive(metricml.LiveOptions{

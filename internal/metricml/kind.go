@@ -15,7 +15,7 @@ const (
 	// such as a latency.
 	KindMean
 	// KindAge models a point in time as the seconds since it, so a timestamp that stops being refreshed shows as an
-	// age that grows, instead of a value that only ever grows.
+	// age that grows, instead of a value that only ever grows. An age under Config.FreshAge reads as 0.
 	KindAge
 )
 

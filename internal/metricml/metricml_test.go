@@ -130,7 +130,7 @@ func TestTransform(t *testing.T) {
 	rate := &series{kind: KindRate}
 	var got []float64
 	for i, v := range []float64{0, 60, 180, 30} { // 1/s, 2/s, then a reset to 30
-		if x, ok := rate.transform(t0.Add(time.Duration(i)*time.Minute), v, 0); ok {
+		if x, ok := rate.transform(t0.Add(time.Duration(i)*time.Minute), v, 0, 0); ok {
 			got = append(got, x)
 		}
 	}
@@ -140,7 +140,7 @@ func TestTransform(t *testing.T) {
 	mean := &series{kind: KindMean}
 	got = got[:0]
 	for i, p := range [][2]float64{{0, 0}, {3, 10}, {3, 10}, {9, 20}} { // sum, count
-		if x, ok := mean.transform(t0.Add(time.Duration(i)*time.Minute), p[0], p[1]); ok {
+		if x, ok := mean.transform(t0.Add(time.Duration(i)*time.Minute), p[0], p[1], 0); ok {
 			got = append(got, x)
 		}
 	}
@@ -148,8 +148,53 @@ func TestTransform(t *testing.T) {
 		t.Errorf("means %v, want 0.3 then 0.6 (none for the interval with nothing observed)", got)
 	}
 	age := &series{kind: KindAge}
-	if x, _ := age.transform(t0, float64(t0.Add(-90*time.Second).Unix()), 0); x != 90 {
-		t.Errorf("age %v, want 90", x)
+	for _, c := range []struct {
+		name     string
+		v, fresh float64
+		want     float64
+	}{
+		{"seconds", float64(t0.Add(-90 * time.Second).Unix()), 60, 90},
+		{"milliseconds", float64(t0.Add(-90 * time.Second).UnixMilli()), 60, 90},
+		{"fresh", float64(t0.Add(-90 * time.Second).Unix()), 120, 0},
+		{"ahead, a clock skewed", float64(t0.Add(3 * time.Second).Unix()), 120, 0},
+		{"no epoch time", 0, 120, 0},
+		{"no epoch time, unchanged", 5, 120, 5},
+	} {
+		if x, _ := age.transform(t0, c.v, 0, c.fresh); x != c.want {
+			t.Errorf("age %s: %v, want %v", c.name, x, c.want)
+		}
+	}
+}
+
+// TestFreshAgeIgnoresPhase: a clock read at each scrape is aged against the step it's placed on, so its age is the
+// scrape's phase within the step; another replica, as after a restart, scrapes at another phase. Without FreshAge the
+// older phase is unusual by its level for hours; with it, both read as 0 and nothing is.
+func TestFreshAgeIgnoresPhase(t *testing.T) {
+	labels := map[string]string{"__name__": "node_time_seconds", "host": "h1", "job": "node"}
+	switchAt := t0.Add(60 * time.Hour)
+	clock := func(at time.Time) float64 {
+		if at.Before(switchAt) {
+			return float64(at.Add(-6*time.Second).UnixMilli()) / 1000
+		}
+		return float64(at.Add(-54*time.Second).UnixMilli()) / 1000
+	}
+	flagged := func(cfg Config) int {
+		d := New(cfg, compose(), nil)
+		n := 0
+		run(d, labels, t0, switchAt.Add(3*time.Hour), clock, func(at time.Time) {
+			if gs := d.Groups(at, RuleNetdata); at.After(switchAt) && len(gs) > 0 && len(gs[0].Anomalous) > 0 {
+				n++
+			}
+		})
+		return n
+	}
+	cfg := DefaultConfig()
+	cfg.FreshAge = 0
+	if n := flagged(cfg); n == 0 {
+		t.Fatal("without FreshAge the older phase is never anomalous: the test doesn't show what FreshAge is for")
+	}
+	if n := flagged(DefaultConfig()); n > 0 {
+		t.Errorf("anomalous at %d steps after the phase moved: want none", n)
 	}
 }
 

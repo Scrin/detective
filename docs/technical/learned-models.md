@@ -25,7 +25,10 @@ what replaced it.
   `_count`; and a timestamp, named like `*_timestamp_seconds` or `last_seen`, as its age, the seconds since it. An age
   is out of range only for being older than its models saw: a younger one means a more recent refresh, as when a
   restart refreshes them all at once. A timestamp not refreshed in its models' span isn't judged by its range at all,
-  as its age grows past every one.
+  as its age grows past every one. An age under two steps (two minutes, at Prometheus's usual interval) reads as 0:
+  it's taken against the step a sample is placed on, so for a timestamp taken at each scrape, such as a host's clock,
+  it only says when in the minute the scrape was, which moves when the other replica of an HA pair takes over, as
+  after Detective's restart. Older ages, a timestamp minutes stale, are modelled as they are.
 - **[History](#history-for-new-series):** a series new to Detective has its history read from the metrics store once,
   in a paced queue, so it's scored within minutes rather than learning for days.
 - **[Signals](#signals):** an entity's anomalous series of one metric family make a `metricml` signal, which joins

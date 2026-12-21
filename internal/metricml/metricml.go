@@ -52,6 +52,10 @@ type Config struct {
 	Of   int
 	// RebaselineAfter is how long a series may be too anomalous to train before its new normal is learned.
 	RebaselineAfter time.Duration
+	// FreshAge is the age under which a timestamp reads as just taken, an age of 0: under two steps, an age says
+	// when within its step the timestamp was taken, such as a clock read at each scrape, which moves with the scrape's
+	// phase, not how stale it is. Ages from it on are modelled as they are.
+	FreshAge time.Duration
 	// MaskFrom is how many models a series needs before its training leaves out the spans they found anomalous.
 	// Until then those spans are mostly what its few models haven't seen yet, not incidents: a lone first model
 	// trained on a quiet hour calls everything after it unusual, and leaving that out would keep it alone for a day.
@@ -71,7 +75,7 @@ func DefaultConfig() Config {
 		BitThreshold: 0.99, MinModels: 1,
 		LevelMargin: 0.5, LevelRelFloor: 0.02, LevelCountK: 2, LevelMinSpan: 24 * time.Hour,
 		Hits: 3, Of: 4,
-		RebaselineAfter: 24 * time.Hour, MaskFrom: 3,
+		RebaselineAfter: 24 * time.Hour, MaskFrom: 3, FreshAge: 2 * time.Minute,
 	}
 }
 

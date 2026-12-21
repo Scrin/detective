@@ -351,7 +351,7 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 			s.havePrev = false
 		}
 	}
-	x, ok := s.transform(t, v, c)
+	x, ok := s.transform(t, v, c, d.cfg.FreshAge.Seconds())
 	if !ok || math.IsNaN(x) || math.IsInf(x, 0) {
 		return
 	}
@@ -373,8 +373,9 @@ func (s *series) observe(d *Detector, t time.Time, v, c float64) {
 	}
 }
 
-// transform turns a raw sample into the modelled value: the value, a rate, a mean or an age.
-func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
+// transform turns a raw sample into the modelled value: the value, a rate, a mean or an age. An age under fresh
+// seconds reads as 0 (Config.FreshAge).
+func (s *series) transform(t time.Time, v, c, fresh float64) (float64, bool) {
 	prevT, prevV, prevC, had := s.prevT, s.prevV, s.prevC, s.havePrev
 	s.prevT, s.prevV, s.prevC, s.havePrev = instantOf(t), v, c, true
 	switch s.kind {
@@ -390,14 +391,16 @@ func (s *series) transform(t time.Time, v, c float64) (float64, bool) {
 		}
 		return v, true
 	case KindAge:
-		now := float64(t.UnixMilli()) / 1000
 		switch {
 		case v > 1e11: // epoch milliseconds
-			return now - v/1000, true
+			v /= 1000
 		case v < 1e9: // not an epoch time, such as 0 for never
 			return v, true
 		}
-		return now - v, true
+		if age := float64(t.UnixMilli())/1000 - v; age >= fresh {
+			return age, true
+		}
+		return 0, true
 	case KindRate:
 		if !had {
 			return 0, false
