@@ -699,3 +699,56 @@ func TestNoScopeStartsTogether(t *testing.T) {
 		t.Errorf("joins %+v, want the trace service's errors in its latency candidate", j)
 	}
 }
+
+// TestChangeOn: a change explains a learned model's signal when it's on the same workload or group, or on the host
+// itself, and timed within the window; not a change elsewhere on the host, on another host, or without an entity.
+func TestChangeOn(t *testing.T) {
+	api := ent("web1", "shop", "api")
+	at := func(e inventory.Entity, m time.Duration) detect.Change {
+		return detect.Change{At: t0.Add(m * time.Minute), Kind: detect.ChangeRestart, Name: "start", Entity: e}
+	}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}}
+	for _, tc := range []struct {
+		name string
+		ch   detect.Change
+		want bool
+	}{
+		{"its own restart", at(api, 0), true},
+		{"its group's", at(ent("web1", "shop", ""), 0), true},
+		{"the same workload with no host", at(ent("", "", "api"), 0), true},
+		{"its host's reboot", at(host, 0), true},
+		{"another container on its host", at(ent("web1", "blog", "wordpress"), 0), false},
+		{"another job on its host", at(inventory.Entity{Scope: host.Scope, Group: inventory.Ref{Label: "job", Value: "prometheus"}}, 0), false},
+		{"the same workload on another host", at(ent("web2", "shop", "api"), 0), false},
+		{"without an entity", at(inventory.Entity{}, 0), false},
+		{"too early", at(api, -20), false},
+		{"too late", at(api, 10), false},
+	} {
+		_, got := correlate.ChangeOn([]detect.Change{tc.ch}, api, t0.Add(-15*time.Minute), t0.Add(5*time.Minute))
+		if got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A host-level signal, such as a node exporter's, is explained by the host's own change, not a container's.
+	node := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Group: inventory.Ref{Label: "job", Value: "node"}}
+	if _, ok := correlate.ChangeOn([]detect.Change{at(api, 0)}, node, t0.Add(-time.Hour), t0); ok {
+		t.Error("a container's restart explains its host's node exporter")
+	}
+	if _, ok := correlate.ChangeOn([]detect.Change{at(host, 0)}, node, t0.Add(-time.Hour), t0); !ok {
+		t.Error("the host's reboot doesn't explain its node exporter")
+	}
+	if _, ok := correlate.ChangeOn([]detect.Change{at(node, 0)}, node, t0.Add(-time.Hour), t0); !ok {
+		t.Error("the node exporter's own restart doesn't explain its signal")
+	}
+
+	// The correlator keeps the changes of the last two hours for it.
+	c := correlate.New(time.UTC)
+	c.Update(detect.Result{Changes: []detect.Change{at(api, 0)}}, t0)
+	if got := c.Changes(); len(got) != 1 {
+		t.Errorf("changes kept: %+v", got)
+	}
+	c.Update(detect.Result{}, t0.Add(correlate.ChangeWindow+time.Minute))
+	if got := c.Changes(); len(got) != 0 {
+		t.Errorf("changes kept past the window: %+v", got)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
 )
 
 // DetectorName is the detector metricml's signals carry.
@@ -146,15 +147,17 @@ func meets(cfg RollupConfig, t time.Time, g Group) string {
 // Tiers raises signals in two tiers. The join rollup's signals only join other detectors' candidates, as evidence;
 // one whose family also meets the open conditions for their hold is promoted: sent again without JoinOnly, so it may
 // open a candidate of its own. At most cap a day are promoted; the rest stay join-only. Some aren't promoted at all,
-// and only join others' candidates: those of a family that only joins (JoinOnly), and those of a family habitual on
-// its entity, its signals active there on habitual of the habitualWindow days before: anomalous that often, it's
-// part of the entity's ordinary life there.
+// and only join others' candidates: those of a family that only joins (JoinOnly), those that began just after a
+// change on their entity (AfterChange), which belong to the change, and those of a family habitual on its entity, its
+// signals active there on habitual of the habitualWindow days before: anomalous that often, it's part of the entity's
+// ordinary life there.
 type Tiers struct {
 	join     *Rollup
 	open     RollupConfig
 	cap      int
 	habitual int
 	joinOnly func(family string) bool
+	change   ChangeFinder
 	// seen is the days, numbered from the epoch in UTC, each family's signal was active on its entity, by the
 	// signal's ID: the last habitualWindow of them and today.
 	seen map[string][]int32
@@ -288,6 +291,25 @@ func FamilyMatcher(patterns []string) (func(family string) bool, error) {
 	return re.MatchString, nil
 }
 
+// ChangeFinder returns a change recorded on e, or on its host itself, from from to to, if there's one.
+type ChangeFinder func(e inventory.Entity, from, to time.Time) (detect.Change, bool)
+
+// A signal that began from ChangeLead after a change on its entity to ChangeSlack before it isn't promoted
+// (AfterChange): the change explains it. The slack is for a change timed a little late, as a restart seen at the
+// first scrape after it.
+const (
+	ChangeLead  = 15 * time.Minute
+	ChangeSlack = 5 * time.Minute
+)
+
+// AfterChange sets where the tiers find the changes recorded on an entity, to hold back the signals that began just
+// after one: a deploy's restart shifts its workload's series, and their signals belong to the change. Nil, the
+// default, finds none. It returns ts.
+func (ts *Tiers) AfterChange(find ChangeFinder) *Tiers {
+	ts.change = find
+	return ts
+}
+
 // dayOf is t's day, numbered from the epoch in UTC.
 func dayOf(t time.Time) int32 { return int32(t.Unix() / 86400) } //nolint:gosec // days since the epoch fit an int32
 
@@ -325,8 +347,9 @@ func (ts *Tiers) see(t time.Time) {
 // TierStats count what the tiers did.
 type TierStats struct {
 	// Opened counts the join tier's signals, Promoted those promoted, Capped those the cap held back, Habitual those
-	// held back as their family's habitual on its entity, and JoinOnly those of a family that only joins.
-	Opened, Promoted, Capped, Habitual, JoinOnly int
+	// held back as their family's habitual on its entity, JoinOnly those of a family that only joins, and Changed
+	// those that began just after a change on their entity.
+	Opened, Promoted, Capped, Habitual, JoinOnly, Changed int
 	// HabitualFamilies counts the families habitual now, each on its entity.
 	HabitualFamilies int
 	// Open and OpenPromoted are the signals open now, and those of them promoted.
@@ -348,17 +371,20 @@ func NewTiers(join, open RollupConfig, capPerDay int) *Tiers {
 const (
 	// HoldJoinOnly: its family only joins (Tiers.JoinOnly).
 	HoldJoinOnly = "join_only"
+	// HoldChange: it began just after a change on its entity (Tiers.AfterChange).
+	HoldChange = "change"
 	// HoldHabitual: its family is habitual on its entity.
 	HoldHabitual = "habitual"
 	// HoldCapped: the day's promotions reached the cap.
 	HoldCapped = "capped"
 )
 
-// Hold is a signal that met the open tier's conditions and wasn't promoted, and why (HoldJoinOnly, HoldHabitual,
-// HoldCapped). It still joins other candidates.
+// Hold is a signal that met the open tier's conditions and wasn't promoted, and why (HoldJoinOnly, HoldChange,
+// HoldHabitual, HoldCapped), with the change, for HoldChange. It still joins other candidates.
 type Hold struct {
 	Signal detect.Signal
 	Reason string
+	Change detect.Change
 }
 
 // Step takes the groups at t and returns the signals that opened, including those promoted, sent again, those that
@@ -435,6 +461,14 @@ func (ts *Tiers) Step(t time.Time, groups []Group) (opened, closed []detect.Sign
 			ts.stats.JoinOnly++
 			held = append(held, Hold{Signal: o.sig, Reason: HoldJoinOnly})
 			continue
+		}
+		if ts.change != nil {
+			if ch, ok := ts.change(o.sig.Entity, o.sig.Start.Add(-ChangeLead), o.sig.Start.Add(ChangeSlack)); ok {
+				ts.held[id] = HoldChange
+				ts.stats.Changed++
+				held = append(held, Hold{Signal: o.sig, Reason: HoldChange, Change: ch})
+				continue
+			}
 		}
 		if n, ok := ts.habitualDays(id, t); ok {
 			ts.held[id] = HoldHabitual

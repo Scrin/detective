@@ -845,6 +845,32 @@ func relate(a, b inventory.Entity) relation {
 // signals on the other.
 func related(a, b inventory.Entity) bool { return relate(a, b) != unrelated }
 
+// ChangeOn returns the first of changes, timed from from to to, made on e or on e's host itself: on the same workload
+// or the same group, or on the host alone, with neither, when e is on it. Not a change elsewhere on e's host, such as
+// another job's, nor one without an entity, which may explain a signal but needn't. It's what the learned models ask before promoting a
+// signal (metricml.Tiers.AfterChange).
+func ChangeOn(changes []detect.Change, e inventory.Entity, from, to time.Time) (detect.Change, bool) {
+	for _, ch := range changes {
+		if ch.At.Before(from) || ch.At.After(to) || ch.Entity == (inventory.Entity{}) {
+			continue
+		}
+		switch relate(e, ch.Entity) {
+		case closely:
+			return ch, true
+		case byHost:
+			if ch.Entity.Workload.Value == "" && ch.Entity.Group.Value == "" { // the host's own, not a job's on it
+				return ch, true
+			}
+		case unrelated:
+		}
+	}
+	return detect.Change{}, false
+}
+
+// Changes returns the changes recorded in the last ChangeWindow, as of the last Update, for ChangeOn. They're the
+// correlator's own: read them, don't change them.
+func (c *Correlator) Changes() []detect.Change { return c.changes }
+
 // applies reports whether a change may explain signals on e. A change without an entity applies to everything.
 func applies(ch detect.Change, e inventory.Entity) bool {
 	return ch.Entity == (inventory.Entity{}) || related(e, ch.Entity)

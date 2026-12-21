@@ -46,6 +46,10 @@ type mlState struct {
 	restored                int
 	resumed                 int
 	capPerDay, habitualDays int
+	// changes are the changes the correlator kept, and fresh this evaluation's so far, not yet correlated: where the
+	// tiers find the change a signal followed (changeOn).
+	changes func() []detect.Change
+	fresh   []detect.Change
 	// mu guards the models between the loop, which steps them each evaluation, the pushes, which feed them, and the
 	// displays, which read them; and stopping, set at a stop, from when pushes are refused.
 	mu       sync.RWMutex
@@ -151,8 +155,11 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 		return fmt.Errorf("metricml.join_only: %w", err)
 	}
 	closeAfter := time.Duration(mc.CloseAfter)
+	var ml *mlState
 	tiers := metricml.NewTiers(rollupOf(mc.Join, closeAfter), rollupOf(mc.Open, closeAfter), mc.MaxCandidatesPerDay).
-		Habitual(mc.HabitualDays).JoinOnly(joinOnly)
+		Habitual(mc.HabitualDays).JoinOnly(joinOnly).AfterChange(func(e inventory.Entity, from, to time.Time) (detect.Change, bool) {
+		return ml.changeOn(e, from, to)
+	})
 	live, err := metricml.NewLive(metricml.LiveOptions{
 		Step: step, Config: cfg, Mapping: mapping, Types: types, Tiers: tiers, Now: r.clk.Now, Backfill: mc.Backfill > 0,
 		ForgetAfter: time.Duration(mc.ForgetAfter), OnSeries: r.learnSeries,
@@ -163,10 +170,17 @@ func (r *Runner) startMetricML(ctx context.Context, pc *prom.Client, observe que
 	if err != nil {
 		return err
 	}
-	ml := &mlState{
+	ml = &mlState{
 		live: live, m: newMLMetrics(r.reg), log: log, savedAt: now, started: now, capPerDay: mc.MaxCandidatesPerDay, habitualDays: mc.HabitualDays,
 		keep: time.Duration(mc.KeepIntervals), now: r.clk.Now, decoders: make(chan struct{}, pushDecoders),
 		forgetAfter: time.Duration(mc.ForgetAfter), maxSeries: mc.Push.MaxSeries,
+		// The correlator is made after the models, and kept: its changes are read as they stand at each promotion.
+		changes: func() []detect.Change {
+			if r.corr == nil {
+				return nil
+			}
+			return r.corr.Changes()
+		},
 	}
 	r.storeMetricML(ml)
 	r.restoreMetricML(ctx, ml, cfg, now)
@@ -387,7 +401,9 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 	ml.mu.Lock()
 	b, pc := ml.live.LetGo(ml.now())
 	ml.live.Feed(b)
+	ml.fresh = res.Changes
 	mr := ml.live.StepTo(ml.now())
+	ml.fresh = nil
 	made := ml.live.TakeNew()
 	t, ts := ml.live.Totals(), ml.live.TierStats()
 	var saved []metricml.Saved
@@ -456,15 +472,27 @@ func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Resul
 		}
 		ml.log.InfoContext(ctx, "signal", attrs...)
 	}
-	// What the open tier's conditions would have promoted, but metricml.join_only, its family's habit or the cap held
-	// back: it only joins.
+	// What the open tier's conditions would have promoted, but metricml.join_only, a change just before, its family's
+	// habit or the cap held back: it only joins.
 	for _, h := range mr.Held {
 		attrs := []any{"reason", h.Reason, "id", h.Signal.ID, "start", h.Signal.Start.UTC(), "summary", h.Signal.Summary}
 		if h.Signal.HabitualDays > 0 {
 			attrs = append(attrs, "habitual_days", h.Signal.HabitualDays)
 		}
+		if h.Reason == metricml.HoldChange {
+			attrs = append(attrs, "change_kind", h.Change.Kind, "change_name", h.Change.Name, "change_at", h.Change.At.UTC(), "change_entity", h.Change.Entity.String())
+		}
 		ml.log.InfoContext(ctx, "signal not promoted", attrs...)
 	}
+}
+
+// changeOn is where the tiers find a change on e from from to to (metricml.Tiers.AfterChange): among this
+// evaluation's changes so far, then those the correlator kept. It's called as the tiers step, under mu.
+func (ml *mlState) changeOn(e inventory.Entity, from, to time.Time) (detect.Change, bool) {
+	if ch, ok := correlate.ChangeOn(ml.fresh, e, from, to); ok {
+		return ch, true
+	}
+	return correlate.ChangeOn(ml.changes(), e, from, to)
 }
 
 // RemoteWrite takes the body of a remote_write request: decoded with at most pushDecoders others at once, its
@@ -643,7 +671,7 @@ type MetricMLStats struct {
 	Anomalous int       `json:"anomalous"`
 	// Open is the signals open now, by tier: join and open. Raised counts them since the start: join, open (those
 	// promoted), and those held back from promotion: capped (by CapPerDay; 0 is no cap), habitual (as their family's
-	// habitual) and join_only (their family in metricml.join_only).
+	// habitual), join_only (their family in metricml.join_only) and change (begun just after a change on their entity).
 	Open      map[string]int `json:"open"`
 	Raised    map[string]int `json:"raised"`
 	CapPerDay int            `json:"cap_per_day"`
@@ -689,7 +717,7 @@ func (ml *mlState) stats() *MetricMLStats {
 		Series: t.Series, Models: t.Models, Anomalous: t.Anomalous,
 		Open: map[string]int{"join": ts.Open - ts.OpenPromoted, "open": ts.OpenPromoted},
 		Raised: map[string]int{
-			"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped, "habitual": ts.Habitual, "join_only": ts.JoinOnly,
+			"join": ts.Opened, "open": ts.Promoted, "capped": ts.Capped, "habitual": ts.Habitual, "join_only": ts.JoinOnly, "change": ts.Changed,
 		},
 		CapPerDay: ml.capPerDay, HabitualDays: ml.habitualDays, HabitualFamilies: ts.HabitualFamilies,
 		SavedAt: ml.lastSave, Saved: ml.savedSeries,
@@ -930,7 +958,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 			Name: "detective_metricml_retyped_total", Help: "Series retyped by how they behaved: to rate (a counter typed as a gauge) or back to gauge.",
 		}, []string{"to"}),
 		signals: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted), or held back from promotion: capped (by the daily cap), habitual (their family anomalous most days on its entity) or join_only (their family in metricml.join_only).",
+			Name: "detective_metricml_signals_total", Help: "Signals by tier: join (opened, joining only), open (promoted), or held back from promotion: capped (by the daily cap), habitual (their family anomalous most days on its entity), join_only (their family in metricml.join_only) or change (begun just after a change on their entity).",
 		}, []string{"tier"}),
 		habitual: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "detective_metricml_habitual_families", Help: "Families habitual now, each on its entity: their signals active there on metricml.habitual_days of the 7 days before, so they only join.",
@@ -967,7 +995,7 @@ func newMLMetrics(reg *prometheus.Registry) *mlMetrics {
 	zeroCounters(m.backfilled, []string{"found", "empty", "not_found", "failed"})
 	zeroCounters(m.forgotten, []string{"silent", "full"})
 	zeroCounters(m.candidates, []string{correlate.RoleAlone, correlate.RoleLed, correlate.RoleJoined})
-	zeroCounters(m.signals, []string{"join", "open", "capped", "habitual", "join_only"})
+	zeroCounters(m.signals, []string{"join", "open", "capped", "habitual", "join_only", "change"})
 	zeroCounters(m.bits, []string{"kmeans", "level"})
 	zeroCounters(m.trainings, []string{"trained", "absorbed", "kept_old", "too_few"})
 	zeroCounters(m.retyped, []string{"rate", "gauge"})
@@ -998,6 +1026,7 @@ func (m *mlMetrics) observe(was, t metricml.Totals, wasTiers, ts metricml.TierSt
 	add(m.signals.WithLabelValues("capped"), ts.Capped, wasTiers.Capped)
 	add(m.signals.WithLabelValues("habitual"), ts.Habitual, wasTiers.Habitual)
 	add(m.signals.WithLabelValues("join_only"), ts.JoinOnly, wasTiers.JoinOnly)
+	add(m.signals.WithLabelValues("change"), ts.Changed, wasTiers.Changed)
 	m.habitual.Set(float64(ts.HabitualFamilies))
 	m.open.WithLabelValues("join").Set(float64(ts.Open - ts.OpenPromoted))
 	m.open.WithLabelValues("open").Set(float64(ts.OpenPromoted))

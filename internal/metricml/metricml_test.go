@@ -832,8 +832,9 @@ func TestTiersHabitual(t *testing.T) {
 	}
 }
 
-// TestTiersHeldBack: a family that only joins isn't promoted, though it meets the open conditions; it's reported
-// once, and doesn't count against the cap. A restart keeps it held back without reporting it again.
+// TestTiersHeldBack: a family that only joins isn't promoted, nor is a signal that began just after a change on its
+// entity; a change longer before still lets it be. Each is reported once, with the change it followed, and neither
+// counts against the cap. A restart keeps them held back without reporting them again.
 func TestTiersHeldBack(t *testing.T) {
 	ent := func(h string) inventory.Entity {
 		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: h}, Group: inventory.Ref{Label: "job", Value: "app"}}
@@ -845,13 +846,23 @@ func TestTiersHeldBack(t *testing.T) {
 		}
 		return Group{Entity: ent(h), Family: family, Scored: 4, Anomalous: vs}
 	}
+	changes := map[string]detect.Change{
+		"h2": {At: t0.Add(-10 * time.Minute), Kind: detect.ChangeRestart, Name: "start", Entity: ent("h2")},
+		"h3": {At: t0.Add(-30 * time.Minute), Kind: detect.ChangeRestart, Name: "start", Entity: ent("h3")},
+	}
+	var asked [][2]time.Time
+	find := func(e inventory.Entity, from, to time.Time) (detect.Change, bool) {
+		asked = append(asked, [2]time.Time{from, to})
+		ch, ok := changes[e.Scope.Value]
+		return ch, ok && !ch.At.Before(from) && !ch.At.After(to)
+	}
 	joinOnly, err := FamilyMatcher([]string{"go_gc_.*", "go_memstats_.*"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	open := DefaultRollup()
 	open.Share, open.MinAnomalous, open.Hold = 0.5, 3, 5*time.Minute
-	groups := []Group{bad("h1", "go_gc_duration_seconds"), bad("h3", "queue_depth")}
+	groups := []Group{bad("h1", "go_gc_duration_seconds"), bad("h2", "queue_depth"), bad("h3", "queue_depth")}
 	steps := func(ts *Tiers, from time.Time) (sent []detect.Signal, held []Hold) {
 		for m := range 12 {
 			o, _, h := ts.Step(from.Add(time.Duration(m)*time.Minute), groups)
@@ -867,28 +878,36 @@ func TestTiersHeldBack(t *testing.T) {
 		return out
 	}
 
-	ts := NewTiers(DefaultRollup(), open, 1).JoinOnly(joinOnly)
+	ts := NewTiers(DefaultRollup(), open, 1).JoinOnly(joinOnly).AfterChange(find)
 	sent, held := steps(ts, t0)
-	if p := promoted(sent); p["h1"] || !p["h3"] {
-		t.Errorf("promoted %v; want only h3", p)
+	if p := promoted(sent); p["h1"] || p["h2"] || !p["h3"] {
+		t.Errorf("promoted %v; want only h3, whose change came 30 minutes before", p)
 	}
-	if len(held) != 1 || held[0].Reason != HoldJoinOnly || held[0].Signal.Entity.Scope.Value != "h1" {
-		t.Errorf("held %+v; want h1's as join_only, once", held)
+	why := map[string]Hold{}
+	for _, h := range held {
+		why[h.Signal.Entity.Scope.Value] = h
 	}
-	if st := ts.Stats(); st.JoinOnly != 1 || st.Promoted != 1 || st.Capped != 0 {
-		t.Errorf("stats %+v: want h1 held back, h3 promoted within the cap of 1", st)
+	if len(held) != 2 || why["h1"].Reason != HoldJoinOnly || why["h2"].Reason != HoldChange || !why["h2"].Change.At.Equal(changes["h2"].At) {
+		t.Errorf("held %+v; want h1's as join_only and h2's after its restart, each once", held)
+	}
+	if want := [2]time.Time{t0.Add(-ChangeLead), t0.Add(ChangeSlack)}; len(asked) == 0 || asked[0] != want {
+		t.Errorf("asked for changes in %v; want from %s before the signal's start to %s after", asked, ChangeLead, ChangeSlack)
+	}
+	if st := ts.Stats(); st.JoinOnly != 1 || st.Changed != 1 || st.Promoted != 1 || st.Capped != 0 {
+		t.Errorf("stats %+v: want one held back of each, h3 promoted within the cap of 1", st)
 	}
 	state := ts.State()
-	if state.Held["metricml/go_gc_duration_seconds/host=h1/job=app"] != HoldJoinOnly || len(state.Habitual) != 0 {
-		t.Fatalf("state %+v: want h1 held, with why", state)
+	if state.Held["metricml/go_gc_duration_seconds/host=h1/job=app"] != HoldJoinOnly || state.Held["metricml/queue_depth/host=h2/job=app"] != HoldChange || len(state.Habitual) != 0 {
+		t.Fatalf("state %+v: want h1 and h2 held, with why", state)
 	}
 
-	// After a restart: h1 stays held back, unreported.
-	after := NewTiers(DefaultRollup(), open, 10).JoinOnly(joinOnly)
+	// After a restart, with no changes recorded any more: h2 stays held back, unreported.
+	clear(changes)
+	after := NewTiers(DefaultRollup(), open, 10).JoinOnly(joinOnly).AfterChange(find)
 	after.Restore(state, t0.Add(20*time.Minute))
 	sent, held = steps(after, t0.Add(20*time.Minute))
-	if p := promoted(sent); p["h1"] || !p["h3"] || len(held) > 0 {
-		t.Errorf("after a restart, promoted %v and held %+v; want h1 still held back, unreported", p, held)
+	if p := promoted(sent); p["h1"] || p["h2"] || !p["h3"] || len(held) > 0 {
+		t.Errorf("after a restart, promoted %v and held %+v; want h1 and h2 still held back, unreported", p, held)
 	}
 }
 

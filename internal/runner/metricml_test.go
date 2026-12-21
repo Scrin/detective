@@ -452,3 +452,26 @@ func TestMetricMLPrune(t *testing.T) {
 		t.Errorf("pruned before %v: want 7 days before the first evaluation, and again a day later", befores)
 	}
 }
+
+// TestMetricMLChangeOn: the tiers find the change a signal followed among this evaluation's changes, not yet
+// correlated, and among those the correlator kept; a change on another workload of the host isn't it.
+func TestMetricMLChangeOn(t *testing.T) {
+	at := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+	on := func(workload string) inventory.Entity {
+		return inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1"}, Workload: inventory.Ref{Label: "container_name", Value: workload}}
+	}
+	kept := detect.Change{At: at, Kind: detect.ChangeRestart, Name: "start", Entity: on("api")}
+	fresh := detect.Change{At: at.Add(time.Hour), Kind: detect.ChangeVersion, Name: "image", Entity: on("worker")}
+	corr := correlate.New(time.UTC)
+	corr.Update(detect.Result{Changes: []detect.Change{kept}}, at)
+	ml := &mlState{changes: corr.Changes, fresh: []detect.Change{fresh}}
+	if ch, ok := ml.changeOn(on("api"), at.Add(-time.Minute), at.Add(time.Minute)); !ok || ch.Kind != detect.ChangeRestart {
+		t.Errorf("the api's restart, kept by the correlator: %+v, %v", ch, ok)
+	}
+	if ch, ok := ml.changeOn(on("worker"), at.Add(59*time.Minute), at.Add(61*time.Minute)); !ok || ch.Kind != detect.ChangeVersion {
+		t.Errorf("the worker's new image, of this evaluation: %+v, %v", ch, ok)
+	}
+	if ch, ok := ml.changeOn(on("db"), at.Add(-time.Hour), at.Add(2*time.Hour)); ok {
+		t.Errorf("the db found another workload's change: %+v", ch)
+	}
+}

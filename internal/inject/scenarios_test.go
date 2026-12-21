@@ -357,6 +357,52 @@ func TestWorkerOscillates(t *testing.T) {
 	}
 }
 
+// TestLearnedShiftAfterRestart: as in TestWorkerOscillates, the worker's CPU starts flipping between 0.15 and 0.45
+// cores, but now it begins as the worker restarts, as a new version's would. The learned models see it all the same;
+// as it began just after a change on its entity, its signal only joins, and opens no candidate of its own.
+func TestLearnedShiftAfterRestart(t *testing.T) {
+	at := day.Add(10 * time.Hour)
+	w := world()
+	cpu := series(w, "cpu", "worker")
+	f := cpu.F
+	cpu.F = func(t time.Time) (float64, bool) {
+		v, ok := f(t)
+		if !t.Before(at) && t.Before(at.Add(3*time.Hour)) {
+			v = 0.15
+			if t.Minute()%2 == 0 {
+				v = 0.45
+			}
+		}
+		return v, ok
+	}
+	series(w, "start", "worker").F = func(t time.Time) (float64, bool) {
+		if t.Before(at) {
+			return float64(start.Unix()), true
+		}
+		return float64(at.Unix()), true
+	}
+	out := learning(t, w, day, day.Add(24*time.Hour))
+	if !slices.ContainsFunc(out.Changes, func(ch detect.Change) bool {
+		return ch.Kind == detect.ChangeRestart && ch.Entity.Workload.Value == "worker"
+	}) {
+		t.Fatalf("no restart recorded for the worker: changes %+v", out.Changes)
+	}
+	i := slices.IndexFunc(out.Signals, func(s detect.Signal) bool {
+		return s.Detector == metricml.DetectorName && s.Entity.Workload.Value == "worker" && !s.Start.Before(at) && s.Start.Before(at.Add(5*time.Minute))
+	})
+	if i < 0 {
+		t.Fatalf("the learned models didn't see the oscillation: signals %+v", out.Signals)
+	}
+	if s := out.Signals[i]; !s.JoinOnly {
+		t.Errorf("the learned models' signal was promoted though it began just after the restart: %+v", s)
+	}
+	for _, c := range out.Candidates {
+		if !c.Start.Before(at.Add(-time.Hour)) && c.Start.Before(at.Add(4*time.Hour)) {
+			t.Errorf("a candidate at %s: %s", c.Start.In(loc).Format("15:04"), c.Title)
+		}
+	}
+}
+
 // TestLearnedJoinsDeviation: the api's CPU triples for an hour. The deviation detector opens the candidate; the
 // learned models see it too, and their signal joins it as evidence without making it theirs.
 func TestLearnedJoinsDeviation(t *testing.T) {

@@ -25,7 +25,7 @@ type Outcome struct {
 // MetricML runs the learned models beside the detectors, as `detective run` does with metricml.enabled: on the
 // world's metrics named, with their signals in two tiers, Join's that only join candidates and Open's that open
 // their own, at most Cap a day, none of a family habitual on its entity on Habitual of the 7 days before (0: off),
-// or of a family JoinOnly matches (metricml.join_only).
+// of a family JoinOnly matches (metricml.join_only), or begun just after a change on its entity.
 type MetricML struct {
 	Metrics    []string
 	Join, Open metricml.RollupConfig
@@ -51,13 +51,23 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			return Outcome{}, err
 		}
 	}
+	corr := correlate.New(set.Location)
+	// fresh are the changes of the evaluation the models step in, not yet correlated: with those the correlator kept,
+	// where the tiers find the change a signal followed, as `detective run` does.
+	var fresh []detect.Change
 	var live *metricml.Live
 	if ml != nil {
 		joinOnly, err := metricml.FamilyMatcher(ml.JoinOnly)
 		if err != nil {
 			return Outcome{}, err
 		}
-		tiers := metricml.NewTiers(ml.Join, ml.Open, ml.Cap).Habitual(ml.Habitual).JoinOnly(joinOnly)
+		tiers := metricml.NewTiers(ml.Join, ml.Open, ml.Cap).Habitual(ml.Habitual).JoinOnly(joinOnly).
+			AfterChange(func(e inventory.Entity, from, to time.Time) (detect.Change, bool) {
+				if ch, ok := correlate.ChangeOn(fresh, e, from, to); ok {
+					return ch, true
+				}
+				return correlate.ChangeOn(corr.Changes(), e, from, to)
+			})
 		live, err = metricml.NewLive(metricml.LiveOptions{Step: time.Minute, Config: metricml.DefaultConfig(), Mapping: mapping, Tiers: tiers})
 		if err != nil {
 			return Outcome{}, err
@@ -74,7 +84,6 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		}
 		replay = alerts.NewReplay(cfg, mapping, w.Alerts)
 	}
-	corr := correlate.New(set.Location)
 	var out Outcome
 	open := map[string]detect.Signal{}
 	for cur := from; cur.Before(to); {
@@ -90,6 +99,7 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			res.Errors = append(res.Errors, lr.Errors...)
 		}
 		if live != nil {
+			fresh = res.Changes
 			mr, err := live.FeedTo(ctx, named{w}, ml.Metrics, next)
 			if err != nil {
 				return out, err
