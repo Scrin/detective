@@ -166,7 +166,7 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 		}
 		return "no series", nil
 	}
-	t.dropRepeats(ctx, ss, q, start, end, step)
+	dropRepeats(ctx, t.Sources.Metrics, ss, q, start, end, step)
 	sort.Slice(ss, func(i, j int) bool { return peak(ss[i].Points) > peak(ss[j].Points) })
 	total := len(ss)
 	if total > toolMaxSeries {
@@ -181,7 +181,7 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 		}
 		slices.Sort(sorted)
 		fmt.Fprintf(&rows, "{%s} min %s, median %s, max %s%s: %s\n", labelText(s.Labels), number(sorted[0]), number(stats.Median(sorted)),
-			number(sorted[len(sorted)-1]), t.cover(s.Points, start, last, step), values(s.Points, start, last, step))
+			number(sorted[len(sorted)-1]), cover(s.Points[0].T, s.Points[len(s.Points)-1].T, start, last, step, t.Location), values(s.Points, start, last, step))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d series, values every %s from %s to %s", total, step, start.In(t.Location).Format("15:04"), last.In(t.Location).Format("15:04"))
@@ -202,12 +202,12 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 // dropRepeats ends each series of ss, q's answer, at its last real sample, where the store repeated that sample
 // after it: a target that went away while failing would read as failing for minutes more. A second query with a short
 // lookback tells where that is. When it can't be asked, ss stays as it was.
-func (t *Tools) dropRepeats(ctx context.Context, ss []query.Series, q string, start, end time.Time, step time.Duration) {
-	src, ok := t.Sources.Metrics.(lookbackSource)
+func dropRepeats(ctx context.Context, src detect.Source, ss []query.Series, q string, start, end time.Time, step time.Duration) {
+	ls, ok := src.(lookbackSource)
 	if !ok {
 		return
 	}
-	recent, err := src.RangeLookback(ctx, q, start, end, step, toolLookback)
+	recent, err := ls.RangeLookback(ctx, q, start, end, step, toolLookback)
 	if err != nil {
 		return // the query layer logged and counted it
 	}
@@ -248,12 +248,11 @@ func endAtSample(ps, recent []query.Point) []query.Point {
 	return ps[:last]
 }
 
-// cover says when a series' values begin or end, when that's not with the range from start to last: when a target
-// goes away, or its labels change, its series ends, and its last value isn't its value now.
-func (t *Tools) cover(ps []query.Point, start, last time.Time, step time.Duration) string {
-	from, to := ps[0].T, ps[len(ps)-1].T
+// cover says when a series' values begin or end, at from and to, when that's not with the range from start to last:
+// when a target goes away, or its labels change, its series ends, and its last value isn't its value now.
+func cover(from, to, start, last time.Time, step time.Duration, loc *time.Location) string {
 	late, ended := from.Sub(start) >= step, last.Sub(to) >= step
-	clock := func(at time.Time) string { return at.In(t.Location).Format("15:04") }
+	clock := func(at time.Time) string { return at.In(loc).Format("15:04") }
 	switch {
 	case late && ended:
 		return fmt.Sprintf(", no value before %s or after %s", clock(from), clock(to))

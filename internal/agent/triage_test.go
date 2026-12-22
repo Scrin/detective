@@ -675,3 +675,41 @@ func TestQueryMetricsEndsAtTheLastSample(t *testing.T) {
 		t.Errorf("when the second query fails, got\n%s\nwant the first's answer as it is\n%s", got, want)
 	}
 }
+
+// TestSeriesEvidenceSaysWhereValuesEnd: the evidence's table of a signal's values ends at its last sample too, and
+// says so, as its rows alone don't.
+func TestSeriesEvidenceSaysWhereValuesEnd(t *testing.T) {
+	r, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(3 * time.Minute) // as in TestQueryMetricsEndsAtTheLastSample
+	table := func(src detect.Source, target string) string {
+		t.Helper()
+		c := correlate.Candidate{ID: "c1", Signals: []detect.Signal{{
+			ID: "s1", Detector: config.DetectorHealth, Name: "scrape_failing", Summary: "a target is down", Query: "up",
+			Labels: map[string]string{"target": target}, Start: at.Add(-6 * time.Minute), // so the last row, 5 minutes on, falls on a repeated value
+		}}}
+		p := (&agent.Builder{Sources: detect.Sources{Metrics: src}, Redact: r, Location: time.UTC}).Build(t.Context(), c, nil, at)
+		for _, e := range p.Items {
+			if e.Kind == "series" {
+				return e.Text
+			}
+		}
+		t.Fatalf("no series in %+v", p.Items)
+		return ""
+	}
+	for _, tc := range []struct {
+		src        repeating
+		target     string
+		head, last string
+	}{
+		{repeating{}, "gone", "every 5m0s from 09:57 to 12:02, no value after 11:57; min 1, median 1, max 1\n", "11:57  1  <- during the signal\n"},
+		{repeating{}, "steady", "every 5m0s from 09:57 to 12:02; min 1, median 1, max 1\n", "12:02  1  <- during the signal\n"},
+		{repeating{failing: true}, "gone", "every 5m0s from 09:57 to 12:02; min 0, median 1, max 1\n", "12:02  0  <- during the signal\n"},
+	} {
+		if got := table(tc.src, tc.target); !strings.HasPrefix(got, tc.head) || !strings.HasSuffix(got, "\n"+tc.last) {
+			t.Errorf("%s, second query failing %v: got\n%s\nwant it to begin\n%s\nand end\n%s", tc.target, tc.src.failing, got, tc.head, tc.last)
+		}
+	}
+}

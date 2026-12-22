@@ -8,7 +8,7 @@ Without an `llm` section there's no triage: Detective stores and annotates candi
 
 The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 
-- the signals and their series;
+- the signals and their series, with the times their values begin or end;
 - what a signal's total is made of (split by a label its query adds up over, such as the host each request was for,
   to tell a part that moved from a mix that changed);
 - log examples with the lines around the first one and counts of the values their fields take;
@@ -47,7 +47,8 @@ quotes right. A target whose labels change in a deploy leaves a series that ends
 without the times, the old one's last value reads as the state now. The store itself repeats a series' last sample for
 five minutes after it ends, so each question is asked twice, the second time with a `lookback_delta` of 150 s, and a
 series ends where that answer ends. One sampled more slowly than that keeps its values. A store that doesn't know the
-parameter answers the same twice, and a series there ends up to five minutes late.
+parameter answers the same twice, and a series there ends up to five minutes late. The evidence pack's tables of a
+metric signal's values are read the same way.
 
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools

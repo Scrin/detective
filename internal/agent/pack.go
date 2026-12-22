@@ -265,7 +265,8 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 	}
 }
 
-// seriesTable renders the signal's series from before it started until it ended or now.
+// seriesTable renders the signal's series from before it started until it ended or now, and says when its values begin
+// or end within that.
 func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Time) string {
 	src := b.Sources.Metrics
 	if s.Source == inventory.SourceLoki {
@@ -285,6 +286,7 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "series", "err", err)
 		return "couldn't read the series: " + err.Error()
 	}
+	dropRepeats(ctx, src, ss, s.Query, from, to, step)
 	// The series are the signal's when they carry all its labels. Log series split by a volatile label are added.
 	sum := map[time.Time]float64{}
 	for _, q := range ss {
@@ -314,7 +316,9 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 		fmt.Fprintf(&rows, "%s  %s%s\n", t.In(b.Location).Format("15:04"), number(sum[t]), mark)
 	}
 	slices.Sort(vals)
-	return fmt.Sprintf("every %s; min %s, median %s, max %s\n%s", step, number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
+	last := from.Add(to.Sub(from) / step * step)
+	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s", step, from.In(b.Location).Format("15:04"), last.In(b.Location).Format("15:04"),
+		cover(times[0], times[len(times)-1], from, last, step, b.Location), number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
 }
 
 // learned describes a learned model's signal's series, each against the range its models saw.
