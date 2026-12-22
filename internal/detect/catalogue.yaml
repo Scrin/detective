@@ -14,10 +14,15 @@
   unit: ratio
   require: scope
 
+# Linux counts ZFS's cache, the ARC, as used memory, though it gives back all above its minimum when programs need it: a
+# host with ZFS would always look nearly full. Hosts without ZFS get MemAvailable as it is.
 - name: node_memory
   description: share of the host's memory in use
   requires: node_memory_MemAvailable_bytes
-  promql: 1 - sum by (<by>) (node_memory_MemAvailable_bytes) / sum by (<by>) (node_memory_MemTotal_bytes)
+  promql: >-
+    1 - sum by (<by>) (node_memory_MemAvailable_bytes
+    + (clamp_min(node_zfs_arc_size - node_zfs_arc_c_min, 0) or node_memory_MemAvailable_bytes * 0))
+    / sum by (<by>) (node_memory_MemTotal_bytes)
   detectors: [deviation, shift, saturation]
   direction: up
   min_delta: 0.1
