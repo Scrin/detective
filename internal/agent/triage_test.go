@@ -620,3 +620,58 @@ func TestQueryMetricsSaysWhereValuesEnd(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// repeating answers like a store that repeats a last sample for five minutes, and less with a shorter lookback: gone
+// failed once and went away, slow is sampled every five minutes, and steady every minute.
+type repeating struct{ failing bool }
+
+func (r repeating) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	return repeating{}.RangeLookback(ctx, q, start, end, step, 5*time.Minute)
+}
+
+func (r repeating) RangeLookback(_ context.Context, _ string, start, end time.Time, step, lookback time.Duration) ([]query.Series, error) {
+	if r.failing {
+		return nil, errors.New("too many requests")
+	}
+	gone := query.Series{Labels: map[string]string{"target": "gone"}}
+	slow := query.Series{Labels: map[string]string{"target": "slow"}}
+	steady := query.Series{Labels: map[string]string{"target": "steady"}}
+	last := end.Add(-4 * time.Minute) // gone's failed scrape
+	for t := start; !t.After(end); t = t.Add(step) {
+		switch age := t.Sub(last); {
+		case age < 0:
+			gone.Points = append(gone.Points, query.Point{T: t, V: 1})
+		case age < lookback:
+			gone.Points = append(gone.Points, query.Point{T: t, V: 0})
+		}
+		if t.Sub(t.Truncate(5*time.Minute)) < lookback {
+			slow.Points = append(slow.Points, query.Point{T: t, V: 1})
+		}
+		steady.Points = append(steady.Points, query.Point{T: t, V: 1})
+	}
+	return []query.Series{gone, slow, steady}, nil
+}
+
+// TestQueryMetricsEndsAtTheLastSample: the minutes a store repeats a last sample for aren't a target failing on, and
+// a series sampled more slowly than the lookback isn't cut or full of holes for it.
+func TestQueryMetricsEndsAtTheLastSample(t *testing.T) {
+	at := now.Add(3 * time.Minute) // slow's last sample is 3 minutes old, more than the lookback
+	call := func(src detect.Source) string {
+		t.Helper()
+		tools := &agent.Tools{Sources: detect.Sources{Metrics: src}, Now: func() time.Time { return at }, Location: time.UTC}
+		got, err := tools.Call(t.Context(), "query_metrics", []byte(`{"query": "up", "hours": 1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	head := "3 series, values every 2m0s from 11:03 to 12:03, v×N for N steps in a row at v"
+	rest := "{target=slow} min 1, median 1, max 1: 1×31\n{target=steady} min 1, median 1, max 1: 1×31\n"
+	if got, want := call(repeating{}), head+", – where a series has none\n"+
+		"{target=gone} min 0, median 1, max 1, no value after 12:01: 1×28 0 0 –\n"+rest; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if got, want := call(repeating{failing: true}), head+"\n{target=gone} min 0, median 1, max 1: 1×28 0×3\n"+rest; got != want {
+		t.Errorf("when the second query fails, got\n%s\nwant the first's answer as it is\n%s", got, want)
+	}
+}

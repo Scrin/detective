@@ -151,6 +151,13 @@ func NewMetrics(api RangeQuerier, concurrency int) *Metrics {
 
 // Range evaluates q at every step from start to end inclusive, in chunks. Series are merged across chunks.
 func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, step time.Duration) ([]Series, error) {
+	return m.RangeLookback(ctx, q, start, end, step, 0)
+}
+
+// RangeLookback is Range with its own lookback: how long the store repeats a series' last sample when no newer one
+// comes, five minutes unless it's told otherwise. 0 leaves it to the store, as does a store that doesn't know the
+// parameter.
+func (m *Metrics) RangeLookback(ctx context.Context, q string, start, end time.Time, step, lookback time.Duration) ([]Series, error) {
 	if step <= 0 {
 		return nil, fmt.Errorf("query: step must be positive, got %s", step)
 	}
@@ -163,8 +170,11 @@ func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, ste
 			chunkEnd = end
 		}
 		r := v1.Range{Start: chunkStart, End: chunkEnd, Step: step}
-		part, err := cached(m.Cache, chunkEnd, func() ([]cachedSeries, error) { return m.chunk(ctx, q, r) },
-			BackendPrometheus, "range", q, r.Start, r.End, r.Step, m.KeepName)
+		key := []any{BackendPrometheus, "range", q, r.Start, r.End, r.Step, m.KeepName}
+		if lookback > 0 {
+			key = append(key, lookback)
+		}
+		part, err := cached(m.Cache, chunkEnd, func() ([]cachedSeries, error) { return m.chunk(ctx, q, r, lookback) }, key...)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +195,8 @@ func (m *Metrics) Range(ctx context.Context, q string, start, end time.Time, ste
 }
 
 // chunk runs one chunk of a range query.
-func (m *Metrics) chunk(ctx context.Context, q string, r v1.Range) ([]cachedSeries, error) {
-	v, err := m.rangeOnce(ctx, q, r)
+func (m *Metrics) chunk(ctx context.Context, q string, r v1.Range, lookback time.Duration) ([]cachedSeries, error) {
+	v, err := m.rangeOnce(ctx, q, r, lookback)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +215,11 @@ func (m *Metrics) chunk(ctx context.Context, q string, r v1.Range) ([]cachedSeri
 	return out, nil
 }
 
-func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Value, error) {
+func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range, lookback time.Duration) (model.Value, error) {
+	var opts []v1.Option
+	if lookback > 0 {
+		opts = append(opts, v1.WithLookbackDelta(lookback))
+	}
 	select {
 	case m.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -214,7 +228,7 @@ func (m *Metrics) rangeOnce(ctx context.Context, q string, r v1.Range) (model.Va
 	defer func() { <-m.sem }()
 	ctx, span := startSpan(ctx, BackendPrometheus, "range", q, r.Start, r.End, r.Step)
 	started := time.Now()
-	v, _, _, err := m.api.QueryRange(ctx, q, r)
+	v, _, _, err := m.api.QueryRange(ctx, q, r, opts...)
 	results := 0
 	if mat, ok := v.(model.Matrix); ok {
 		results = len(mat)

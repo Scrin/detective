@@ -3,10 +3,14 @@ package query_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/api"
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
 
@@ -101,5 +105,43 @@ func TestCatalogue(t *testing.T) {
 	}
 	if _, err := query.NewMetrics(&counting{}, 1).Names(ctx, nil, now, now); err == nil {
 		t.Error("a client that can't list metrics: no error")
+	}
+}
+
+// TestRangeLookback: the lookback reaches the store, a range without one asks for none, and the replay cache keeps
+// their answers apart.
+func TestRangeLookback(t *testing.T) {
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.FormValue("lookback_delta"))
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"n":"%d"},"values":[[1000000,"1"]]}]}}`, len(asked))
+	}))
+	defer srv.Close()
+	client, err := api.NewClient(api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := query.NewMetrics(v1.NewAPI(client), 1)
+	start := time.Unix(1_000_000, 0)
+	if m.Cache, err = query.NewCache(t.TempDir(), srv.URL, start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		plain, err := m.Range(t.Context(), "up", start, start, time.Minute)
+		if err != nil || len(plain) != 1 || plain[0].Labels["n"] != "1" {
+			t.Errorf("without a lookback: %+v, %v; want the first request's answer", plain, err)
+		}
+		short, err := m.RangeLookback(t.Context(), "up", start, start, time.Minute, 150*time.Second)
+		if err != nil || len(short) != 1 || short[0].Labels["n"] != "2" {
+			t.Errorf("with a lookback: %+v, %v; want the second request's answer", short, err)
+		}
+	}
+	if len(asked) != 2 || asked[0] != "" || asked[1] == "" {
+		t.Fatalf("asked with lookbacks %q, want none, then one", asked)
+	}
+	if d, err := model.ParseDuration(asked[1]); err != nil || time.Duration(d) != 150*time.Second {
+		if s, err := strconv.ParseFloat(asked[1], 64); err != nil || s != 150 {
+			t.Errorf("lookback_delta = %q, want 150 s", asked[1])
+		}
 	}
 }

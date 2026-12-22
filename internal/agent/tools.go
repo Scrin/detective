@@ -50,6 +50,15 @@ const (
 	toolMaxAlerts   = 30
 )
 
+// toolLookback is how old a sample may be to count as a series' value now. A store repeats a series' last sample for
+// five minutes; half of that still spans two scrapes a minute apart, or one of a target scraped every two.
+const toolLookback = 150 * time.Second
+
+// lookbackSource is a metrics source that can be asked for values no older than lookback. query.Metrics is one.
+type lookbackSource interface {
+	RangeLookback(ctx context.Context, q string, start, end time.Time, step, lookback time.Duration) ([]query.Series, error)
+}
+
 // Definitions describes the tools the model may call.
 func (t *Tools) Definitions() []llm.Tool {
 	var scopes []string
@@ -157,6 +166,7 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 		}
 		return "no series", nil
 	}
+	t.dropRepeats(ctx, ss, q, start, end, step)
 	sort.Slice(ss, func(i, j int) bool { return peak(ss[i].Points) > peak(ss[j].Points) })
 	total := len(ss)
 	if total > toolMaxSeries {
@@ -187,6 +197,55 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 	b.WriteString("\n")
 	b.WriteString(rows.String())
 	return b.String(), nil
+}
+
+// dropRepeats ends each series of ss, q's answer, at its last real sample, where the store repeated that sample
+// after it: a target that went away while failing would read as failing for minutes more. A second query with a short
+// lookback tells where that is. When it can't be asked, ss stays as it was.
+func (t *Tools) dropRepeats(ctx context.Context, ss []query.Series, q string, start, end time.Time, step time.Duration) {
+	src, ok := t.Sources.Metrics.(lookbackSource)
+	if !ok {
+		return
+	}
+	recent, err := src.RangeLookback(ctx, q, start, end, step, toolLookback)
+	if err != nil {
+		return // the query layer logged and counted it
+	}
+	points, count := map[string][]query.Point{}, map[string]int{}
+	for _, s := range recent {
+		points[fmt.Sprint(s.Labels)] = s.Points
+	}
+	for _, s := range ss {
+		count[fmt.Sprint(s.Labels)]++
+	}
+	for i, s := range ss {
+		// Metrics of different names can have the same labels, and then which of recent's is which isn't known.
+		if k := fmt.Sprint(s.Labels); count[k] == 1 {
+			ss[i].Points = endAtSample(s.Points, points[k])
+		}
+	}
+}
+
+// endAtSample returns ps without the values at its end that aren't in recent, the same series with a short lookback.
+// Values recent hasn't got earlier on mean the series is sampled more slowly than the lookback; then only a longer run
+// of them at the end is dropped, as a shorter one may just be the wait for the next sample.
+func endAtSample(ps, recent []query.Point) []query.Point {
+	has := make(map[int64]bool, len(recent))
+	for _, p := range recent {
+		has[p.T.UnixNano()] = true
+	}
+	last, missing, usual := 0, 0, 0
+	for i, p := range ps {
+		if !has[p.T.UnixNano()] {
+			missing++
+			continue
+		}
+		last, missing, usual = i+1, 0, max(usual, missing)
+	}
+	if last == 0 || missing <= usual {
+		return ps
+	}
+	return ps[:last]
 }
 
 // cover says when a series' values begin or end, when that's not with the range from start to last: when a target
