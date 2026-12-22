@@ -32,7 +32,8 @@ const (
 )
 
 // tracesFormat is the format of the saved patterns, part of their snapshot's fingerprint.
-const tracesFormat = "1"
+// Format 2 keeps the paths in span names, which 1 masked whole.
+const tracesFormat = "2"
 
 // traceState is the trace detector, its counters, and from when it's been off, if it is.
 type traceState struct {
@@ -74,7 +75,6 @@ func (r *Runner) startTraces(ctx context.Context, eps *conn.Endpoints, observe q
 	ts := &traceState{d: d, m: newTraceMetrics(r.reg), fingerprint: tracesFingerprint(q, masks)}
 	r.traces = ts
 	if n, ok := r.restoreTraces(ctx, ts, now); ok {
-		d.Warm(now)
 		r.logs.detect.InfoContext(ctx, "trace patterns restored", "patterns", n)
 		return nil
 	}
@@ -86,7 +86,6 @@ func (r *Runner) startTraces(ctx context.Context, eps *conn.Endpoints, observe q
 		r.logs.detect.WarnContext(ctx, "trace history not read: patterns are learned for a day before any is new", "err", err)
 		return nil
 	}
-	d.Warm(now)
 	_, known := d.Stats()
 	r.logs.detect.InfoContext(ctx, "trace history read", "patterns", known, "duration", time.Since(started).Round(time.Second))
 	return nil

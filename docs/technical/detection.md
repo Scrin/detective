@@ -71,9 +71,11 @@ how much fails; this tells when something fails that didn't before, however litt
   with no error span below them (`{ status = error } !<< { status = error }`), by service and the traces source's
   other entity attributes, span name and status message. One failure marks its callers too; counting only where it
   starts makes it one pattern rather than a chain of parents.
-- **Patterns:** names and messages are reduced as log lines are: numbers, IDs and addresses masked, a URL path's
-  opaque segments too, and what your [`mask_patterns`](configuration.md#redact) match, so an ID doesn't make a new
-  pattern. A pattern is the service and the message, or the span name when the message is empty: one cause on many
+- **Patterns:** names and messages are reduced as log lines are: numbers, IDs and addresses masked, and what your
+  [`mask_patterns`](configuration.md#redact) match, so an ID doesn't make a new pattern. A path in a message, mostly a
+  file's, is masked whole. A path in a span name says which operation failed, so it's kept, but for the IDs, long
+  opaque segments and names of files and hosts in it: `GET /orders/<NUM>/items` and `GET /payments` are two patterns.
+  A pattern is the service and the message, or the span name when the message is empty: one cause on many
   operations, such as a 401 on every endpoint, is one pattern.
 - **A new pattern** makes a `trace` signal, "new error on checkout: `POST /pay` failing with `gateway timeout`",
   with up to three example traces, from the query's exemplars or a search, and is logged at INFO (`trace error new`).
@@ -83,8 +85,10 @@ how much fails; this tells when something fails that didn't before, however litt
   [`detective_trace_patterns_new_total`](metrics.md) measures how many there are; a rule for opening candidates comes
   from what it shows.
 - **What it knows** is kept in the store with the rest of the state, so a restart carries on and the days known may
-  be longer than Tempo keeps traces. A first start reads the days Tempo holds before any pattern is new; if that
-  fails, it learns for a day first. Detective's own service is watched like any other;
+  be longer than Tempo keeps traces. It includes how far the error spans have been read: an evaluation goes on from
+  there, so what failed while Detective restarted, or while Tempo didn't answer, is read afterwards, up to an hour
+  back. A first start reads the days Tempo holds before any pattern is new; if that fails, it learns for a day first,
+  restarts included. Detective's own service is watched like any other;
   [`ignore_services`](configuration.md#detect) leaves one out.
 - **It needs TraceQL metrics** in Tempo (the metrics-generator's local-blocks processor) and its structural
   operators; without them it stays off, and the Status page says so ([compatibility](compatibility.md)).

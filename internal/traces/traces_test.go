@@ -2,6 +2,8 @@ package traces
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -24,15 +26,21 @@ type span struct {
 }
 
 // fakeSource counts its spans as Tempo's TraceQL metrics would: a series by labels, a point a step from start to end,
-// each covering the step that ends at its time.
+// each covering the step that ends at its time, 0 where nothing failed.
 type fakeSource struct {
 	spans    []span
 	searches int
 	queries  []string
+	ranges   [][2]time.Time
+	fail     bool
 }
 
 func (f *fakeSource) Metrics(_ context.Context, q string, start, end time.Time, step time.Duration) ([]query.TraceSeries, error) {
 	f.queries = append(f.queries, q)
+	f.ranges = append(f.ranges, [2]time.Time{start, end})
+	if f.fail {
+		return nil, errors.New("connection refused")
+	}
 	by := map[string]*query.TraceSeries{}
 	var keys []string
 	for _, s := range f.spans {
@@ -48,10 +56,17 @@ func (f *fakeSource) Metrics(_ context.Context, q string, start, end time.Time, 
 		ts := by[k]
 		if ts == nil {
 			ts = &query.TraceSeries{Labels: labels}
+			for t := start.Add(step - 1).Truncate(step); !t.After(end); t = t.Add(step) {
+				ts.Points = append(ts.Points, query.Point{T: t})
+			}
 			by[k] = ts
 			keys = append(keys, k)
 		}
-		ts.Points = append(ts.Points, query.Point{T: at, V: s.n})
+		for i := range ts.Points {
+			if ts.Points[i].T.Equal(at) {
+				ts.Points[i].V += s.n
+			}
+		}
 		if s.trace != "" {
 			ts.TraceIDs = append(ts.TraceIDs, s.trace)
 		}
@@ -138,6 +153,179 @@ func TestNewPattern(t *testing.T) {
 	st, known := d.Stats()
 	if st.New != 1 || known != 2 {
 		t.Errorf("stats %+v, %d known", st, known)
+	}
+}
+
+// TestEveryStepReadOnce: the live loop's windows are a few milliseconds more or less than a step, as its clock is read
+// when it wakes. Every step is still read, once: one pattern a minute makes a signal each, and a pattern failing all
+// along counts each span once.
+func TestEveryStepReadOnce(t *testing.T) {
+	src := &fakeSource{}
+	for m := range 30 {
+		at := t0.Add(time.Duration(m)*time.Minute + 20*time.Second)
+		src.spans = append(src.spans,
+			span{at: at, service: "checkout", name: "POST /pay", message: "timeout", n: 2},
+			span{at: at, service: "batch", name: "run", message: "job " + string(rune('a'+m%26)) + strings.Repeat("x", m/26+1) + " failed", n: 1})
+	}
+	d := detector(t, src, Options{})
+	d.Warm(t0)
+	var opened []string
+	jitter := []time.Duration{3, 1, 7, 0, 2, 9, 1} // milliseconds after the minute each evaluation ends
+	from := t0.Add(5 * time.Millisecond)
+	for m := range 30 {
+		to := t0.Add(time.Duration(m+1)*time.Minute + jitter[m%len(jitter)]*time.Millisecond)
+		for _, s := range d.Evaluate(context.Background(), from, to).Opened {
+			opened = append(opened, s.ID)
+		}
+		from = to
+	}
+	if len(opened) != 31 {
+		t.Errorf("%d signals from 30 minutes with a new pattern each and one throughout; want 31", len(opened))
+	}
+	if len(src.ranges) != 30 {
+		t.Errorf("%d reads in 30 evaluations, want one each", len(src.ranges))
+	}
+	for _, s := range d.Active() {
+		if s.Labels["service.name"] == "checkout" && s.Value != 60 {
+			t.Errorf("checkout's pattern counted %v spans, want its 60, each once", s.Value)
+		}
+	}
+}
+
+// TestReadsAgainAfterFailure: what couldn't be read while the backend was away is read once it's back, up to catchUp;
+// a signal isn't ended meanwhile, as nobody knows whether its pattern went quiet.
+func TestReadsAgainAfterFailure(t *testing.T) {
+	src := &fakeSource{spans: []span{
+		{at: t0.Add(2 * time.Minute), service: "api", name: "GET /x", message: "boom", n: 1},
+		{at: t0.Add(20 * time.Minute), service: "api", name: "GET /x", message: "disk full", n: 1},
+	}}
+	d := detector(t, src, Options{CloseAfter: 10 * time.Minute})
+	d.Warm(t0)
+	if opened := run(d, t0, t0.Add(5*time.Minute)); len(opened) != 1 {
+		t.Fatalf("opened %q before the outage, want boom's", opened)
+	}
+	src.fail = true
+	for m := 5; m < 40; m++ {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		if r := d.Evaluate(context.Background(), at, at.Add(time.Minute)); len(r.Errors) != 1 || len(r.Closed) != 0 {
+			t.Fatalf("minute %d of the outage: errors %v, closed %+v; want the failure, and the signal kept", m, r.Errors, r.Closed)
+		}
+	}
+	src.fail = false
+	at := t0.Add(40 * time.Minute)
+	r := d.Evaluate(context.Background(), at, at.Add(time.Minute))
+	if len(r.Opened) != 1 || r.Opened[0].Labels["status_message"] != "disk full" || !r.Opened[0].Start.Equal(t0.Add(20*time.Minute)) {
+		t.Errorf("opened %+v after the outage; want the pattern that appeared during it, from when it did", r.Opened)
+	}
+	if last := src.ranges[len(src.ranges)-1]; !last[0].Equal(t0.Add(5 * time.Minute)) {
+		t.Errorf("the read after the outage starts at %s, want where the last good one ended", last[0])
+	}
+
+	// An outage longer than catchUp is read back only that far.
+	at = t0.Add(5 * time.Hour)
+	d.Evaluate(context.Background(), at, at.Add(time.Minute))
+	if last := src.ranges[len(src.ranges)-1]; !last[0].Equal(at.Add(-catchUp)) {
+		t.Errorf("after hours without a read it starts at %s, want %s before", last[0], catchUp)
+	}
+}
+
+// TestRestartReadsTheGap: a run goes on where the last one read to, so a pattern that appeared while Detective
+// restarted is raised, though the first evaluation's window starts after it.
+func TestRestartReadsTheGap(t *testing.T) {
+	src := &fakeSource{spans: []span{
+		{at: t0.Add(1 * time.Minute), service: "api", name: "GET /x", message: "boom", n: 1},
+		{at: t0.Add(6 * time.Minute), service: "api", name: "GET /x", message: "disk full", n: 1},
+	}}
+	before := detector(t, src, Options{})
+	before.Warm(t0)
+	run(before, t0, t0.Add(5*time.Minute))
+	after := detector(t, src, Options{})
+	after.Restore(before.State(), t0.Add(9*time.Minute))
+	opened := run(after, t0.Add(8*time.Minute), t0.Add(10*time.Minute))
+	if len(opened) != 1 || after.Active()[0].Labels["status_message"] != "disk full" {
+		t.Errorf("opened %q after a restart; want only the pattern that appeared during it", opened)
+	}
+}
+
+// TestRestartWhileLearning: a first start that couldn't read the history learns for a while; a restart meanwhile
+// doesn't cut that short, as most of what fails all along isn't known yet.
+func TestRestartWhileLearning(t *testing.T) {
+	src := &fakeSource{spans: []span{
+		{at: t0.Add(1 * time.Minute), service: "api", name: "GET /x", message: "boom", n: 1},
+		{at: t0.Add(12 * time.Minute), service: "api", name: "GET /x", message: "timeout", n: 1},
+		{at: t0.Add(32 * time.Minute), service: "api", name: "GET /x", message: "disk full", n: 1},
+	}}
+	before := detector(t, src, Options{})
+	before.Warm(t0.Add(30 * time.Minute))
+	run(before, t0, t0.Add(5*time.Minute))
+	data, err := json.Marshal(before.State())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	after := detector(t, src, Options{})
+	after.Restore(st, t0.Add(8*time.Minute))
+	opened := run(after, t0.Add(8*time.Minute), t0.Add(40*time.Minute))
+	if len(opened) != 1 || after.Active()[0].Labels["status_message"] != "disk full" {
+		t.Errorf("opened %q; want only the pattern first seen once it had learned", opened)
+	}
+	if _, err := json.Marshal(detector(t, src, Options{}).State()); err != nil {
+		t.Errorf("the state of a detector that hasn't started can't be saved: %v", err)
+	}
+}
+
+// TestLearnsToTheMinute: a first start learns up to where its evaluations begin, the hour under way included, so what
+// failed ten minutes before isn't new.
+func TestLearnsToTheMinute(t *testing.T) {
+	start := t0.Add(26*time.Minute + 42*time.Second)
+	src := &fakeSource{spans: []span{
+		{at: t0.Add(16 * time.Minute), service: "api", name: "GET /x", message: "boom", n: 1},
+		{at: t0.Add(28 * time.Minute), service: "api", name: "GET /x", message: "boom", n: 1},
+		{at: t0.Add(29 * time.Minute), service: "api", name: "GET /x", message: "disk full", n: 1},
+	}}
+	d := detector(t, src, Options{})
+	if err := d.Learn(context.Background(), start.Add(-7*24*time.Hour), start); err != nil {
+		t.Fatal(err)
+	}
+	opened := run(d, start, start.Add(5*time.Minute))
+	if len(opened) != 1 || d.Active()[0].Labels["status_message"] != "disk full" {
+		t.Errorf("opened %q; want only the pattern first seen after the start", opened)
+	}
+}
+
+// TestPathsKeptApart: a request's path says which operation failed, so two paths of a host are two patterns, while
+// the IDs and the names of files and hosts in a path aren't; a file's path in a message is masked whole.
+func TestPathsKeptApart(t *testing.T) {
+	d := detector(t, &fakeSource{}, Options{})
+	key := func(name, msg string) string {
+		return d.patternOf(map[string]string{"resource.service.name": "proxy", "name": name, "statusMessage": msg}).key
+	}
+	if key("GET shop.example.com/api/v1/orders", "") == key("GET shop.example.com/api/v1/payments/refund", "") {
+		t.Error("two paths of a host are one pattern")
+	}
+	if key("GET shop.example.com/api/v1/orders/12345/items", "") != key("GET shop.example.com/api/v1/orders/67890/items", "") {
+		t.Error("two orders' paths are two patterns")
+	}
+	if key("GET cdn.example.com/media/v1/shop.example.org/thumbnail", "") != key("GET cdn.example.com/media/v1/files.example.net/thumbnail", "") {
+		t.Error("one route with two hosts' names in its path is two patterns")
+	}
+	for name, want := range map[string]string{
+		"GET /assets/js/app.js":                       "GET /assets/js/<NAME>",
+		"GET /files/a.txt/b.txt/c.txt":                "GET /files/<NAME>/<NAME>/<NAME>",
+		"GET shop.example.com/.well-known/openid":     "GET shop.example.com/.well-known/openid",
+		"GET shop.example.com/robots.txt":             "GET shop.example.com/robots.txt",
+		"chat example/model-large":                    "chat example/model-large",
+		"PATCH shop.example.com/api/v1/orders/123456": "PATCH shop.example.com/api/v1/orders/<NUM>",
+	} {
+		if got := d.reduceName(name); got != want {
+			t.Errorf("%q reduces to %q, want %q", name, got, want)
+		}
+	}
+	if key("GET /a", "open /var/lib/shop/one.db: no such file") != key("GET /a", "open /srv/data/two.db: no such file") {
+		t.Error("two files' paths in a message are two patterns")
 	}
 }
 

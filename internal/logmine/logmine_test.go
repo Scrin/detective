@@ -181,3 +181,13 @@ func TestFault(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskInPaths(t *testing.T) {
+	const in = "GET /api/v1/orders/12345 from 192.0.2.7:4100"
+	if got, want := logmine.Mask(in), "GET <PATH> from <IP>"; got != want {
+		t.Errorf("Mask: %q, want %q", got, want)
+	}
+	if got, want := logmine.MaskInPaths(in), "GET /api/v1/orders/<NUM> from <IP>"; got != want {
+		t.Errorf("MaskInPaths: %q, want %q", got, want)
+	}
+}

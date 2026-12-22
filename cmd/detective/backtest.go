@@ -168,7 +168,6 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		} else {
 			_, known := tr.Stats()
 			fmt.Fprintf(os.Stderr, "  %d patterns\n", known)
-			tr.Warm(from)
 		}
 	}
 

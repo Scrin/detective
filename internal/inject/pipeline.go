@@ -89,7 +89,6 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 		if err := tr.Learn(ctx, from.Add(-7*24*time.Hour), from); err != nil {
 			return Outcome{}, err
 		}
-		tr.Warm(from)
 	}
 	var replay *alerts.Replay
 	if len(w.Alerts) > 0 {

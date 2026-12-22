@@ -66,7 +66,9 @@ type Detector struct {
 	// open are the signals open now, by pattern key.
 	open map[string]*openSignal
 	// warm is the first time a new pattern raises a signal: before, patterns are only learned.
-	warm  time.Time
+	warm time.Time
+	// read is how far the error spans have been read, the end of a step: the next evaluation goes on from there.
+	read  time.Time
 	stats Stats
 	// days is KnownDays, as days are numbered.
 	days int32
@@ -98,6 +100,12 @@ const (
 	maxSearches = 5
 )
 
+// catchUp is how far back an evaluation reads what earlier ones couldn't, after reads that failed or a restart.
+const catchUp = time.Hour
+
+// never is the warm of a detector that hasn't been told when it may raise signals.
+var never = time.Unix(1<<40, 0)
+
 // New returns a detector, which learns until Warm says from when it may raise signals.
 func New(o Options) (*Detector, error) {
 	if o.Step <= 0 {
@@ -105,7 +113,7 @@ func New(o Options) (*Detector, error) {
 	}
 	o.KnownDays = min(cmp.Or(o.KnownDays, 7), 3650)
 	o.CloseAfter = cmp.Or(o.CloseAfter, 30*time.Minute)
-	d := &Detector{o: o, known: map[string]int32{}, open: map[string]*openSignal{}, warm: time.Unix(1<<40, 0)}
+	d := &Detector{o: o, known: map[string]int32{}, open: map[string]*openSignal{}, warm: never}
 	d.days = int32(o.KnownDays) //nolint:gosec // at most 3650
 	names := make([]string, 0, len(o.Masks))
 	for n := range o.Masks {
@@ -137,33 +145,46 @@ func Query(m inventory.Mapping) string {
 	return "{ status = error } !<< { status = error } | count_over_time() by (" + strings.Join(by, ", ") + ")"
 }
 
-// Warm sets from when new patterns raise signals; before it, they're only learned.
+// Warm sets from when new patterns raise signals; before it, they're only learned. Learn and Restore set it to where
+// the evaluations go on from.
 func (d *Detector) Warm(t time.Time) { d.warm = t }
 
-// Learn reads from to to and learns the patterns seen, raising nothing: what a first start does with the history
-// the backend holds, a day at a time, an hour a count.
+// Learn reads from to to and learns the patterns seen, raising nothing: what a first start does with the history the
+// backend holds. Whole hours are read a day at a time, an hour a count, and the hour under way at the step, so
+// evaluations go on from to with nothing left out between.
 func (d *Detector) Learn(ctx context.Context, from, to time.Time) error {
-	for day := from; day.Before(to); day = day.Add(24 * time.Hour) {
-		end := day.Add(24 * time.Hour)
-		if end.After(to) {
-			end = to
+	hour, end := to.Truncate(time.Hour), to.Truncate(d.o.Step)
+	for start := from.Truncate(time.Hour); start.Before(hour); start = start.Add(24 * time.Hour) {
+		dayEnd := start.Add(24 * time.Hour)
+		if dayEnd.After(hour) {
+			dayEnd = hour
 		}
-		if end.Sub(day) < time.Hour {
-			break
-		}
-		series, err := d.o.Source.Metrics(ctx, d.query, day, end, time.Hour)
-		if err != nil {
+		if err := d.learn(ctx, start, dayEnd, time.Hour); err != nil {
 			return err
 		}
-		for _, s := range series {
-			p := d.patternOf(s.Labels)
-			if p.ignored {
-				continue
-			}
-			for _, pt := range s.Points {
-				if pt.V > 0 && pt.T.After(day) && !pt.T.After(end) {
-					d.see(p.key, pt.T.Add(-time.Hour))
-				}
+	}
+	if end.After(hour) {
+		if err := d.learn(ctx, hour, end, d.o.Step); err != nil {
+			return err
+		}
+	}
+	d.read, d.warm = end, end
+	return nil
+}
+
+func (d *Detector) learn(ctx context.Context, start, end time.Time, step time.Duration) error {
+	series, err := d.o.Source.Metrics(ctx, d.query, start, end, step)
+	if err != nil {
+		return err
+	}
+	for _, s := range series {
+		p := d.patternOf(s.Labels)
+		if p.ignored {
+			continue
+		}
+		for _, pt := range s.Points {
+			if pt.V > 0 {
+				d.see(p.key, pt.T.Add(-step))
 			}
 		}
 	}
@@ -176,21 +197,33 @@ type Result struct {
 	Errors         []error
 }
 
-// Evaluate reads the error spans of the steps that end after from, up to to, and returns the signals that opened, as
-// new patterns appeared, and those that closed, their patterns quiet for CloseAfter. Tempo's count at a time covers
-// the step that ends then; it needs a range longer than a moment, so the query starts at from, and its first count,
-// the step before from, which the evaluation before read, is left out. A count is dated to its step's start, when
-// the errors were.
+// Evaluate reads the error spans of the whole steps up to to that no evaluation has read, and returns the signals that
+// opened, as new patterns appeared, and those that closed, their patterns quiet for CloseAfter.
+//
+// The live loop's windows are some milliseconds more or less than a step, and a read can fail, so the detector goes
+// on from where it last read to rather than from from, which is where only the first evaluation starts; it goes back
+// catchUp at most. Tempo's count at a time covers the step that ends then, and it needs a range longer than a moment,
+// so the first count of an answer is the step before, already read, and is left out. A count is dated to its step's
+// start, when the errors were.
 func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 	var res Result
-	if to.Sub(from) < d.o.Step {
-		return res
+	start, end := from.Truncate(d.o.Step), to.Truncate(d.o.Step)
+	if !d.read.IsZero() {
+		if oldest := start.Add(-catchUp); d.read.Before(oldest) {
+			start = oldest
+		} else {
+			start = d.read
+		}
 	}
-	series, err := d.o.Source.Metrics(ctx, d.query, from, to, d.o.Step)
-	if err != nil {
-		d.stats.Failed++
-		res.Errors = append(res.Errors, &detect.ReadError{Part: "traces", Err: err})
-		return res
+	var series []query.TraceSeries
+	if end.After(start) {
+		var err error
+		if series, err = d.o.Source.Metrics(ctx, d.query, start, end, d.o.Step); err != nil {
+			d.stats.Failed++
+			res.Errors = append(res.Errors, &detect.ReadError{Part: "traces", Err: err})
+			return res
+		}
+		d.read = end
 	}
 	type hit struct {
 		t      time.Time
@@ -203,15 +236,13 @@ func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 	for _, s := range series {
 		p := d.patternOf(s.Labels)
 		ent := d.o.Mapping.Resolve(inventory.SourceTraces, attributes(s.Labels))
-		for i, pt := range s.Points {
-			if pt.V <= 0 || !pt.T.After(from) || pt.T.After(to) {
+		examples := s.TraceIDs // go with the series' first count
+		for _, pt := range s.Points {
+			if pt.V <= 0 || !pt.T.After(start) || pt.T.After(end) {
 				continue
 			}
-			h := hit{t: pt.T.Add(-d.o.Step), n: pt.V, p: p, ent: ent}
-			if i == 0 {
-				h.traces = s.TraceIDs
-			}
-			hits = append(hits, h)
+			hits = append(hits, hit{t: pt.T.Add(-d.o.Step), n: pt.V, p: p, ent: ent, traces: examples})
+			examples = nil
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].t.Before(hits[j].t) })
@@ -274,22 +305,37 @@ func (d *Detector) Active() []detect.Signal {
 // Stats returns what the detector did since the start, and the patterns known now.
 func (d *Detector) Stats() (Stats, int) { return d.stats, len(d.known) }
 
-// State is what the detector keeps between runs: the day each pattern was last seen, by key.
+// State is what the detector keeps between runs: the day each pattern was last seen, by key, how far it had read, and
+// from when it raises signals, while it's still only learning.
 type State struct {
 	Known map[string]int32 `json:"known"`
+	Read  time.Time        `json:"read,omitzero"`
+	Warm  time.Time        `json:"warm,omitzero"`
 }
 
 // State returns what the detector keeps between runs.
 func (d *Detector) State() State {
-	s := State{Known: make(map[string]int32, len(d.known))}
+	s := State{Known: make(map[string]int32, len(d.known)), Read: d.read}
 	for k, v := range d.known {
 		s.Known[k] = v
+	}
+	if d.warm.After(d.read) && !d.warm.Equal(never) {
+		s.Warm = d.warm
 	}
 	return s
 }
 
-// Restore puts back what an earlier run knew, before the first evaluation, leaving out what's past the days known.
+// Restore puts back what an earlier run knew, before the first evaluation, leaving out what's past the days known. The
+// evaluations go on from where that run had read to, so what failed first while Detective restarted is new; a run that
+// was still learning goes on learning until it would have.
 func (d *Detector) Restore(s State, now time.Time) {
+	if !s.Read.After(now) {
+		d.read = s.Read.Truncate(d.o.Step)
+	}
+	d.warm = d.read
+	if s.Warm.After(d.warm) {
+		d.warm = s.Warm
+	}
 	for k, v := range s.Known {
 		if dayOf(now)-v <= d.days {
 			d.known[k] = max(d.known[k], v)
@@ -380,7 +426,7 @@ func (d *Detector) patternOf(labels map[string]string) pattern {
 	service := labels["resource.service.name"]
 	rawName := cmp.Or(labels["name"], labels["span:name"])
 	rawMessage := cmp.Or(labels["statusMessage"], labels["span:statusMessage"])
-	p := pattern{service: service, name: d.reduce(rawName), message: d.reduce(rawMessage)}
+	p := pattern{service: service, name: d.reduceName(rawName), message: d.reduceMessage(rawMessage)}
 	p.ignored = slices.Contains(d.o.Ignore, service)
 	key := service + "\x00m\x00" + p.message
 	if p.message == "" {
@@ -394,16 +440,35 @@ func (d *Detector) patternOf(labels map[string]string) pattern {
 	return p
 }
 
-// pathIDRE finds a URL path's opaque segments, such as tokens and long IDs, which logmine's masks leave.
-var pathIDRE = regexp.MustCompile(`/[A-Za-z0-9_\-.~%]{20,}(/|$)`)
+// pathIDRE finds a URL path's opaque segments, such as tokens and long IDs, which logmine's masks leave; pathNameRE, a
+// file's or host's name in a path, after its first segment.
+var (
+	pathIDRE   = regexp.MustCompile(`/[A-Za-z0-9_\-.~%]{20,}(/|$)`)
+	pathNameRE = regexp.MustCompile(`(/[^/\s]+)/[^/.\s][^/\s]*\.[^/\s]*`)
+)
 
-// reduce masks what varies in a name or message: the masks of your own first, then logmine's, then a path's opaque
-// segments.
-func (d *Detector) reduce(s string) string {
+// reduceMessage masks what varies in a status message: the masks of your own first, then logmine's, a path whole, as
+// it's mostly a file's, then a path's opaque segments.
+func (d *Detector) reduceMessage(s string) string { return maskPathIDs(logmine.Mask(d.maskOwn(s))) }
+
+// reduceName masks what varies in a span name. Its path says which operation failed, so it's kept but for what varies
+// in it: IDs, and the names of files and hosts.
+func (d *Detector) reduceName(s string) string {
+	s = maskPathIDs(logmine.MaskInPaths(d.maskOwn(s)))
+	for range 3 { // a match takes the segment before, so a pass can leave the name after another
+		s = pathNameRE.ReplaceAllString(s, "$1/<NAME>")
+	}
+	return s
+}
+
+func (d *Detector) maskOwn(s string) string {
 	for _, m := range d.masks {
 		s = m.re.ReplaceAllString(s, "<"+m.name+">")
 	}
-	s = logmine.Mask(s)
+	return s
+}
+
+func maskPathIDs(s string) string {
 	for range 3 { // adjacent segments share a slash, so a pass takes every other one
 		s = pathIDRE.ReplaceAllString(s, "/<ID>$1")
 	}

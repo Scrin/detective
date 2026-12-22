@@ -31,6 +31,9 @@ var (
 	levelKeys   = []string{"level", "lvl", "severity", "loglevel", "log.level", "LEVEL", "Level", "levelname"}
 )
 
+// pathMask stands for a path of two segments or more.
+const pathMask = "<PATH>"
+
 // masks replace variable parts of a message with a placeholder. Order matters: longer patterns go first.
 var masks = []struct {
 	re   *regexp.Regexp
@@ -44,7 +47,7 @@ var masks = []struct {
 	{regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}(:\d+)?\b`), "<IP>"},
 	{regexp.MustCompile(`(?i)\b([0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b`), "<IP>"},
 	{regexp.MustCompile(`(?i)\b(0x)?[0-9a-f]*[0-9][0-9a-f]*[a-f][0-9a-f]*\b|\b(0x)?[0-9a-f]*[a-f][0-9a-f]*[0-9][0-9a-f]*\b`), "<HEX>"},
-	{regexp.MustCompile(`(/[\w.-]+){2,}`), "<PATH>"},
+	{regexp.MustCompile(`(/[\w.-]+){2,}`), pathMask},
 	{regexp.MustCompile(`[-+]?\b\d+(\.\d+)?(ms|s|m|h|µs|us|ns|[kKMGT]i?B|%)?\b`), "<NUM>"},
 }
 
@@ -68,9 +71,18 @@ func Prepare(raw string) Line {
 	return Line{Message: Mask(msg), Level: level}
 }
 
-// Mask replaces numbers, IDs, addresses and the like with placeholders.
-func Mask(s string) string {
+// Mask replaces numbers, IDs, addresses, paths and the like with placeholders.
+func Mask(s string) string { return mask(s, false) }
+
+// MaskInPaths is Mask, but keeps a path's segments, masking only what varies in them: for text whose path says what
+// it's about, such as a request's route, rather than which file.
+func MaskInPaths(s string) string { return mask(s, true) }
+
+func mask(s string, keepPaths bool) string {
 	for _, m := range masks {
+		if keepPaths && m.with == pathMask {
+			continue
+		}
 		if m.with == "<HEX>" {
 			s = m.re.ReplaceAllStringFunc(s, func(tok string) string {
 				if len(strings.TrimPrefix(tok, "0x")) < hexMin {
