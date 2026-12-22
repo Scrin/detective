@@ -33,10 +33,12 @@ The [configuration reference](configuration.md#custom_signals) lists the detecto
   that lasts six hours is taken as the series' new level, and reported again once twice as far past the usual range as
   it went on average, such as a leak that keeps growing.
 - **Saturation:** the value is forecast to reach its `limit` within `detect.horizon`, by a line fitted over the last 6
-  or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught. Its signal stays open
-  while the value is at `limit` (within 1%), though no longer rising; a value already at `limit` and flat opens none,
-  as a volume kept full on purpose isn't filling. A forecast to full within `detect.critical_within` is critical on its
-  own evidence.
+  or 24 hours; or within the hour, by a line over the last hour, so a fill in minutes is caught. It must still be
+  rising: over the last quarter of that time at half the line's pace or more, unless it's at `limit` already. A single
+  jump, such as a deploy's images, fits a line half a window later, but isn't a fill; the price is that a disk filling
+  in a few big jumps hours apart is seen later, or only once it's full. Its signal stays open while the value is at
+  `limit` (within 1%), though no longer rising; a value already at `limit` and flat opens none, as a volume kept full
+  on purpose isn't filling. A forecast to full within `detect.critical_within` is critical on its own evidence.
 - **Restart:** something restarted 3 times within 30 minutes, a crash loop; a single restart is recorded as a change.
 - **Version and reload** record changes rather than raising signals.
 - **Health:** the query itself says what's wrong, and any value it gives counts. `scrape_failing` leaves out samples

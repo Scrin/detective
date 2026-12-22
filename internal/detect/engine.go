@@ -271,6 +271,7 @@ const (
 	HeldTooSmall     = "too_small"     // the change is below min_delta or min_relative
 	HeldUsualPattern = "usual_pattern" // shift: the new level is within the usual daily pattern
 	HeldInconsistent = "inconsistent"  // shift: the last half hour wasn't consistently past the old level
+	HeldLevelled     = "levelled_off"  // saturation: the value would reach its limit in time, but has stopped rising
 )
 
 // What happens to the series a signal watches.

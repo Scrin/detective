@@ -287,7 +287,7 @@ template, but Ansible and Helm would take them for their own.
 |---|---|---|
 | `deviation` | the value is far outside its usual range at this time of day; a lasting level is reported once, and again only if it keeps growing ([how](detection.md#the-detectors)) | |
 | `shift` | the value moved to a new level and stayed there | |
-| `saturation` | the value is forecast to reach `limit` within `detect.horizon`; it stays open while the value is at `limit` ([how](detection.md#the-detectors)) | `limit` |
+| `saturation` | the value is still rising and forecast to reach `limit` within `detect.horizon`; it stays open while the value is at `limit` ([how](detection.md#the-detectors)) | `limit` |
 | `absence` | a series that reported steadily for a day stops | |
 | `restart` | something restarted 3 times within 30 minutes: a crash loop. A single restart is recorded as a change, which triage sees next to the candidates after it | `restart` |
 | `health` | the value is at least `min_delta`, for counters of errors, drops and failures | |

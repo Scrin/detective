@@ -129,6 +129,7 @@ type shiftState struct {
 type forecastState struct {
 	ok           bool
 	holds, stays bool
+	levelled     bool // it would hold, but the value has stopped rising
 	eta          time.Duration
 	current      float64
 	perHour      float64
@@ -280,8 +281,8 @@ func (w *watch) nearMiss(ctx context.Context, s *series, det string, t time.Time
 }
 
 // heldBack says why a series that crossed a detector's threshold doesn't hold, as one of the Held constants and in
-// words, or "" twice when it didn't cross it. It mirrors deviation's and shift's conditions, for metrics and the log
-// only.
+// words, or "" twice when it didn't cross it. It mirrors deviation's, shift's and saturation's conditions, for metrics
+// and the log only.
 func (w *watch) heldBack(s *series, det string, x float64, at time.Time) (reason, why string) {
 	t := w.set.Threshold
 	switch det {
@@ -317,6 +318,10 @@ func (w *watch) heldBack(s *series, det string, x float64, at time.Time) (reason
 		}
 		if !w.bigEnough(st.recent, st.ref, 1) {
 			return HeldTooSmall, fmt.Sprintf("the change from %s is below min_delta %g or min_relative %g", formatValue(w.sig.Unit, st.ref), w.sig.MinDelta, w.sig.MinRelative)
+		}
+	case config.DetectorSaturation:
+		if s.forecast.levelled {
+			return HeldLevelled, "the line through its values reaches the limit in time, but they've stopped rising along it"
 		}
 	}
 	return "", ""
@@ -545,8 +550,13 @@ var forecastWindows = []struct{ span, reach time.Duration }{
 	{24 * time.Hour, 0},
 }
 
+// stillRising is the share of a line's slope that the last quarter of its window must still have for the line to be a
+// trend. A value that jumped once and then stayed fits a line well enough (an R2 of 0.75) when the jump is halfway
+// through the window, half a window after it.
+const stillRising = 0.5
+
 func (w *watch) forecastAt(s *series, t time.Time) forecastState {
-	best := forecastState{}
+	best, levelled := forecastState{}, false
 	for _, fw := range forecastWindows {
 		win := fw.span
 		from := t.Add(-win)
@@ -574,17 +584,24 @@ func (w *watch) forecastAt(s *series, t time.Time) forecastState {
 		}
 		eta := time.Duration(hours * float64(time.Hour))
 		f := forecastState{ok: true, holds: eta <= reach, stays: true, eta: eta, current: cur, perHour: fit.Slope, window: win}
+		late := len(xs) - min(len(xs), max(3, len(xs)/4))
+		full := cur >= w.sig.Limit*(1-fullMargin) // a jump to full is no less a problem for having ended
+		if f.holds && !full && stats.LinearFit(xs[late:], ys[late:]).Slope < stillRising*fit.Slope {
+			f.holds, levelled = false, true
+		}
 		// A window that holds a signal wins over one that only keeps it open; then the soonest fill.
 		if !best.ok || f.holds && !best.holds || f.holds == best.holds && f.eta < best.eta {
 			best = f
 		}
 	}
+	best.levelled = levelled && !best.holds
 	return best
 }
 
-// saturation: at the current trend, the value reaches its limit within the horizon. A signal open stays open while
-// the value is at its limit, within fullMargin of it, though a full value no longer rises: being full is no reason
-// to end. A value at its limit without a trend opens nothing, as a volume kept full on purpose isn't filling.
+// saturation: at the current trend, the value reaches its limit within the horizon. A signal opens only while the value
+// is still rising, or has reached its limit. One open stays open while the line still fits, or while the value is at
+// its limit, within fullMargin of it, though a full value no longer rises: being full is no reason to end. A value at
+// its limit without a trend opens nothing, as a volume kept full on purpose isn't filling.
 func (w *watch) saturation(s *series, x float64) (holds, stays bool, update func(*Signal)) {
 	f := s.forecast
 	full := !math.IsNaN(x) && w.sig.Limit > 0 && x >= w.sig.Limit*(1-fullMargin)

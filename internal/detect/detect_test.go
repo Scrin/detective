@@ -482,6 +482,37 @@ func TestFastFill(t *testing.T) {
 	}
 }
 
+// TestJumpIsNotAFill: a disk that jumped once, as when a deploy pulls images, and then stayed isn't filling, though a
+// line fits it half a window later; that's a near miss. One that jumped to full is a problem all the same, and one
+// that fills in steps is still filling.
+func TestJumpIsNotAFill(t *testing.T) {
+	jump := day.Add(6 * time.Hour)
+	mount := func(name string, f func(hours float64) float64) gen {
+		return gen{labels: map[string]string{"host": "a", "mountpoint": name}, f: func(t time.Time) (float64, bool) {
+			return math.Min(0.41+f(math.Max(t.Sub(jump).Hours(), 0)), 1), true
+		}}
+	}
+	src := synth{"disk": {
+		mount("/images", func(h float64) float64 { return 0.16 * math.Min(h/0.4, 1) }),
+		mount("/full", func(h float64) float64 { return 0.6 * math.Min(h/0.1, 1) }),
+		mount("/steps", func(h float64) float64 { return 0.05 * math.Floor(h) }),
+	}}
+	sig := signal("disk", config.DetectorSaturation)
+	sig.Keep = []string{"mountpoint"}
+	sig.Unit = "ratio"
+	res, _ := run(t, src, []config.Signal{sig}, day, day.Add(20*time.Hour))
+	opened := map[string]int{}
+	for _, s := range res.Opened {
+		opened[s.Labels["mountpoint"]]++
+	}
+	if opened["/images"] != 0 || opened["/full"] != 1 || opened["/steps"] != 1 {
+		t.Errorf("opened %v, want one for /full and /steps and none for /images: %+v", opened, res.Opened)
+	}
+	if !slices.Contains(res.HeldBack, detect.NearMiss{Detector: config.DetectorSaturation, Reason: detect.HeldLevelled}) {
+		t.Errorf("held back %+v, want the jump held back as levelled off", res.HeldBack)
+	}
+}
+
 // TestFullDiskStaysSignalled: a disk that fills in about an hour and stays full keeps one signal open, critical and
 // saying it's full, until it's freed; it isn't ended once full and flat, when no line rises any more. A disk already
 // full and flat opens nothing.

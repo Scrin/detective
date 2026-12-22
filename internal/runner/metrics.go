@@ -272,7 +272,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		signalsClosed: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "detective_signals_closed_total", Help: "Signals that ended, by detector."}, []string{"detector"}),
 		heldBack: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_signals_held_back_total",
-			Help: "Near misses: series past a detector's threshold whose condition didn't hold, by detector and reason: settled, too_small, usual_pattern or inconsistent.",
+			Help: "Near misses: series past a detector's threshold whose condition didn't hold, by detector and reason: settled, lasting, too_small, usual_pattern, inconsistent or levelled_off.",
 		}, []string{"detector", "reason"}),
 		signalSeries: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "detective_signal_series", Help: "Series each signal watched at the last evaluation."}, []string{"signal"}),
 		signalSeconds: prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -481,6 +481,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.signalsClosed, detectors)
 	zeroCounters(m.heldBack, []string{"deviation"}, []string{detect.HeldSettled, detect.HeldLasting, detect.HeldTooSmall})
 	zeroCounters(m.heldBack, []string{"shift"}, []string{detect.HeldTooSmall, detect.HeldUsualPattern, detect.HeldInconsistent})
+	zeroCounters(m.heldBack, []string{"saturation"}, []string{detect.HeldLevelled})
 	zeroCounters(m.seriesEvents, []string{detect.SeriesAppeared, detect.SeriesGone, detect.SeriesRearmed, detect.SeriesSettled, detect.SeriesGrown})
 	zeroCounters(m.changes, []string{"restart", "version", "reload", "annotation"})
 	backends := []string{"prometheus", "loki"}
