@@ -42,13 +42,13 @@ traces, alerts), at most [`llm.max_tool_rounds`](configuration.md#llm) rounds of
 alert among the signals.
 
 A metric query's answer gives each series' value at every step of the range, a dash where it has none, and says when
-its values begin or end within the range. Values that repeat are written once with their count (`1×27`), which a model
-quotes right. A target whose labels change in a deploy leaves a series that ends, often at 0, beside a new one;
-without the times, the old one's last value reads as the state now. The store itself repeats a series' last sample for
-five minutes after it ends, so each question is asked twice, the second time with a `lookback_delta` of 150 s, and a
-series ends where that answer ends. One sampled more slowly than that keeps its values. A store that doesn't know the
-parameter answers the same twice, and a series there ends up to five minutes late. The evidence pack's tables of a
-metric signal's values are read the same way.
+its values begin or end within the range, with dates when the range crosses midnight. Values that repeat are written
+once with their count (`1×27`), which a model quotes right. A target whose labels change in a deploy leaves a series
+that ends, often at 0, beside a new one; without the times, the old one's last value reads as the state now. The store
+itself repeats a series' last sample for five minutes after it ends, so each question is asked twice, the second time
+with a `lookback_delta` of 150 s, and a series ends where that answer ends. One sampled more slowly than that keeps
+its values. A store that doesn't know the parameter answers the same twice, and a series there ends up to five minutes
+late. The evidence pack's tables of a metric signal's values are read the same way.
 
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools

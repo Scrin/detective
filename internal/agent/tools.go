@@ -184,7 +184,8 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 			number(sorted[len(sorted)-1]), cover(s.Points[0].T, s.Points[len(s.Points)-1].T, start, last, step, t.Location), values(s.Points, start, last, step))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d series, values every %s from %s to %s", total, step, start.In(t.Location).Format("15:04"), last.In(t.Location).Format("15:04"))
+	clock := clockOver(start, last, t.Location)
+	fmt.Fprintf(&b, "%d series, values every %s from %s to %s", total, step, clock(start), clock(last))
 	if strings.Contains(rows.String(), "×") {
 		b.WriteString(", v×N for N steps in a row at v")
 	}
@@ -248,11 +249,21 @@ func endAtSample(ps, recent []query.Point) []query.Point {
 	return ps[:last]
 }
 
+// clockOver returns what writes a time between start and last: the time of day, with its date when they're on different
+// days, as a day's range otherwise runs from a time to the same time.
+func clockOver(start, last time.Time, loc *time.Location) func(time.Time) string {
+	layout := "15:04"
+	if start.In(loc).Format(time.DateOnly) != last.In(loc).Format(time.DateOnly) {
+		layout = "2006-01-02 15:04"
+	}
+	return func(at time.Time) string { return at.In(loc).Format(layout) }
+}
+
 // cover says when a series' values begin or end, at from and to, when that's not with the range from start to last:
 // when a target goes away, or its labels change, its series ends, and its last value isn't its value now.
 func cover(from, to, start, last time.Time, step time.Duration, loc *time.Location) string {
 	late, ended := from.Sub(start) >= step, last.Sub(to) >= step
-	clock := func(at time.Time) string { return at.In(loc).Format("15:04") }
+	clock := clockOver(start, last, loc)
 	switch {
 	case late && ended:
 		return fmt.Sprintf(", no value before %s or after %s", clock(from), clock(to))

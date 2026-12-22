@@ -317,7 +317,8 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	}
 	slices.Sort(vals)
 	last := from.Add(to.Sub(from) / step * step)
-	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s", step, from.In(b.Location).Format("15:04"), last.In(b.Location).Format("15:04"),
+	clock := clockOver(from, last, b.Location)
+	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s", step, clock(from), clock(last),
 		cover(times[0], times[len(times)-1], from, last, step, b.Location), number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
 }
 

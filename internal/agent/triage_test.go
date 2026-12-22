@@ -713,3 +713,18 @@ func TestSeriesEvidenceSaysWhereValuesEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestQueryMetricsSaysTheDay: a range over midnight gives its times with their dates; over 24 hours, it would
+// otherwise run from a time to the same time.
+func TestQueryMetricsSaysTheDay(t *testing.T) {
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: moved{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	got, err := tools.Call(t.Context(), "query_metrics", []byte(`{"query": "up", "hours": 24}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := now.Add(-24*time.Hour).Format("2006-01-02 15:04"), now.Format("2006-01-02 15:04")
+	if !strings.HasPrefix(got, "4 series, values every 48m0s from "+from+" to "+to+",") ||
+		!strings.Contains(got, "zone=a} min 0, median 1, max 1, no value after "+now.Add(-96*time.Minute).Format("2006-01-02 15:04")+":") {
+		t.Errorf("got\n%s", got)
+	}
+}
