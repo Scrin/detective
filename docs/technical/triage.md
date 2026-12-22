@@ -41,6 +41,11 @@ traces, alerts), at most [`llm.max_tool_rounds`](configuration.md#llm) rounds of
 `anomaly`, `expected` or `inconclusive`, with severity, causes citing the evidence, next checks, and a note on each
 alert among the signals.
 
+A metric query's answer gives each series' value at every step of the range, a dash where it has none, and says when
+its values begin or end within the range. Values that repeat are written once with their count (`1×27`), which a model
+quotes right. A target whose labels change in a deploy leaves a series that ends, often at 0, beside a new one;
+without the times, the old one's last value reads as the state now.
+
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the

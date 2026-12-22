@@ -574,3 +574,49 @@ func TestTriageAlertNotes(t *testing.T) {
 		t.Errorf("the note on an alert the candidate doesn't hold was dropped without a word: %q", cs.Problems)
 	}
 }
+
+// moved answers like a target whose labels changed: the old labels' series went down and ended, the new ones' began
+// up while the old was still there, and a third has a hole in it.
+type moved struct{}
+
+func (moved) Range(_ context.Context, _ string, start, end time.Time, step time.Duration) ([]query.Series, error) {
+	old := query.Series{Labels: map[string]string{"job": "shop", "zone": "a"}}
+	next := query.Series{Labels: map[string]string{"job": "shop", "zone": "b"}}
+	holed := query.Series{Labels: map[string]string{"job": "shop", "zone": "c"}}
+	whole := query.Series{Labels: map[string]string{"job": "shop", "zone": "d"}}
+	for i, t := 0, start; !t.After(end); i, t = i+1, t.Add(step) {
+		one := query.Point{T: t, V: 1}
+		switch {
+		case i < 27:
+			old.Points = append(old.Points, one)
+		case i < 29:
+			old.Points = append(old.Points, query.Point{T: t, V: 0})
+		}
+		if i >= 28 {
+			next.Points = append(next.Points, one)
+		}
+		if i < 3 || i > 5 {
+			holed.Points = append(holed.Points, one)
+		}
+		whole.Points = append(whole.Points, one)
+	}
+	return []query.Series{old, next, holed, whole}, nil
+}
+
+// TestQueryMetricsSaysWhereValuesEnd: a series that ended doesn't read as its last value now, nor one that began
+// late as if its first value were the range's first.
+func TestQueryMetricsSaysWhereValuesEnd(t *testing.T) {
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: moved{}}, Now: func() time.Time { return now }, Location: time.UTC}
+	got, err := tools.Call(t.Context(), "query_metrics", []byte(`{"query": "up{job=\"shop\"}", "hours": 1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "4 series, values every 2m0s from 11:00 to 12:00, v×N for N steps in a row at v, – where a series has none\n" +
+		"{job=shop zone=a} min 0, median 1, max 1, no value after 11:56: 1×27 0 0 – –\n" +
+		"{job=shop zone=b} min 1, median 1, max 1, no value before 11:56: –×28 1×3\n" +
+		"{job=shop zone=c} min 1, median 1, max 1: 1×3 –×3 1×25\n" +
+		"{job=shop zone=d} min 1, median 1, max 1: 1×31\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}

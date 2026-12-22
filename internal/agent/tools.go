@@ -158,25 +158,75 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 		return "no series", nil
 	}
 	sort.Slice(ss, func(i, j int) bool { return peak(ss[i].Points) > peak(ss[j].Points) })
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d series, values every %s from %s", len(ss), step, start.In(t.Location).Format("15:04"))
-	if len(ss) > toolMaxSeries {
-		fmt.Fprintf(&b, "; the %d with the highest peaks", toolMaxSeries)
+	total := len(ss)
+	if total > toolMaxSeries {
 		ss = ss[:toolMaxSeries]
 	}
-	b.WriteString("\n")
+	last := start.Add(end.Sub(start) / step * step)
+	var rows strings.Builder
 	for _, s := range ss {
-		vals := make([]float64, len(s.Points))
-		strs := make([]string, len(s.Points))
+		sorted := make([]float64, len(s.Points))
 		for i, p := range s.Points {
-			vals[i], strs[i] = p.V, number(p.V)
+			sorted[i] = p.V
 		}
-		sorted := slices.Clone(vals)
 		slices.Sort(sorted)
-		fmt.Fprintf(&b, "{%s} min %s, median %s, max %s: %s\n", labelText(s.Labels), number(sorted[0]), number(stats.Median(sorted)),
-			number(sorted[len(sorted)-1]), strings.Join(strs, " "))
+		fmt.Fprintf(&rows, "{%s} min %s, median %s, max %s%s: %s\n", labelText(s.Labels), number(sorted[0]), number(stats.Median(sorted)),
+			number(sorted[len(sorted)-1]), t.cover(s.Points, start, last, step), values(s.Points, start, last, step))
 	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d series, values every %s from %s to %s", total, step, start.In(t.Location).Format("15:04"), last.In(t.Location).Format("15:04"))
+	if strings.Contains(rows.String(), "×") {
+		b.WriteString(", v×N for N steps in a row at v")
+	}
+	if strings.Contains(rows.String(), "–") {
+		b.WriteString(", – where a series has none")
+	}
+	if total > toolMaxSeries {
+		fmt.Fprintf(&b, "; the %d with the highest peaks", toolMaxSeries)
+	}
+	b.WriteString("\n")
+	b.WriteString(rows.String())
 	return b.String(), nil
+}
+
+// cover says when a series' values begin or end, when that's not with the range from start to last: when a target
+// goes away, or its labels change, its series ends, and its last value isn't its value now.
+func (t *Tools) cover(ps []query.Point, start, last time.Time, step time.Duration) string {
+	from, to := ps[0].T, ps[len(ps)-1].T
+	late, ended := from.Sub(start) >= step, last.Sub(to) >= step
+	clock := func(at time.Time) string { return at.In(t.Location).Format("15:04") }
+	switch {
+	case late && ended:
+		return fmt.Sprintf(", no value before %s or after %s", clock(from), clock(to))
+	case late:
+		return ", no value before " + clock(from)
+	case ended:
+		return ", no value after " + clock(to)
+	}
+	return ""
+}
+
+// values lists a series' value at each step from start to last, a dash where it has none. The list fills the range, so
+// its last place is always the range's end: a series that ended in a 0 doesn't read as 0 now. Three or more of the
+// same in a row are written once with their count, as a model that quotes a long row of them miscounts it.
+func values(ps []query.Point, start, last time.Time, step time.Duration) string {
+	at := slices.Repeat([]string{"–"}, int(last.Sub(start)/step)+1)
+	for _, p := range ps {
+		if i := int((p.T.Sub(start) + step/2) / step); i >= 0 && i < len(at) {
+			at[i] = number(p.V)
+		}
+	}
+	var out []string
+	for i, n := 0, 0; i < len(at); i += n {
+		for n = 1; i+n < len(at) && at[i+n] == at[i]; n++ {
+		}
+		if n < 3 {
+			out = append(out, at[i:i+n]...)
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s×%d", at[i], n))
+	}
+	return strings.Join(out, " ")
 }
 
 func peak(ps []query.Point) float64 {
