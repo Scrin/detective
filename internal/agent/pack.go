@@ -352,12 +352,22 @@ func hasLabels(have, want map[string]string) bool {
 	return true
 }
 
-// number writes v with four significant digits, as plain as possible.
+// number writes v with four significant digits, or in full when it's a whole number under a billion, in plain digits:
+// the verifier finds a model's 23.48 GB in 23480000000, not in 2.348e+10. Only the huge and the tiny get an exponent.
 func number(v float64) string {
-	if v == math.Trunc(v) && math.Abs(v) < 1e9 {
-		return fmt.Sprintf("%.0f", v)
+	size := math.Abs(v)
+	if v == math.Trunc(v) && size < 1e9 {
+		return strconv.FormatFloat(v, 'f', 0, 64)
 	}
-	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.4g", v), "0"), ".")
+	short := strconv.FormatFloat(v, 'g', 4, 64)
+	if size >= 1e15 || size < 1e-6 {
+		return short
+	}
+	rounded, err := strconv.ParseFloat(short, 64)
+	if err != nil {
+		return short
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func (b *Builder) addChanges(p *Pack, c correlate.Candidate) {
