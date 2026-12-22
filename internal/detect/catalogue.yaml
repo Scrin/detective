@@ -25,6 +25,16 @@
   unit: ratio
   require: scope
 
+# The kernel's pressure stall information: whether memory is short, whatever the share in use. Over 10 minutes, as a
+# host this short of memory often misses scrapes, and a shorter rate would have gaps.
+- name: node_memory_pressure
+  description: share of the last 10 minutes in which programs on the host waited for memory
+  requires: node_pressure_memory_waiting_seconds_total
+  promql: max by (<by>) (rate(node_pressure_memory_waiting_seconds_total[10m])) > 0.1
+  detectors: [health]
+  unit: ratio
+  require: scope
+
 - name: node_disk_space
   description: share of a filesystem's space in use
   requires: node_filesystem_avail_bytes

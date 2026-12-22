@@ -17,7 +17,7 @@ names them, the telemetry pipeline's own metrics) feeds six detectors:
 - forecasts of disks, memory and volumes filling;
 - absence;
 - crash loops;
-- pipeline health, including remote-write lag.
+- health of the hosts and of the telemetry pipeline, such as memory pressure and remote-write lag.
 
 Baselines come from the metrics store's own history, so detection works from the first day. A signal whose metric has no
 series is skipped, and checked again every 10 minutes; [`detect.disable`](configuration.md#detect) turns one off, and
@@ -43,7 +43,8 @@ The [configuration reference](configuration.md#custom_signals) lists the detecto
 - **Version and reload** record changes rather than raising signals.
 - **Health:** the query itself says what's wrong, and any value it gives counts. `scrape_failing` leaves out samples
   older than two of the target's own scrape intervals: a target that goes away right after a failed scrape can leave a
-  0 that the store repeats for five minutes.
+  0 that the store repeats for five minutes. `node_memory_pressure` says a host is short of memory while it is, however
+  much is in use; it doesn't foresee it.
 
 ### Custom signals
 

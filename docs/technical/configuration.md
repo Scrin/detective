@@ -189,6 +189,7 @@ with a shipped signal's name replaces it.
 |---|---|---|
 | `node_cpu` | share of the host's CPU time spent busy | deviation, shift |
 | `node_memory` | share of the host's memory in use | deviation, shift, saturation |
+| `node_memory_pressure` | programs waiting for memory for over a tenth of the last 10 minutes; needs a kernel that reports [pressure](https://docs.kernel.org/accounting/psi.html) | health |
 | `node_disk_space` | share of a filesystem's space in use | saturation |
 | `node_disk_inodes` | share of a filesystem's inodes in use | saturation |
 | `node_disk_busy` | busiest disk's share of time doing I/O | deviation, shift |

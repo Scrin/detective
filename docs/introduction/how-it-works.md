@@ -24,6 +24,7 @@ can add your own. It looks for:
 
 - values far outside their usual range, or that jumped to a new level and stayed there;
 - disks, memory and storage that will fill up within hours;
+- servers so short of memory that programs keep waiting for it;
 - things that stopped reporting, and services that keep crashing;
 - log messages never seen before, error messages far more often than usual, and well-known failure messages such as
   "out of memory";
