@@ -39,6 +39,9 @@ The [configuration reference](configuration.md#custom_signals) lists the detecto
   own evidence.
 - **Restart:** something restarted 3 times within 30 minutes, a crash loop; a single restart is recorded as a change.
 - **Version and reload** record changes rather than raising signals.
+- **Health:** the query itself says what's wrong, and any value it gives counts. `scrape_failing` leaves out samples
+  older than two of the target's own scrape intervals: a target that goes away right after a failed scrape can leave a
+  0 that the store repeats for five minutes.
 
 ### Custom signals
 

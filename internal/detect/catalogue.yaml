@@ -153,10 +153,13 @@
   detectors: [absence]
   keep: [job, instance]
 
+# A target that goes away right after a failed scrape can leave a 0 the store repeats for five minutes, as long as a
+# signal needs to open. So a sample older than two of the target's own scrape intervals doesn't count: the interval is
+# 600 s over the samples in 10 minutes, so that's one whose age times those samples is over 1200.
 - name: scrape_failing
   description: scrape targets that are down
   requires: up
-  promql: max by (<by>) (up) == 0
+  promql: max by (<by>) (up unless (time() - timestamp(up)) * count_over_time(up[10m]) > 1200) == 0
   detectors: [health]
   keep: [job, instance]
 

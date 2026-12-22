@@ -19,6 +19,12 @@ func TestNarrowPromQL(t *testing.T) {
 			`max by (` + by + `, instance) (up{host="web1.example.com", instance="web1:9100", job="node"}) == 0`,
 		},
 		{
+			"the same metric in a function, a range and beside a number",
+			"max by (" + by + ") (up unless (time() - timestamp(up)) * count_over_time(up[10m]) > 1200) == 0",
+			map[string]string{"job": "node"},
+			`max by (` + by + `) (up{job="node"} unless (time() - timestamp(up{job="node"})) * count_over_time(up{job="node"}[10m]) > 1200) == 0`,
+		},
+		{
 			"braces and a range",
 			`sum by (` + by + `) (rate(container_cpu_usage_seconds_total{container!="POD"}[4m]))`,
 			map[string]string{"host": "web1.example.com", "container_name": "api"},
