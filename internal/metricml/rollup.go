@@ -300,7 +300,15 @@ type ChangeFinder func(e inventory.Entity, from, to time.Time) (detect.Change, b
 const (
 	ChangeLead  = 15 * time.Minute
 	ChangeSlack = 5 * time.Minute
+	// changeMargin is for conditions met a little later than they could be: a hold that lapsed and began again.
+	changeMargin = 30 * time.Minute
 )
+
+// ChangeReach is how old the change a signal followed may be when c, as the open tier's conditions, promotes the
+// signal: whoever finds changes for AfterChange keeps them that long.
+func (c RollupConfig) ChangeReach() time.Duration {
+	return ChangeLead + c.EscapeAfter + c.Hold + changeMargin
+}
 
 // AfterChange sets where the tiers find the changes recorded on an entity, to hold back the signals that began just
 // after one: a deploy's restart shifts its workload's series, and their signals belong to the change. Nil, the

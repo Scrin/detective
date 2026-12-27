@@ -58,6 +58,7 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 	var fresh []detect.Change
 	var live *metricml.Live
 	if ml != nil {
+		corr.KeepChanges(ml.Open.ChangeReach())
 		joinOnly, err := metricml.FamilyMatcher(ml.JoinOnly)
 		if err != nil {
 			return Outcome{}, err

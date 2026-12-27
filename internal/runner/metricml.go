@@ -429,6 +429,16 @@ func rollupOf(c config.MetricMLConditions, closeAfter time.Duration) metricml.Ro
 	}
 }
 
+// newCorrelator returns cfg's correlator. With the learned models on, it keeps changes for as long as their open
+// conditions take, so the tiers still find the change a signal followed when they'd promote it (changeOn).
+func newCorrelator(cfg *config.Config) *correlate.Correlator {
+	corr := correlate.New(cfg.Location)
+	if mc := cfg.MetricML; mc.Enabled {
+		corr.KeepChanges(rollupOf(mc.Open, time.Duration(mc.CloseAfter)).ChangeReach())
+	}
+	return corr
+}
+
 // evaluate steps the models' tiers to now, on the samples pushed so far, adding their signals to res; to is the
 // evaluation's time, which paces the checkpoints and pruning.
 func (ml *mlState) evaluate(ctx context.Context, to time.Time, res *detect.Result) {

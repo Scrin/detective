@@ -117,10 +117,16 @@ func pipeline(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome 
 // learning runs the pipeline with the learned models on the containers' CPU, at the defaults of `detective run`.
 func learning(t *testing.T, w *inject.World, from, to time.Time) inject.Outcome {
 	t.Helper()
+	return learningAt(t, w, from, to, time.Hour, 15*time.Minute)
+}
+
+// learningAt is learning with other times for metricml.open's sustained_for and hold.
+func learningAt(t *testing.T, w *inject.World, from, to time.Time, sustainedFor, hold time.Duration) inject.Outcome {
+	t.Helper()
 	join := metricml.DefaultRollup()
 	join.CloseAfter = 30 * time.Minute
 	open := metricml.RollupConfig{
-		Share: 0.5, MinAnomalous: 3, EscapeAfter: time.Hour, EscapeRatio: 8, Established: 24 * time.Hour, Hold: 15 * time.Minute,
+		Share: 0.5, MinAnomalous: 3, EscapeAfter: sustainedFor, EscapeRatio: 8, Established: 24 * time.Hour, Hold: hold,
 		CloseAfter: 30 * time.Minute,
 	}
 	return run(t, w, from, to, &inject.MetricML{Metrics: []string{"cpu"}, Join: join, Open: open, Cap: 10, JoinOnly: config.DefaultMetricML().JoinOnly})
@@ -362,7 +368,18 @@ func TestWorkerOscillates(t *testing.T) {
 // cores, but now it begins as the worker restarts, as a new version's would. The learned models see it all the same;
 // as it began just after a change on its entity, its signal only joins, and opens no candidate of its own.
 func TestLearnedShiftAfterRestart(t *testing.T) {
-	at := day.Add(10 * time.Hour)
+	learnedShiftAfterRestart(t, day.Add(10*time.Hour), time.Hour, 15*time.Minute)
+}
+
+// TestLearnedShiftAfterRestartStrict: the same with open conditions that take longer than correlate.ChangeWindow,
+// so the restart must be kept for longer. The pipeline drops old changes every 6 hours: the restart is over two hours
+// old when it does at 12:00, and the signal meets the conditions at 12:15.
+func TestLearnedShiftAfterRestartStrict(t *testing.T) {
+	learnedShiftAfterRestart(t, day.Add(9*time.Hour+45*time.Minute), 2*time.Hour, 30*time.Minute)
+}
+
+func learnedShiftAfterRestart(t *testing.T, at time.Time, sustainedFor, hold time.Duration) {
+	t.Helper()
 	w := world()
 	cpu := series(w, "cpu", "worker")
 	f := cpu.F
@@ -382,7 +399,7 @@ func TestLearnedShiftAfterRestart(t *testing.T) {
 		}
 		return float64(at.Unix()), true
 	}
-	out := learning(t, w, day, day.Add(24*time.Hour))
+	out := learningAt(t, w, day, day.Add(24*time.Hour), sustainedFor, hold)
 	if !slices.ContainsFunc(out.Changes, func(ch detect.Change) bool {
 		return ch.Kind == detect.ChangeRestart && ch.Entity.Workload.Value == "worker"
 	}) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
@@ -482,5 +483,22 @@ func TestMetricMLChangeOn(t *testing.T) {
 	}
 	if ch, ok := ml.changeOn(on("db"), at.Add(-time.Hour), at.Add(2*time.Hour)); ok {
 		t.Errorf("the db found another workload's change: %+v", ch)
+	}
+}
+
+// TestNewCorrelator: with the learned models on, the correlator keeps a change until the open conditions could have
+// promoted a signal that followed it, however long they take; off, for ChangeWindow.
+func TestNewCorrelator(t *testing.T) {
+	at := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+	cfg := &config.Config{Location: time.UTC, MetricML: config.DefaultMetricML()}
+	cfg.MetricML.Open.SustainedFor, cfg.MetricML.Open.Hold = model.Duration(6*time.Hour), model.Duration(time.Hour)
+	for _, on := range []bool{true, false} {
+		cfg.MetricML.Enabled = on
+		corr := newCorrelator(cfg)
+		corr.Update(detect.Result{Changes: []detect.Change{{At: at, Kind: detect.ChangeRestart, Name: "start"}}}, at)
+		corr.Update(detect.Result{}, at.Add(metricml.ChangeLead+7*time.Hour))
+		if got := len(corr.Changes()) == 1; got != on {
+			t.Errorf("models on %v: the change is kept %v after the longest the conditions take", on, got)
+		}
 	}
 }

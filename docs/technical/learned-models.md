@@ -165,9 +165,9 @@ when its family also meets the `open` conditions. Triage sees the series against
   promoted: the change explains it, as a deploy's restart shifts its workload's memory and rates
   (`detective_metricml_signals_total{tier="change"}`). The change must be on the signal's own workload or group, or on
   its host alone; another container's restart on the same host, or a Grafana annotation without an entity, doesn't
-  count. Its signal still joins the candidates around the change, which carry the change itself. Changes are looked
-  for among the two hours the correlator keeps, longer than the hour and a quarter the `open` conditions take by
-  default.
+  count. Its signal still joins the candidates around the change, which carry the change itself. Changes are kept for
+  two hours, and for longer when `metricml.open`'s `sustained_for` and `hold` take longer, so the change is still known
+  when the signal would be promoted.
 - **Habitual families:** a family whose signals were active on an entity on `metricml.habitual_days` (4) of the 7 days
   before is habitual there: anomalous that often, it's part of the entity's ordinary life, such as a cache that gives
   memory back whenever something takes it. Its signals there still join other detectors' candidates, as evidence, and

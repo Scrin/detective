@@ -235,9 +235,11 @@ type Attach struct {
 
 // Correlator turns the engine's signals into candidates.
 type Correlator struct {
-	loc     *time.Location
-	open    []*Candidate
+	loc  *time.Location
+	open []*Candidate
+	// changes are the changes of the last keep, ChangeWindow or longer (KeepChanges).
 	changes []detect.Change
+	keep    time.Duration
 	// absorbed collects the candidates folded into others during one Update; joins and attached, the signals that
 	// joined candidates and the changes attached to them.
 	absorbed []absorbed
@@ -255,8 +257,13 @@ type Correlator struct {
 
 // New returns a correlator that measures time of day in loc.
 func New(loc *time.Location) *Correlator {
-	return &Correlator{loc: loc, seen: map[string][]time.Time{}, resumed: map[string]bool{}}
+	return &Correlator{loc: loc, keep: ChangeWindow, seen: map[string][]time.Time{}, resumed: map[string]bool{}}
 }
+
+// KeepChanges keeps changes for d when that's longer than ChangeWindow, for signals that open a candidate long after
+// they began, as the learned models' may: the changes before such a signal are still there to explain it (ChangeOn)
+// and to attach to its candidate.
+func (c *Correlator) KeepChanges(d time.Duration) { c.keep = max(ChangeWindow, d) }
 
 // Resume puts back the candidates an earlier run left open; stopped is its last evaluation. going are the signals
 // the engine took over from that run, still open: those stay open in their candidates. Every other signal still
@@ -640,8 +647,8 @@ func (c *Correlator) expire(now time.Time) []Candidate {
 	}
 	c.open = kept
 	c.waiting = slices.DeleteFunc(c.waiting, func(w detect.Signal) bool { return !live(w, now) })
-	// Changes older than any open candidate's window can't be attached any more.
-	cut := now.Add(-ChangeWindow)
+	// Older changes are taken to be too old for the signals still to come.
+	cut := now.Add(-c.keep)
 	c.changes = slices.DeleteFunc(c.changes, func(ch detect.Change) bool { return ch.At.Before(cut) })
 	return closed
 }
@@ -869,8 +876,8 @@ func ChangeOn(changes []detect.Change, e inventory.Entity, from, to time.Time) (
 	return detect.Change{}, false
 }
 
-// Changes returns the changes recorded in the last ChangeWindow, as of the last Update, for ChangeOn. They're the
-// correlator's own: read them, don't change them.
+// Changes returns the changes recorded in the last ChangeWindow, or as long as KeepChanges says, as of the last
+// Update, for ChangeOn. They're the correlator's own: read them, don't change them.
 func (c *Correlator) Changes() []detect.Change { return c.changes }
 
 // applies reports whether a change may explain signals on e. A change without an entity applies to everything.

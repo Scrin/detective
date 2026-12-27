@@ -752,3 +752,31 @@ func TestChangeOn(t *testing.T) {
 		t.Errorf("changes kept past the window: %+v", got)
 	}
 }
+
+// TestKeepChanges: with changes kept for longer, a signal that opens its candidate hours after it began still finds
+// the restart it followed, and its candidate carries it; one older than ChangeWindow when the signal began isn't
+// attached. Changes are never kept for less than ChangeWindow.
+func TestKeepChanges(t *testing.T) {
+	api := ent("web1", "shop", "api")
+	restart := func(at time.Time) detect.Change {
+		return detect.Change{At: at, Kind: detect.ChangeRestart, Name: "start", Entity: api}
+	}
+	late := func(keep time.Duration) []detect.Change {
+		c := correlate.New(time.UTC)
+		c.KeepChanges(keep)
+		c.Update(detect.Result{Changes: []detect.Change{restart(t0.Add(-correlate.ChangeWindow - time.Minute)), restart(t0)}}, t0.Add(time.Minute))
+		c.Update(detect.Result{}, t0.Add(149*time.Minute)) // old changes go at each update's end
+		s, _ := sig("cpu", api, t0.Add(time.Minute), 0)
+		opened, _, _ := c.Update(detect.Result{Opened: []detect.Signal{s}}, t0.Add(150*time.Minute))
+		if len(opened) != 1 {
+			t.Fatalf("opened %+v: want one candidate", opened)
+		}
+		return opened[0].Changes
+	}
+	if got := late(0); len(got) != 0 {
+		t.Errorf("changes kept for ChangeWindow, attached 2.5 hours on: %+v", got)
+	}
+	if got := late(6 * time.Hour); len(got) != 1 || !got[0].At.Equal(t0) {
+		t.Errorf("changes kept for 6 hours, attached 2.5 hours on: %+v, want the restart just before the signal", got)
+	}
+}

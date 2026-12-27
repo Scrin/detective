@@ -605,7 +605,7 @@ func (r *Runner) setup(ctx context.Context) error {
 		return err
 	}
 
-	r.corr = correlate.New(cfg.Location)
+	r.corr = newCorrelator(cfg)
 	starts, err := r.st.Starts(ctx, now.AddDate(0, 0, -(correlate.RecurrenceDays+1)))
 	if err != nil {
 		return err
