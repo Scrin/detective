@@ -84,18 +84,28 @@ how much fails; this tells when something fails that didn't before, however litt
   `GET /payments` are two patterns, and an order's number and its UUID make one. A pattern is the service and the
   message, or the span name when the message is empty: one cause on many operations, such as a 401 on every endpoint,
   is one pattern.
-- **A new pattern** makes a `trace` signal, "new error on checkout: `POST /pay` failing with `gateway timeout`",
-  with up to three example traces, from the query's exemplars or a search, and is logged at INFO (`trace error new`).
-  It ends `close_after` (30 minutes) after the pattern's last error span. A known pattern makes nothing: span
-  metrics' `span_errors` covers rates.
-- **Join-only for now:** trace signals join other detectors' candidates as evidence, and open none, while
-  [`detective_trace_patterns_new_total`](metrics.md) measures how many there are; a rule for opening candidates comes
-  from what it shows.
-- **What it knows** is kept in the store with the rest of the state, so a restart carries on and the days known may
-  be longer than Tempo keeps traces. It includes how far the error spans have been read: an evaluation goes on from
-  there, so what failed while Detective restarted, or while Tempo didn't answer, is read afterwards, up to an hour
-  back. A first start reads the days Tempo holds before any pattern is new; if that fails, it learns for a day first,
-  restarts included. Detective's own service is watched like any other;
+- **A new pattern** makes a `trace` signal, "new error on checkout: `POST /pay` failing with `gateway timeout`", with
+  how many error spans it had and when, and up to three example traces, from the query's exemplars or a search. It's
+  logged at INFO (`trace error new`), and ends `close_after` (30 minutes) after the pattern's last error span. A known
+  pattern makes nothing: span metrics' `span_errors` covers rates.
+- **It only joins,** at first: most new patterns fail for a minute and never again, such as a cancelled request or a
+  service restarting, so a trace signal joins other detectors' candidates as evidence and opens none.
+- **One that lasts may open a candidate,** with [`detect.traces.open.enabled`](configuration.md#detect), off by default:
+  a pattern that has failed in at least `min_minutes` (5) separate minutes and still fails `sustained_for` (15 minutes)
+  after it began. The size of a burst doesn't count. This finds what no other signal may: a failure in a service with
+  few requests, or in a job that no request waits for, which `span_errors` leaves out.
+  - Several of one service make one candidate, as [correlation](correlation.md) puts them together, open until the last
+    of them ends: an upstream that goes down fails many operations at once.
+  - At most `max_per_day` (3) get to in 24 hours, counted across restarts; past that they only join. A pattern that
+    lasts while another of its service has a candidate open doesn't count.
+  - An error that lasts is logged at INFO (`trace error lasting`) and counted in
+    [`detective_trace_errors_lasting_total`](metrics.md), also with the rule off: see what it would open before you turn
+    it on.
+- **What it knows** is kept in the store with the rest of the state, so a restart carries on and the days known may be
+  longer than Tempo keeps traces. It includes the signals open, and how far the error spans have been read: an
+  evaluation goes on from there, so what failed while Detective restarted, or while Tempo didn't answer, is read
+  afterwards, up to an hour back. A first start reads the days Tempo holds before any pattern is new; if that fails, it
+  learns for a day first, restarts included. Detective's own service is watched like any other;
   [`ignore_services`](configuration.md#detect) leaves one out.
 - **It needs TraceQL metrics** in Tempo (the metrics-generator's local-blocks processor) and its structural
   operators; without them it stays off, and the Status page says so ([compatibility](compatibility.md)).

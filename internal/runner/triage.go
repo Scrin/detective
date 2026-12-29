@@ -124,6 +124,9 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	if r.logsQ != nil {
 		w.builder.Lines = r.logsQ
 	}
+	if tools.Tempo != nil {
+		w.builder.Traces = tools.Tempo
+	}
 	w.maxLLM = cfg.Notify.Alertmanager.LLMMaxSeverity
 	r.work = w
 	r.notifier = finding.NewNotifier(ams, cfg.Notify.Alertmanager)

@@ -107,4 +107,12 @@ func TestTracesStart(t *testing.T) {
 	if got := gauge(t, next.reg, "detective_trace_patterns"); got != 2 {
 		t.Errorf("detective_trace_patterns = %v, want 2", got)
 	}
+
+	// Stopped with that signal open: the next run has it going on, and hands it to the candidate that holds it.
+	next.saveTraces(ctx)
+	last, _ := start(&testutil.FakeTempo{TraceQLMetric: true})
+	key := res.Opened[0].Key()
+	if kept := last.keepTraces(func(s detect.Signal) bool { return s.Key() == key }); len(kept) != 1 || len(last.traceSignals()) != 1 {
+		t.Errorf("after a restart %d signals go on in their candidate, of %d open; want the one", len(kept), len(last.traceSignals()))
+	}
 }

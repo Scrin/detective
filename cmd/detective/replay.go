@@ -159,6 +159,9 @@ func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, so
 		Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
 		SelfBackends: agent.SelfBackends(cfg),
 	}
+	if tools.Tempo != nil {
+		r.builder.Traces = tools.Tempo
+	}
 	return r, nil
 }
 

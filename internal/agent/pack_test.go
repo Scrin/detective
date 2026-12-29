@@ -20,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/source/tempo"
 )
 
 // TestAlertsWithoutSilences checks that silences an Alertmanager couldn't return are reported as unread, not as
@@ -343,5 +344,65 @@ func TestTraceSignalNotCharted(t *testing.T) {
 		if it.Kind == "series" && strings.Contains(it.Title, "new error") {
 			t.Errorf("a series item for the trace signal: %q", it.Text)
 		}
+	}
+}
+
+// traceStore holds traces by ID.
+type traceStore map[string][]tempo.Span
+
+func (s traceStore) Trace(_ context.Context, id string) ([]tempo.Span, error) {
+	spans, ok := s[id]
+	if !ok {
+		return nil, errors.New("404 Not Found")
+	}
+	return spans, nil
+}
+
+// TestTraceExample: a trace signal's evidence has its first example trace summarised, masked like the rest, for two of
+// a candidate's trace signals at most; a trace the store no longer has is counted as missing.
+func TestTraceExample(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	red, err := redact.New([]string{"ip"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans := []tempo.Span{
+		{Service: "web", Name: "POST /pay", Start: t0, End: t0.Add(30 * time.Second), Error: true, StatusMessage: "upstream failed"},
+		{Service: "checkout", Name: "charge card", Start: t0, End: t0.Add(29 * time.Second), Error: true, StatusMessage: "dial 192.0.2.7: timeout"},
+	}
+	var missing []string
+	b := &agent.Builder{
+		Redact: red, Location: time.UTC, Traces: traceStore{"4bf92f": spans, "a1b2c3": spans, "d4e5f6": spans},
+		Missing: func(item string) { missing = append(missing, item) },
+	}
+	signal := func(id, trace string, min int) detect.Signal {
+		return detect.Signal{
+			ID: id, Detector: "trace", Start: t0.Add(time.Duration(min) * time.Minute), Summary: "new error " + id, Source: inventory.SourceTraces,
+			Query: "{ status = error }", Examples: []string{trace, "other"},
+			Entity: inventory.Entity{Workload: inventory.Ref{Label: "service.name", Value: "checkout"}},
+		}
+	}
+	items := func(signals ...detect.Signal) (out []agent.Evidence) {
+		for _, it := range b.Build(t.Context(), correlate.Candidate{ID: "c", Start: t0, Signals: signals}, nil, t0.Add(time.Hour)).Items {
+			if it.Kind == "trace" {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+	got := items(signal("one", "4bf92f", 0), signal("two", "a1b2c3", 1), signal("three", "d4e5f6", 2))
+	if len(got) != 2 || !strings.Contains(got[0].Title, "new error one") || !strings.Contains(got[1].Title, "new error two") {
+		t.Fatalf("trace items %+v: want the first two signals'", got)
+	}
+	for _, want := range []string{"trace 4bf92f", "2 spans", "checkout (1)", `checkout "charge card": dial `, `web "POST /pay" 30s`} {
+		if !strings.Contains(got[0].Text, want) {
+			t.Errorf("no %q in %q", want, got[0].Text)
+		}
+	}
+	if strings.Contains(got[0].Text, "192.0.2.7") || !got[0].Untrusted {
+		t.Errorf("an address unmasked, or a request's path trusted: %+v", got[0])
+	}
+	if got := items(signal("gone", "ffffff", 0)); len(got) != 0 || !slices.Equal(missing, []string{"trace"}) {
+		t.Errorf("a trace that's gone: items %+v, missing %q", got, missing)
 	}
 }

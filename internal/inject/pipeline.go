@@ -78,12 +78,12 @@ func Pipeline(ctx context.Context, w *World, set detect.Settings, mapping invent
 			return Outcome{}, err
 		}
 	}
-	// With trace errors in the world, the trace detector runs too, its signals join-only as in detective run, after
-	// learning the week before from.
+	// With trace errors in the world, the trace detector runs too, after learning the week before from. Its signals
+	// open candidates only as the world's TracesOpen lets them.
 	var tr *traces.Detector
 	if len(w.TraceErrors) > 0 {
 		var err error
-		tr, err = traces.New(traces.Options{Source: traceSource{w}, Mapping: mapping, Step: set.Interval, JoinOnly: true})
+		tr, err = traces.New(traces.Options{Source: traceSource{w}, Mapping: mapping, Step: set.Interval, Open: w.TracesOpen})
 		if err != nil {
 			return Outcome{}, err
 		}

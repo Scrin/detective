@@ -489,8 +489,8 @@ func TestTraceErrorJoinsDeviation(t *testing.T) {
 	}
 }
 
-// TestTraceErrorAlone: the worker's job starts failing with a message never seen, and nothing else happens. Its
-// signal only joins, so there's no candidate.
+// TestTraceErrorAlone: the worker's job starts failing with a message never seen, and nothing else happens. By default
+// its signal only joins, so there's no candidate.
 func TestTraceErrorAlone(t *testing.T) {
 	at := day.Add(9 * time.Hour)
 	w := world()
@@ -503,6 +503,58 @@ func TestTraceErrorAlone(t *testing.T) {
 	}
 	if !slices.ContainsFunc(out.Signals, func(s detect.Signal) bool { return s.Detector == traces.DetectorName && s.JoinOnly }) {
 		t.Errorf("no join-only trace signal: %+v", out.Signals)
+	}
+}
+
+// lasting is detect.traces.open at its defaults, enabled.
+func lasting() config.DetectTracesOpen {
+	o := config.DefaultDetect().Traces.Open
+	o.Enabled = true
+	return o
+}
+
+// TestTraceErrorLasts: with detect.traces.open, the worker's new failure, which nothing else shows, opens a candidate as
+// it goes on, dated from its beginning, that ends when it does. A minute's burst on the api the same day opens none.
+func TestTraceErrorLasts(t *testing.T) {
+	at := day.Add(9 * time.Hour)
+	w := world()
+	w.TracesOpen = lasting()
+	for m := range 40 {
+		w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: at.Add(time.Duration(m) * time.Minute), Service: "worker", Name: "process batch", Message: "deadlock detected", N: 2})
+	}
+	w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: at.Add(8 * time.Hour), Service: "api", Name: "GET /orders", Message: "connection reset", N: 400})
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	c := only(t, out, day, day.Add(24*time.Hour))
+	p := c.Primary()
+	if p.Detector != traces.DetectorName || p.JoinOnly || p.Entity.Workload.Value != "worker" || !p.Start.Equal(at) {
+		t.Errorf("the candidate's primary signal %+v: want the worker's error, from %s", p, at)
+	}
+	if want := at.Add(40 * time.Minute); c.Open() || !p.End.Equal(want) {
+		t.Errorf("open %v, its signal ended %s, want %s", c.Open(), p.End, want)
+	}
+}
+
+// TestTraceErrorsOneOutage: an upstream of the api goes down for an hour and eight of its routes fail, each an error
+// it has never shown: one candidate. The worker's own failure that evening opens another, as the outage took one of the
+// day's three, not all of them.
+func TestTraceErrorsOneOutage(t *testing.T) {
+	at, evening := day.Add(9*time.Hour), day.Add(20*time.Hour)
+	w := world()
+	w.TracesOpen = lasting()
+	for m := range 60 {
+		for i := range 8 {
+			w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: at.Add(time.Duration(m) * time.Minute), Service: "api", Name: "GET /" + string(rune('a'+i)) + "-list", N: 3})
+		}
+		w.TraceErrors = append(w.TraceErrors, inject.TraceError{At: evening.Add(time.Duration(m) * time.Minute), Service: "worker", Name: "process batch", Message: "deadlock detected", N: 1})
+	}
+	out := pipeline(t, w, day, day.Add(24*time.Hour))
+	outage := only(t, out, at, at.Add(time.Hour))
+	if len(outage.Signals) != 8 {
+		t.Errorf("%d signals in the outage's candidate, want its 8 routes", len(outage.Signals))
+	}
+	other := only(t, out, evening, evening.Add(time.Hour))
+	if p := other.Primary(); p.Entity.Workload.Value != "worker" {
+		t.Errorf("the evening's candidate is about %s", p.Entity)
 	}
 }
 

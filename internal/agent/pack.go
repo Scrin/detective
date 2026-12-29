@@ -23,6 +23,7 @@ import (
 	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
+	"github.com/Scrin/detective/internal/source/tempo"
 	"github.com/Scrin/detective/internal/stats"
 	"github.com/Scrin/detective/internal/traces"
 	"github.com/Scrin/detective/internal/tracing"
@@ -96,7 +97,7 @@ type Builder struct {
 	Self         SelfLoad
 	SelfBackends map[string]string
 	// Missing, when set, is told about each evidence item the builder wanted and couldn't get: series, context,
-	// fields, breakdown, alerts, silences or past.
+	// fields, breakdown, trace, alerts, silences or past.
 	Missing func(item string)
 	// KnownNoise, when set, says why a suppression rule matches a signal, if one does: the pack marks the signal as
 	// known noise, so a candidate it's part of weighs it accordingly.
@@ -107,13 +108,22 @@ type Builder struct {
 	// Lines and Scopes, when set, read a log signal's lines for its context and fields, through the scopes only.
 	Lines  detect.LineSource
 	Scopes []config.Scope
+	// Traces, when set, reads a trace signal's example trace.
+	Traces TraceReader
+}
+
+// TraceReader reads a trace's spans by its ID; tempo.Client is the real one.
+type TraceReader interface {
+	Trace(ctx context.Context, id string) ([]tempo.Span, error)
 }
 
 const (
 	maxPackSignals = 12
 	maxPackSeries  = 6
-	seriesBefore   = 2 * time.Hour
-	seriesRows     = 24
+	// maxPackTraces is the most trace signals of one candidate that get their example trace summarised.
+	maxPackTraces = 2
+	seriesBefore  = 2 * time.Hour
+	seriesRows    = 24
 )
 
 // untrustedRE spots text an outsider writes: request lines and user agents.
@@ -205,11 +215,12 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
 		sigs = sigs[:maxPackSignals]
 	}
-	series, breakdowns, contexts := 0, 0, 0
+	series, breakdowns, contexts, examples := 0, 0, 0, 0
 	for _, s := range sigs {
 		b.addSignal(ctx, p, s, now, &series)
 		b.addBreakdown(ctx, p, s, now, &breakdowns)
 		b.addLogContext(ctx, p, s, now, &contexts)
+		b.addTrace(ctx, p, s, &examples)
 	}
 	b.addChanges(p, c)
 	b.addSelf(p, c, now)
@@ -264,6 +275,24 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 		*series++
 		p.Add(b.Redact, "series", "the values behind: "+s.Summary, t, false)
 	}
+}
+
+// addTrace adds a summary of a trace signal's example trace: where in a request the error is, what else failed there,
+// and what it waited for.
+func (b *Builder) addTrace(ctx context.Context, p *Pack, s detect.Signal, done *int) {
+	if s.Detector != traces.DetectorName || b.Traces == nil || len(s.Examples) == 0 || *done >= maxPackTraces {
+		return
+	}
+	*done++
+	id := s.Examples[0]
+	spans, err := b.Traces.Trace(ctx, id)
+	if err != nil || len(spans) == 0 {
+		b.missed("trace")
+		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "trace", "trace", id, "err", err)
+		return
+	}
+	text := "trace " + id + ": " + summariseTrace(spans)
+	p.Add(b.Redact, "trace", "an example trace of: "+s.Summary, text, untrustedRE.MatchString(text))
 }
 
 // seriesTable renders the signal's series from before it started until it ended or now, and says when its values begin

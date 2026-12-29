@@ -149,14 +149,13 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		}
 	}
 
-	// The trace detector, as detective run has it: its signals join-only, after learning the days before -from that
-	// Tempo still holds.
+	// The trace detector, as detective run has it, after learning the days before -from that Tempo still holds.
 	var tr *traces.Detector
 	if tq != nil {
 		tc := cfg.Detect.Traces
 		tr, err = traces.New(traces.Options{
 			Source: tq, Mapping: mapping, Step: set.Interval, KnownDays: tc.KnownDays, CloseAfter: time.Duration(tc.CloseAfter),
-			Ignore: tc.IgnoreServices, Masks: redact.Patterns(cfg), JoinOnly: true, Log: component(logging.Detect),
+			Ignore: tc.IgnoreServices, Masks: redact.Patterns(cfg), Open: tc.Open, Log: component(logging.Detect),
 		})
 		if err != nil {
 			return err

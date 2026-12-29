@@ -91,6 +91,18 @@ type DetectTraces struct {
 	IgnoreServices []string `yaml:"ignore_services"`
 	// CloseAfter is how long a signal stays after its pattern's last error span.
 	CloseAfter model.Duration `yaml:"close_after"`
+	// Open lets a new pattern that lasts open a candidate of its own.
+	Open DetectTracesOpen `yaml:"open"`
+}
+
+// DetectTracesOpen is when a trace signal, which otherwise only joins other detectors' candidates, may open one of its
+// own: its pattern has failed in at least MinMinutes separate minutes and still fails SustainedFor after it began.
+type DetectTracesOpen struct {
+	Enabled      bool           `yaml:"enabled"`
+	SustainedFor model.Duration `yaml:"sustained_for"`
+	MinMinutes   int            `yaml:"min_minutes"`
+	// MaxPerDay caps the signals that may open a candidate in 24 hours, across restarts; 0 is no cap.
+	MaxPerDay int `yaml:"max_per_day"`
 }
 
 // On reports whether the detector runs, with tempo whether sources.tempo is set.
@@ -112,7 +124,10 @@ func DefaultDetect() Detect {
 		Persist:        DefaultPersist,
 		Horizon:        model.Duration(DefaultHorizon),
 		CriticalWithin: model.Duration(DefaultCriticalWithin),
-		Traces:         DetectTraces{KnownDays: 7, CloseAfter: model.Duration(30 * time.Minute)},
+		Traces: DetectTraces{
+			KnownDays: 7, CloseAfter: model.Duration(30 * time.Minute),
+			Open: DetectTracesOpen{SustainedFor: model.Duration(15 * time.Minute), MinMinutes: 5, MaxPerDay: 3},
+		},
 	}
 }
 
@@ -141,6 +156,15 @@ func (d *Detect) validate() error {
 	}
 	if d.Traces.CloseAfter < model.Duration(time.Minute) {
 		errs = append(errs, errors.New("traces.close_after: must be at least 1m"))
+	}
+	if d.Traces.Open.SustainedFor < model.Duration(time.Minute) {
+		errs = append(errs, errors.New("traces.open.sustained_for: must be at least 1m"))
+	}
+	if d.Traces.Open.MinMinutes < 1 {
+		errs = append(errs, errors.New("traces.open.min_minutes: must be at least 1"))
+	}
+	if d.Traces.Open.MaxPerDay < 0 {
+		errs = append(errs, errors.New("traces.open.max_per_day: must not be negative; 0 means no cap"))
 	}
 	return errors.Join(errs...)
 }

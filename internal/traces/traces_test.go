@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/config"
+	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/query"
 )
@@ -87,7 +88,6 @@ func detector(t *testing.T, src Source, o Options) *Detector {
 	t.Helper()
 	o.Source = src
 	o.Mapping = inventory.NewMapping(config.Entities{Preset: "compose"})
-	o.JoinOnly = true
 	d, err := New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -241,8 +241,11 @@ func TestRestartReadsTheGap(t *testing.T) {
 	run(before, t0, t0.Add(5*time.Minute))
 	after := detector(t, src, Options{})
 	after.Restore(before.State(), t0.Add(9*time.Minute))
+	after.KeepActive(func(detect.Signal) bool { return true })
 	opened := run(after, t0.Add(8*time.Minute), t0.Add(10*time.Minute))
-	if len(opened) != 1 || after.Active()[0].Labels["status_message"] != "disk full" {
+	if len(opened) != 1 || !slices.ContainsFunc(after.Active(), func(s detect.Signal) bool {
+		return s.ID == opened[0] && s.Labels["status_message"] == "disk full"
+	}) {
 		t.Errorf("opened %q after a restart; want only the pattern that appeared during it", opened)
 	}
 }
@@ -446,5 +449,227 @@ func TestQuery(t *testing.T) {
 	want := "{ status = error } !<< { status = error } | count_over_time() by (resource.host.name, resource.service.namespace, resource.service.name, name, span:statusMessage)"
 	if q != want {
 		t.Errorf("query\n%s\nwant\n%s", q, want)
+	}
+}
+
+// rule is detect.traces.open at its defaults, enabled, with a cap.
+func rule(perDay int) config.DetectTracesOpen {
+	r := config.DefaultDetect().Traces.Open
+	r.Enabled, r.MaxPerDay = true, perDay
+	return r
+}
+
+// failing is an error span of one kind at each of the minutes after t0.
+func failing(service, message string, minutes ...int) []span {
+	out := make([]span, 0, len(minutes))
+	for _, m := range minutes {
+		out = append(out, span{at: t0.Add(time.Duration(m) * time.Minute), service: service, name: "POST /pay", message: message, n: 1})
+	}
+	return out
+}
+
+func every(from, to, step int) (minutes []int) {
+	for m := from; m < to; m += step {
+		minutes = append(minutes, m)
+	}
+	return minutes
+}
+
+// lasted evaluates d over the hours after t0 in windows of step, and returns the messages of the signals that got to
+// open a candidate of their own, in turn, with the minute after t0 each was sent at.
+func lasted(t *testing.T, d *Detector, hours int, step time.Duration) (messages []string, sentAt []int) {
+	t.Helper()
+	d.Warm(t0)
+	for at := t0; at.Before(t0.Add(time.Duration(hours) * time.Hour)); at = at.Add(step) {
+		res := d.Evaluate(context.Background(), at, at.Add(step))
+		if len(res.Errors) > 0 {
+			t.Fatal(res.Errors)
+		}
+		seen := map[string]bool{}
+		for _, s := range res.Opened {
+			if seen[s.Key()] {
+				t.Errorf("%s sent twice in one evaluation", s.Summary)
+			}
+			seen[s.Key()] = true
+			if !s.JoinOnly {
+				messages = append(messages, s.Labels["status_message"])
+				sentAt = append(sentAt, int(at.Add(step).Sub(t0)/time.Minute))
+			}
+		}
+	}
+	return messages, sentAt
+}
+
+// TestLastingOpens: a new error's signal may open a candidate once it has failed in 5 separate minutes and still fails
+// 15 minutes after it began, whatever the size of the evaluations' windows; a quiet service's may take longer to get
+// there. A burst doesn't, however large, nor does an error that fails fewer times, stops early, or comes back after its
+// signal ended, when it's known.
+func TestLastingOpens(t *testing.T) {
+	burst := failing("shop", "burst", 3)
+	burst[0].n = 5000
+	for _, tc := range []struct {
+		name  string
+		spans []span
+		want  int // the minute it's sent at, 0 for never
+	}{
+		{"every minute", failing("shop", "down", every(5, 60, 1)...), 21},
+		{"every four minutes", failing("shop", "down", every(5, 60, 4)...), 22},
+		{"five failures, up to twenty minutes apart", failing("shop", "down", 5, 10, 30, 50, 70), 71},
+		{"a burst", burst, 0},
+		{"four minutes of it", failing("shop", "down", 5, 10, 15, 25), 0},
+		{"stops after ten minutes", failing("shop", "down", every(5, 16, 1)...), 0},
+		{"comes back after half an hour", failing("shop", "down", 5, 6, 7, 40, 41, 42, 80, 81, 82), 0},
+	} {
+		for _, step := range []time.Duration{time.Minute, 3 * time.Hour} {
+			d := detector(t, &fakeSource{spans: tc.spans}, Options{Open: rule(3)})
+			got, at := lasted(t, d, 3, step)
+			switch {
+			case tc.want == 0:
+				if len(got) != 0 {
+					t.Errorf("%s, windows of %s: %q may open a candidate", tc.name, step, got)
+				}
+			case len(got) != 1:
+				t.Errorf("%s, windows of %s: %d signals may open a candidate, want 1", tc.name, step, len(got))
+			case step == time.Minute && at[0] != tc.want:
+				t.Errorf("%s: sent %d minutes in, want %d", tc.name, at[0], tc.want)
+			}
+		}
+	}
+}
+
+// TestLastingOff: without detect.traces.open, no signal may open a candidate, and those that would are counted once.
+func TestLastingOff(t *testing.T) {
+	d := detector(t, &fakeSource{spans: failing("shop", "down", every(5, 60, 1)...)}, Options{})
+	if got, _ := lasted(t, d, 2, time.Minute); len(got) != 0 {
+		t.Errorf("%q may open a candidate with the rule off", got)
+	}
+	if st, _ := d.Stats(); st.Off != 1 || st.Open != 0 {
+		t.Errorf("stats %+v: want one lasting error counted as off", st)
+	}
+}
+
+// TestLastingOnePerService: an upstream that goes down fails many of a service's operations at once. All may open a
+// candidate, which correlation makes one, and together they take one of the day's cap, which leaves room for another
+// service's failure. The service's next failure, after those have ended, takes another.
+func TestLastingOnePerService(t *testing.T) {
+	src := &fakeSource{}
+	for _, m := range []string{"cart", "checkout", "search", "stock"} {
+		src.spans = append(src.spans, failing("shop", m, every(5, 40, 1)...)...)
+	}
+	src.spans = append(src.spans, failing("mail", "relay refused", every(50, 80, 1)...)...)
+	src.spans = append(src.spans, failing("shop", "disk full", every(120, 150, 1)...)...)
+	src.spans = append(src.spans, failing("api", "timeout", every(130, 160, 1)...)...)
+	d := detector(t, src, Options{Open: rule(3)})
+	if got, at := lasted(t, d, 4, time.Minute); len(got) != 6 || got[4] != "relay refused" || got[5] != "disk full" {
+		t.Errorf("%q may open candidates, at %v: want the shop's four, the mail's and the shop's next", got, at)
+	}
+	if st, _ := d.Stats(); st.Open != 3 || st.SameService != 3 || st.Capped != 1 {
+		t.Errorf("stats %+v: want three of the day's taken, by the shop, the mail and the shop again, and the api's capped", st)
+	}
+}
+
+// TestLastingCapped: past the day's cap a lasting error still only joins, for good; the next day has room again.
+func TestLastingCapped(t *testing.T) {
+	src := &fakeSource{}
+	for i, s := range []string{"a", "b", "c"} {
+		src.spans = append(src.spans, failing(s, "down "+s, every(5+i, 60, 1)...)...)
+	}
+	src.spans = append(src.spans, failing("d", "down d", every(25*60, 26*60, 1)...)...)
+	d := detector(t, src, Options{Open: rule(2)})
+	if got, _ := lasted(t, d, 27, time.Minute); !slices.Equal(got, []string{"down a", "down b", "down d"}) {
+		t.Errorf("%q may open candidates with a cap of 2: want the day's first two, and the next day's", got)
+	}
+	if st, _ := d.Stats(); st.Capped != 1 || st.Open != 3 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+// TestRestartGoesOn: a signal open at a stop goes on after it, with what it had counted. In a candidate, it isn't sent
+// again; in none, it is, as nothing else would hold it. Either way it still gets to open a candidate once its error
+// lasts, dated from its beginning. The cap counts across the restart, and a signal quiet since ends when it last failed.
+func TestRestartGoesOn(t *testing.T) {
+	spans := slices.Concat(failing("shop", "down", every(5, 60, 1)...), failing("mail", "relay refused", 8), failing("api", "timeout", every(9, 60, 1)...))
+	stop := t0.Add(12 * time.Minute)
+	for _, inCandidate := range []bool{true, false} {
+		before := detector(t, &fakeSource{spans: spans}, Options{Open: rule(1)})
+		before.Warm(t0)
+		run(before, t0, stop)
+		data, err := json.Marshal(before.State())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st State
+		if err := json.Unmarshal(data, &st); err != nil {
+			t.Fatal(err)
+		}
+		after := detector(t, &fakeSource{spans: spans}, Options{Open: rule(1)})
+		after.Restore(st, stop.Add(2*time.Minute))
+		goOn, again := 0, 3
+		if inCandidate {
+			goOn, again = 3, 0
+		}
+		if kept := after.KeepActive(func(detect.Signal) bool { return inCandidate }); len(kept) != goOn {
+			t.Errorf("in a candidate %v: %d signals go on in it, want %d", inCandidate, len(kept), goOn)
+		}
+		var opened, closed []detect.Signal
+		for at := stop.Add(2 * time.Minute); at.Before(t0.Add(time.Hour)); at = at.Add(time.Minute) {
+			res := after.Evaluate(t.Context(), at, at.Add(time.Minute))
+			if at.Equal(stop.Add(2*time.Minute)) && len(res.Opened) != again {
+				t.Errorf("in a candidate %v: %d signals sent again after the restart, want %d", inCandidate, len(res.Opened), again)
+			}
+			opened, closed = append(opened, res.Opened...), append(closed, res.Closed...)
+		}
+		lasting := slices.DeleteFunc(opened, func(s detect.Signal) bool { return s.JoinOnly })
+		if len(lasting) != 1 || lasting[0].Labels["status_message"] != "down" || !lasting[0].Start.Equal(t0.Add(5*time.Minute)) {
+			t.Errorf("in a candidate %v: %+v may open candidates; want the shop's, from its first failure, and the cap to hold the api's", inCandidate, lasting)
+		}
+		if len(closed) != 1 || !closed[0].End.Equal(t0.Add(9*time.Minute)) {
+			t.Errorf("in a candidate %v: closed %+v; want the mail's, when it last failed", inCandidate, closed)
+		}
+		// Stopped again: the cap is still used up, and the signal that may open a candidate still may.
+		third := detector(t, &fakeSource{spans: append(spans, failing("late", "late", every(70, 100, 1)...)...)}, Options{Open: rule(1)})
+		third.Restore(after.State(), t0.Add(time.Hour))
+		if n := len(slices.DeleteFunc(third.Active(), func(s detect.Signal) bool { return s.JoinOnly })); n != 1 {
+			t.Errorf("after a second restart, %d signals may open candidates, want the shop's", n)
+		}
+		third.KeepActive(func(detect.Signal) bool { return true })
+		for at := t0.Add(time.Hour); at.Before(t0.Add(2 * time.Hour)); at = at.Add(time.Minute) {
+			if res := third.Evaluate(t.Context(), at, at.Add(time.Minute)); slices.ContainsFunc(res.Opened, func(s detect.Signal) bool { return !s.JoinOnly }) {
+				t.Errorf("the cap doesn't count across the restart: %+v", res.Opened)
+			}
+		}
+	}
+}
+
+// TestRuleTurnedOn: a lasting error held back as the rule was off may open a candidate after a restart with it on.
+func TestRuleTurnedOn(t *testing.T) {
+	src := &fakeSource{spans: failing("shop", "down", every(5, 60, 1)...)}
+	before := detector(t, src, Options{})
+	before.Warm(t0)
+	run(before, t0, t0.Add(30*time.Minute))
+	after := detector(t, src, Options{Open: rule(3)})
+	after.Restore(before.State(), t0.Add(30*time.Minute))
+	res := after.Evaluate(t.Context(), t0.Add(30*time.Minute), t0.Add(31*time.Minute))
+	if len(res.Opened) != 1 || res.Opened[0].JoinOnly {
+		t.Errorf("opened %+v: want the lasting error, which may open a candidate now", res.Opened)
+	}
+}
+
+// TestSummaryTimes: the summary says when a pattern failed, as its signal stays open long after a moment's failure.
+func TestSummaryTimes(t *testing.T) {
+	for _, tc := range []struct {
+		minutes []int
+		want    string
+	}{
+		{[]int{5}, "(1 error span at 12:05 UTC, none in the days before)"},
+		{[]int{5, 6, 20}, "(3 error spans in 3 separate minutes from 12:05 to 12:20 UTC, none in the days before)"},
+		{every(5, 13*60, 20), "(39 error spans in 39 separate minutes from 2026-03-02 12:05 to 2026-03-03 00:45 UTC, none in the days before)"},
+	} {
+		d := detector(t, &fakeSource{spans: failing("shop", "down", tc.minutes...)}, Options{CloseAfter: 20 * 24 * time.Hour})
+		d.Warm(t0)
+		d.Evaluate(t.Context(), t0, t0.Add(24*time.Hour))
+		if got := d.Active()[0].Summary; !strings.HasSuffix(got, tc.want) {
+			t.Errorf("%q, want it to end with %q", got, tc.want)
+		}
 	}
 }

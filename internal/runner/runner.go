@@ -1113,6 +1113,7 @@ func (r *Runner) resumeLeftOpen(ctx context.Context) error {
 	// to no candidate now, and opens again as new.
 	going := r.engine.KeepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })
 	going = append(going, r.alerts.keepActive(func(s detect.Signal) bool { return activeIn[s.Key()] })...)
+	going = append(going, r.keepTraces(func(s detect.Signal) bool { return activeIn[s.Key()] })...)
 	r.corr.Resume(cands, evaluated, going)
 	for id, f := range r.findings {
 		r.seal(ctx, id, f.CountedJudgements())

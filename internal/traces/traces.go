@@ -4,6 +4,9 @@
 // parents failing with it), by service and the traces source's other entity attributes, span name and status
 // message. Names and messages are reduced to patterns, as log lines are to templates; the patterns a service has
 // shown are kept for the days known, in the store between runs, as the backend may keep traces for less.
+//
+// Most new patterns fail for a minute and never again, so their signals only join other detectors' candidates. One that
+// keeps failing may open a candidate of its own, where detect.traces.open says so.
 package traces
 
 import (
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logmine"
@@ -51,10 +55,27 @@ type Options struct {
 	// Masks are patterns of your own, by placeholder name, as redact's: what they match is the same in every pattern,
 	// so a masked ID doesn't make a new one.
 	Masks map[string]string
-	// JoinOnly has the signals only join other detectors' candidates, as evidence.
-	JoinOnly bool
-	Log      *slog.Logger
+	// Open is when a new pattern lasts, and its signal may open a candidate of its own; until then, signals only join
+	// other detectors' candidates, as evidence. Not enabled, lasting ones are only counted: what the rule would do.
+	// Spans don't decide it: a burst is one moment's failure however many it holds, and a quiet service's lasting
+	// failure may be few.
+	Open config.DetectTracesOpen
+	Log  *slog.Logger
 }
+
+// What becomes of the signal of an error that lasts, decided once.
+const (
+	// LastingOpen: it may open a candidate, as one of the day's.
+	LastingOpen = "open"
+	// LastingSameService: it may too, but another of its service does already, whose candidate it joins and keeps open
+	// for as long as it fails itself. One cause, such as an upstream that went down, fails many operations at once: the
+	// outage takes one of the day's, not one an operation.
+	LastingSameService = "same_service"
+	// LastingCapped: it only joins, as the day's cap was reached.
+	LastingCapped = "capped"
+	// LastingOff: it only joins, as the rule isn't enabled.
+	LastingOff = "off"
+)
 
 // Detector raises a signal for each error pattern new on its service.
 type Detector struct {
@@ -68,7 +89,11 @@ type Detector struct {
 	// warm is the first time a new pattern raises a signal: before, patterns are only learned.
 	warm time.Time
 	// read is how far the error spans have been read, the end of a step: the next evaluation goes on from there.
-	read  time.Time
+	read time.Time
+	// promotions is when each signal that may open a candidate got to, in the last 24 hours, for the cap.
+	promotions []time.Time
+	// again are signals an earlier run had open that no candidate holds: the next evaluation sends them once more.
+	again []string
 	stats Stats
 	// days is KnownDays, as days are numbered.
 	days int32
@@ -82,9 +107,12 @@ type mask struct {
 type openSignal struct {
 	sig  detect.Signal
 	last time.Time
-	// spans counts the pattern's error spans while the signal is open; names, its span names seen.
-	spans int
-	names []string
+	// spans counts the pattern's error spans while the signal is open, and minutes the minutes they were in; names, its
+	// span names seen.
+	spans, minutes int
+	names          []string
+	// lasting is what became of the signal once its error lasted: one of the Lasting constants, empty until then.
+	lasting string
 }
 
 // Stats count what the detector did since the start.
@@ -92,6 +120,8 @@ type Stats struct {
 	// New counts the signals raised, Learned the patterns first seen without one (while warming up, or of an ignored
 	// service), and Failed the reads that failed.
 	New, Learned, Failed int
+	// Open, SameService, Capped and Off count the signals whose error lasted, by what became of them.
+	Open, SameService, Capped, Off int
 }
 
 // maxExamples is the most example traces a signal keeps; maxSearches, the most searches for them in one evaluation.
@@ -113,6 +143,9 @@ func New(o Options) (*Detector, error) {
 	}
 	o.KnownDays = min(cmp.Or(o.KnownDays, 7), 3650)
 	o.CloseAfter = cmp.Or(o.CloseAfter, 30*time.Minute)
+	def := config.DefaultDetect().Traces.Open
+	o.Open.SustainedFor = cmp.Or(o.Open.SustainedFor, def.SustainedFor)
+	o.Open.MinMinutes = cmp.Or(o.Open.MinMinutes, def.MinMinutes)
 	d := &Detector{o: o, known: map[string]int32{}, open: map[string]*openSignal{}, warm: never}
 	d.days = int32(o.KnownDays) //nolint:gosec // at most 3650
 	names := make([]string, 0, len(o.Masks))
@@ -198,7 +231,8 @@ type Result struct {
 }
 
 // Evaluate reads the error spans of the whole steps up to to that no evaluation has read, and returns the signals that
-// opened, as new patterns appeared, and those that closed, their patterns quiet for CloseAfter.
+// opened, as new patterns appeared, and those that closed, their patterns quiet for CloseAfter. A signal whose error
+// lasts, as Options.Open has it, is among the opened again, without JoinOnly.
 //
 // The live loop's windows are some milliseconds more or less than a step, and a read can fail, so the detector goes
 // on from where it last read to rather than from from, which is where only the first evaluation starts; it goes back
@@ -207,6 +241,12 @@ type Result struct {
 // start, when the errors were.
 func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 	var res Result
+	for _, key := range d.again {
+		if o := d.open[key]; o != nil {
+			res.Opened = append(res.Opened, o.sig)
+		}
+	}
+	d.again = nil
 	start, end := from.Truncate(d.o.Step), to.Truncate(d.o.Step)
 	if !d.read.IsZero() {
 		if oldest := start.Add(-catchUp); d.read.Before(oldest) {
@@ -248,15 +288,25 @@ func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].t.Before(hits[j].t) })
 	searches := 0
 	for _, h := range hits {
-		if o := d.open[h.p.key]; o != nil {
+		o := d.open[h.p.key]
+		if o != nil && h.t.Sub(o.last) >= d.o.CloseAfter {
+			// A window of many steps, as a replay's, holds the quiet that ended the signal and what came after it.
+			d.close(h.p.key, o, &res)
+			o = nil
+		}
+		if o != nil {
+			if !minuteOf(h.t).Equal(minuteOf(o.last)) {
+				o.minutes++
+			}
 			o.last, o.spans = h.t, o.spans+int(h.n)
 			if !slices.Contains(o.names, h.p.name) {
 				o.names = append(o.names, h.p.name)
 			}
 			o.sig.Examples = mergeExamples(o.sig.Examples, h.traces)
 			o.sig.Value, o.sig.Score = float64(o.spans), float64(o.spans)
-			o.sig.Summary = summary(h.p, o.sig.Entity, o.spans, o.sig.Start, d.o.Step)
+			o.sig.Summary = summary(h.p, o)
 			d.see(h.p.key, h.t)
+			d.promote(ctx, o, h.t, &res)
 			continue
 		}
 		isNew := d.isNew(h.p.key, h.t)
@@ -268,7 +318,7 @@ func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 			d.stats.Learned++
 			continue
 		}
-		o := d.raise(h.p, h.ent, h.t, int(h.n), h.traces)
+		o = d.raise(h.p, h.ent, h.t, int(h.n), h.traces)
 		if len(o.sig.Examples) == 0 && searches < maxSearches {
 			searches++
 			o.sig.Examples = d.examples(ctx, h.p, h.t)
@@ -279,18 +329,78 @@ func (d *Detector) Evaluate(ctx context.Context, from, to time.Time) Result {
 		if d.o.Log != nil {
 			d.o.Log.InfoContext(ctx, "trace error new", "id", o.sig.ID, "service", h.p.service, "span", h.p.name, "message", h.p.message, "spans", int(h.n))
 		}
+		d.promote(ctx, o, h.t, &res)
 	}
 	for key, o := range d.open {
 		if to.Sub(o.last) >= d.o.CloseAfter {
-			o.sig.End = o.last.Add(d.o.Step)
-			res.Closed = append(res.Closed, o.sig)
-			delete(d.open, key)
+			d.close(key, o, &res)
 		}
 	}
 	slices.SortFunc(res.Closed, func(a, b detect.Signal) int { return strings.Compare(a.ID, b.ID) })
 	d.forget(to)
 	return res
 }
+
+// close ends the signal o, open under key, at its pattern's last error span.
+func (d *Detector) close(key string, o *openSignal, res *Result) {
+	o.sig.End = o.last.Add(d.o.Step)
+	res.Closed = append(res.Closed, o.sig)
+	delete(d.open, key)
+}
+
+// promote lets o, which has just failed at t, open a candidate of its own once its error lasts, unless the rule is off
+// or the day's cap was reached.
+func (d *Detector) promote(ctx context.Context, o *openSignal, t time.Time, res *Result) {
+	if o.lasting != "" || o.minutes < d.o.Open.MinMinutes || t.Sub(o.sig.Start) < time.Duration(d.o.Open.SustainedFor) {
+		return
+	}
+	d.promotions = slices.DeleteFunc(d.promotions, func(p time.Time) bool { return t.Sub(p) >= 24*time.Hour })
+	switch {
+	case !d.o.Open.Enabled:
+		o.lasting = LastingOff
+		d.stats.Off++
+	case d.besideAnother(o):
+		o.lasting = LastingSameService
+		d.stats.SameService++
+	case d.o.Open.MaxPerDay > 0 && len(d.promotions) >= d.o.Open.MaxPerDay:
+		o.lasting = LastingCapped
+		d.stats.Capped++
+	default:
+		o.lasting = LastingOpen
+		d.stats.Open++
+		d.promotions = append(d.promotions, t)
+	}
+	if d.o.Log != nil {
+		d.o.Log.InfoContext(ctx, "trace error lasting", "outcome", o.lasting, "id", o.sig.ID, "service", o.sig.Labels["service.name"],
+			"span", o.sig.Labels["span"], "message", o.sig.Labels["status_message"], "since", o.sig.Start.UTC(), "minutes", o.minutes, "spans", o.spans)
+	}
+	if o.lasting == LastingOff || o.lasting == LastingCapped {
+		return
+	}
+	o.sig.JoinOnly = false
+	// One that opened within the same evaluation is sent once.
+	if i := slices.IndexFunc(res.Opened, func(s detect.Signal) bool { return s.Key() == o.sig.Key() }); i >= 0 {
+		res.Opened[i] = o.sig
+	} else {
+		res.Opened = append(res.Opened, o.sig)
+	}
+}
+
+// besideAnother reports whether another open signal of o's service may open a candidate already: correlation puts two
+// of one workload in the same candidate for as long as it's open. Without a workload they may land in two.
+func (d *Detector) besideAnother(o *openSignal) bool {
+	if o.sig.Entity.Workload.Value == "" {
+		return false
+	}
+	for _, x := range d.open {
+		if x != o && !x.sig.JoinOnly && x.sig.Entity == o.sig.Entity && o.last.Sub(x.last) < d.o.CloseAfter {
+			return true
+		}
+	}
+	return false
+}
+
+func minuteOf(t time.Time) time.Time { return t.Truncate(time.Minute) }
 
 // Active returns the signals open now.
 func (d *Detector) Active() []detect.Signal {
@@ -305,20 +415,38 @@ func (d *Detector) Active() []detect.Signal {
 // Stats returns what the detector did since the start, and the patterns known now.
 func (d *Detector) Stats() (Stats, int) { return d.stats, len(d.known) }
 
-// State is what the detector keeps between runs: the day each pattern was last seen, by key, how far it had read, and
-// from when it raises signals, while it's still only learning.
+// State is what the detector keeps between runs: the day each pattern was last seen, by key, how far it had read, from
+// when it raises signals, while it's still only learning, the signals open, and when those of the last day that may
+// open a candidate got to, for the cap.
 type State struct {
-	Known map[string]int32 `json:"known"`
-	Read  time.Time        `json:"read,omitzero"`
-	Warm  time.Time        `json:"warm,omitzero"`
+	Known      map[string]int32 `json:"known"`
+	Read       time.Time        `json:"read,omitzero"`
+	Warm       time.Time        `json:"warm,omitzero"`
+	Open       []OpenState      `json:"open,omitempty"`
+	Promotions []time.Time      `json:"promotions,omitempty"`
+}
+
+// OpenState is a signal open between runs: its pattern's key, when it last failed, and what's counted of it.
+type OpenState struct {
+	Key     string        `json:"key"`
+	Signal  detect.Signal `json:"signal"`
+	Last    time.Time     `json:"last"`
+	Spans   int           `json:"spans"`
+	Minutes int           `json:"minutes"`
+	Names   []string      `json:"names,omitempty"`
+	Lasting string        `json:"lasting,omitempty"`
 }
 
 // State returns what the detector keeps between runs.
 func (d *Detector) State() State {
-	s := State{Known: make(map[string]int32, len(d.known)), Read: d.read}
+	s := State{Known: make(map[string]int32, len(d.known)), Read: d.read, Promotions: slices.Clone(d.promotions)}
 	for k, v := range d.known {
 		s.Known[k] = v
 	}
+	for k, o := range d.open {
+		s.Open = append(s.Open, OpenState{Key: k, Signal: o.sig, Last: o.last, Spans: o.spans, Minutes: o.minutes, Names: slices.Clone(o.names), Lasting: o.lasting})
+	}
+	slices.SortFunc(s.Open, func(a, b OpenState) int { return strings.Compare(a.Key, b.Key) })
 	if d.warm.After(d.read) && !d.warm.Equal(never) {
 		s.Warm = d.warm
 	}
@@ -327,7 +455,8 @@ func (d *Detector) State() State {
 
 // Restore puts back what an earlier run knew, before the first evaluation, leaving out what's past the days known. The
 // evaluations go on from where that run had read to, so what failed first while Detective restarted is new; a run that
-// was still learning goes on learning until it would have.
+// was still learning goes on learning until it would have. The signals open then go on, and the first evaluation ends
+// those that have been quiet since; KeepActive says which of them a candidate holds.
 func (d *Detector) Restore(s State, now time.Time) {
 	if !s.Read.After(now) {
 		d.read = s.Read.Truncate(d.o.Step)
@@ -341,6 +470,34 @@ func (d *Detector) Restore(s State, now time.Time) {
 			d.known[k] = max(d.known[k], v)
 		}
 	}
+	for _, p := range s.Promotions {
+		if !p.After(now) {
+			d.promotions = append(d.promotions, p)
+		}
+	}
+	for _, x := range s.Open {
+		o := &openSignal{sig: x.Signal, last: x.Last, spans: x.Spans, minutes: x.Minutes, names: slices.Clone(x.Names), lasting: x.Lasting}
+		if o.lasting == LastingOff {
+			o.lasting = "" // the rule may be on now
+		}
+		d.open[x.Key] = o
+		d.again = append(d.again, x.Key)
+	}
+}
+
+// KeepActive returns the signals an earlier run had open that keep says are in a candidate, which goes on with them.
+// The next evaluation sends the others again as opened: nothing else holds them after a restart, and they may still
+// join a candidate or open one.
+func (d *Detector) KeepActive(keep func(detect.Signal) bool) []detect.Signal {
+	var kept []detect.Signal
+	d.again = slices.DeleteFunc(d.again, func(key string) bool {
+		if o := d.open[key]; o != nil && keep(o.sig) {
+			kept = append(kept, o.sig)
+			return true
+		}
+		return false
+	})
+	return kept
 }
 
 func (d *Detector) isNew(key string, t time.Time) bool {
@@ -365,12 +522,13 @@ func (d *Detector) raise(p pattern, ent inventory.Entity, t time.Time, spans int
 	if p.message != "" {
 		labels["status_message"] = p.message
 	}
-	sig := detect.Signal{
+	o := &openSignal{last: t, spans: spans, minutes: 1, names: []string{p.name}, sig: detect.Signal{
 		ID: id, Detector: DetectorName, Name: KindNew + "/" + p.id, Entity: ent, Labels: labels, Start: t,
-		Value: float64(spans), Score: float64(spans), Summary: summary(p, ent, spans, t, d.o.Step), Source: "traces",
-		Query: p.query, Examples: mergeExamples(nil, traces), JoinOnly: d.o.JoinOnly,
-	}
-	return &openSignal{sig: sig, last: t, spans: spans, names: []string{p.name}}
+		Value: float64(spans), Score: float64(spans), Source: inventory.SourceTraces,
+		Query: p.query, Examples: mergeExamples(nil, traces), JoinOnly: true,
+	}}
+	o.sig.Summary = summary(p, o)
+	return o
 }
 
 // examples searches for traces of the pattern around t, when its counts came without exemplars.
@@ -398,17 +556,27 @@ func mergeExamples(have, more []string) []string {
 	return have
 }
 
-func summary(p pattern, ent inventory.Entity, spans int, since time.Time, step time.Duration) string {
+// summary says what fails, how much and when: a signal stays open for a while after its last error, so without the
+// times a moment's failure would read as one going on.
+func summary(p pattern, o *openSignal) string {
 	what := "failing"
 	if p.message != "" {
 		what = fmt.Sprintf("failing with %q", p.message)
 	}
-	plural := "s"
-	if spans == 1 {
-		plural = ""
+	spans := fmt.Sprintf("%d error spans", o.spans)
+	if o.spans == 1 {
+		spans = "1 error span"
 	}
-	return fmt.Sprintf("new error on %s: %s %s (%d error span%s since %s, none in the days before)", ent, p.name, what, spans, plural,
-		since.Truncate(step).UTC().Format("15:04 UTC"))
+	from, to := minuteOf(o.sig.Start).UTC(), minuteOf(o.last).UTC()
+	when := "at " + from.Format("15:04 UTC")
+	if o.minutes > 1 {
+		layout := "15:04"
+		if dayOf(from) != dayOf(to) {
+			layout = "2006-01-02 15:04"
+		}
+		when = fmt.Sprintf("in %d separate minutes from %s to %s UTC", o.minutes, from.Format(layout), to.Format(layout))
+	}
+	return fmt.Sprintf("new error on %s: %s %s (%s %s, none in the days before)", o.sig.Entity, p.name, what, spans, when)
 }
 
 // pattern is an error pattern: a service's failing span, its name and message reduced.

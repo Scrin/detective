@@ -97,6 +97,10 @@ detect:
   horizon: 24h # how far ahead saturation forecasts look
   critical_within: 4h # a forecast to exhaustion this close justifies critical on its own
   # disable: [span_requests]   # shipped catalogue signals to skip; `detective backtest` shows what each finds
+  # New kinds of error in traces, with sources.tempo. Their signals join other candidates; open lets one that lasts, such
+  # as a job that keeps failing, open its own. detective_trace_errors_lasting_total counts what it would open.
+  # traces:
+  #   open: { enabled: true, sustained_for: 15m, min_minutes: 5, max_per_day: 3 }
 
 # Secrets are always masked before anything reaches the LLM. These mask more, replaced with stable placeholders in
 # everything it's sent: evidence, log lines, tool results, entity names. Without them, nothing else is masked.

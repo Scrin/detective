@@ -380,6 +380,11 @@ func (t *Tools) traceSummary(ctx context.Context, id string) (string, error) {
 	if len(spans) == 0 {
 		return "the trace has no spans", nil
 	}
+	return summariseTrace(spans), nil
+}
+
+// summariseTrace is a trace's services, error spans with their messages, and slowest spans.
+func summariseTrace(spans []tempo.Span) string {
 	services := map[string]int{}
 	var errs []string
 	for _, s := range spans {
@@ -407,7 +412,7 @@ func (t *Tools) traceSummary(ctx context.Context, id string) (string, error) {
 	for _, s := range spans[:min(len(spans), 5)] {
 		fmt.Fprintf(&b, "  %s %q %s\n", s.Service, s.Name, s.End.Sub(s.Start).Round(time.Millisecond))
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 func (t *Tools) alerts(ctx context.Context) (string, error) {

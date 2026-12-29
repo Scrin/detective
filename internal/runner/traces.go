@@ -57,7 +57,7 @@ func (r *Runner) startTraces(ctx context.Context, eps *conn.Endpoints, observe q
 	masks := redact.Patterns(r.cfg)
 	d, err := traces.New(traces.Options{
 		Source: tq, Mapping: mapping, Step: r.set.Interval, KnownDays: tc.KnownDays, CloseAfter: time.Duration(tc.CloseAfter),
-		Ignore: tc.IgnoreServices, Masks: masks, JoinOnly: true, Log: r.logs.detect,
+		Ignore: tc.IgnoreServices, Masks: masks, Open: tc.Open, Log: r.logs.detect,
 	})
 	if err != nil {
 		return fmt.Errorf("traces: %w", err)
@@ -164,6 +164,14 @@ func (r *Runner) evaluateTraces(ctx context.Context, from, to time.Time, res *de
 	r.traces.last = st
 }
 
+// keepTraces marks the trace signals restored whose candidates were resumed, which go on in them.
+func (r *Runner) keepTraces(keep func(detect.Signal) bool) []detect.Signal {
+	if r.traces == nil {
+		return nil
+	}
+	return r.traces.d.KeepActive(keep)
+}
+
 func (r *Runner) traceSignals() []detect.Signal {
 	if r.traces == nil {
 		return nil
@@ -175,6 +183,7 @@ func (r *Runner) traceSignals() []detect.Signal {
 type traceMetrics struct {
 	patterns prometheus.Gauge
 	outcomes *prometheus.CounterVec
+	lasting  *prometheus.CounterVec
 }
 
 func newTraceMetrics(reg *prometheus.Registry) *traceMetrics {
@@ -186,11 +195,16 @@ func newTraceMetrics(reg *prometheus.Registry) *traceMetrics {
 			Name: "detective_trace_patterns_new_total",
 			Help: "Error patterns in traces first seen on their service, by outcome: signal (it raised a signal) or learned (while warming up, or of an ignored service).",
 		}, []string{"outcome"}),
+		lasting: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_trace_errors_lasting_total",
+			Help: "New error patterns in traces that lasted, as detect.traces.open has it, by what became of its signal: open (it may open a candidate), same_service (it may too, but joins its service's), capped or off (it only joins).",
+		}, []string{"outcome"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.patterns, m.outcomes)
+		reg.MustRegister(m.patterns, m.outcomes, m.lasting)
 	}
 	zeroCounters(m.outcomes, []string{"signal", "learned"})
+	zeroCounters(m.lasting, []string{traces.LastingOpen, traces.LastingSameService, traces.LastingCapped, traces.LastingOff})
 	return m
 }
 
@@ -201,5 +215,13 @@ func (m *traceMetrics) observe(was, now traces.Stats, known int) {
 	}
 	if d := now.Learned - was.Learned; d > 0 {
 		m.outcomes.WithLabelValues("learned").Add(float64(d))
+	}
+	for outcome, d := range map[string]int{
+		traces.LastingOpen: now.Open - was.Open, traces.LastingSameService: now.SameService - was.SameService,
+		traces.LastingCapped: now.Capped - was.Capped, traces.LastingOff: now.Off - was.Off,
+	} {
+		if d > 0 {
+			m.lasting.WithLabelValues(outcome).Add(float64(d))
+		}
 	}
 }

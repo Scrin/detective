@@ -175,6 +175,10 @@ The presets:
 | `detect.traces.known_days` | `7` | How long an error pattern stays known after its service last showed it; one not seen for longer is new again. `1` to `90`. The known patterns are kept in the store, so this may be longer than Tempo keeps traces. |
 | `detect.traces.ignore_services` | none | Services, by `service.name`, whose errors are left out. |
 | `detect.traces.close_after` | `30m` | How long a trace signal stays after its pattern's last error span. At least `1m`. |
+| `detect.traces.open.enabled` | `false` | Let a new error pattern that [lasts](detection.md#traces) open a candidate of its own. Without it, trace signals only join other detectors' candidates, and those that last are counted in `detective_trace_errors_lasting_total`: look there first for how many it would open. |
+| `detect.traces.open.sustained_for` | `15m` | How long after it began a pattern must still fail to open a candidate. At least `1m`. With more than `close_after` between failures, its signal has ended and the pattern is known. |
+| `detect.traces.open.min_minutes` | `5` | In how many separate minutes it must have failed by then, however many error spans each had. With a longer `detect.interval`, in how many intervals. |
+| `detect.traces.open.max_per_day` | `3` | The most trace signals that may open a candidate in 24 hours, across restarts; past it, they only join others. A service's failures at the same time make one candidate and count once. `0` means no cap. |
 
 ### The shipped signals
 

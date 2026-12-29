@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/alerts"
-
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -42,7 +42,9 @@ type World struct {
 	Alerts          []alerts.Alert
 	AlertsMaxPerDay int
 	// TraceErrors are the error spans where failures start, as the trace detector's query counts them in Tempo.
+	// TracesOpen is when the detector's signals may open candidates, as detect.traces.open; the zero value is never.
 	TraceErrors []TraceError
+	TracesOpen  config.DetectTracesOpen
 }
 
 // TraceError is N error spans of one kind in the minute starting at At, on Service: a failing span Name, and its

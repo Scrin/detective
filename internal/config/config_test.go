@@ -189,6 +189,9 @@ func TestParseErrors(t *testing.T) {
 		{"a label to mask that isn't one", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: friendly_name, jobs: [home] }, { label: 'friendly name' }] }\n", `mask_labels[1].label: "friendly name" isn't a label that can be masked`},
 		{"a label to mask in an empty job", "sources: { prometheus: { url: https://m } }\nredact: { mask_labels: [{ label: name, jobs: [''] }] }\n", `mask_labels[0].jobs: an empty job`},
 		{"join_only not a regular expression", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, join_only: ['go_(gc'] }\n", "join_only \"go_(gc\" isn't a regular expression"},
+		{"trace errors lasting no time", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { enabled: true, sustained_for: 10s } } }\n", "traces.open.sustained_for: must be at least 1m"},
+		{"trace errors lasting in no minutes", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { min_minutes: 0 } } }\n", "traces.open.min_minutes: must be at least 1"},
+		{"a negative cap of trace errors", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { max_per_day: -1 } } }\n", "traces.open.max_per_day: must not be negative"},
 		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
