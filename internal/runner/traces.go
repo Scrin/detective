@@ -32,8 +32,8 @@ const (
 )
 
 // tracesFormat is the format of the saved patterns, part of their snapshot's fingerprint.
-// Format 2 keeps the paths in span names, which 1 masked whole.
-const tracesFormat = "2"
+// Format 2 keeps the paths in span names, which 1 masked whole; 3 masks a path's variable segments alike, and ULIDs.
+const tracesFormat = "3"
 
 // traceState is the trace detector, its counters, and from when it's been off, if it is.
 type traceState struct {

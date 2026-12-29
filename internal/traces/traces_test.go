@@ -313,12 +313,14 @@ func TestPathsKeptApart(t *testing.T) {
 		t.Error("one route with two hosts' names in its path is two patterns")
 	}
 	for name, want := range map[string]string{
-		"GET /assets/js/app.js":                       "GET /assets/js/<NAME>",
-		"GET /files/a.txt/b.txt/c.txt":                "GET /files/<NAME>/<NAME>/<NAME>",
+		"GET /assets/js/app.js":                       "GET /assets/js/<*>",
+		"GET /files/a.txt/b.txt/c.txt":                "GET /files/<*>/<*>/<*>",
 		"GET shop.example.com/.well-known/openid":     "GET shop.example.com/.well-known/openid",
 		"GET shop.example.com/robots.txt":             "GET shop.example.com/robots.txt",
 		"chat example/model-large":                    "chat example/model-large",
-		"PATCH shop.example.com/api/v1/orders/123456": "PATCH shop.example.com/api/v1/orders/<NUM>",
+		"PATCH shop.example.com/api/v1/orders/123456": "PATCH shop.example.com/api/v1/orders/<*>",
+		"GET /releases/v1.2/notes":                    "GET /releases/<*>/notes",
+		"provider attempt 2: Example":                 "provider attempt <NUM>: Example",
 	} {
 		if got := d.reduceName(name); got != want {
 			t.Errorf("%q reduces to %q, want %q", name, got, want)
@@ -326,6 +328,28 @@ func TestPathsKeptApart(t *testing.T) {
 	}
 	if key("GET /a", "open /var/lib/shop/one.db: no such file") != key("GET /a", "open /srv/data/two.db: no such file") {
 		t.Error("two files' paths in a message are two patterns")
+	}
+}
+
+// TestOneRouteOnePattern: a route's variable segments look different from one request to the next, as a number, a hex
+// ID, a UUID, a token or a file's or host's name, and are one pattern all the same. A mask of your own keeps its name.
+func TestOneRouteOnePattern(t *testing.T) {
+	d := detector(t, &fakeSource{}, Options{Masks: map[string]string{"user": `@[a-z]+:[a-z.]+`}})
+	const want = "GET cdn.example.com/media/thumbnail/<*>/<*>"
+	for _, name := range []string{
+		"GET cdn.example.com/media/thumbnail/shop.example.org/AbCdEfGhIjKlMnOpQrStUvWx",
+		"GET cdn.example.com/media/thumbnail/a-much-longer-name.shop.example.org/AbCdEfGhIjKlMnOpQrStUvWx",
+		"GET cdn.example.com/media/thumbnail/shop.example.org/0b1c2d3e4f5a",
+		"GET cdn.example.com/media/thumbnail/shop.example.org/3fa85f64-5717-4562-b3fc-2c963f66afa6",
+		"GET cdn.example.com/media/thumbnail/12/34567",
+		"GET cdn.example.com/media/thumbnail/shop.example.org/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+	} {
+		if got := d.reduceName(name); got != want {
+			t.Errorf("%q reduces to %q, want %q", name, got, want)
+		}
+	}
+	if got, want := d.reduceName("GET /profile/@ann:example.com/orders/17"), "GET /profile/<user>/orders/<*>"; got != want {
+		t.Errorf("a name with a mask of your own reduces to %q, want %q", got, want)
 	}
 }
 
@@ -339,6 +363,7 @@ func TestPatternReduction(t *testing.T) {
 	same := [][2]pattern{
 		{p("GET /profile/@ann:example.com", ""), p("GET /profile/@bob:example.org", "")},
 		{p("GET /media/AbCdEfGhIjKlMnOpQrStUvWx", ""), p("GET /media/ZyXwVuTsRqPoNmLkJiHgFeDc", "")},
+		{p("GET /a", "block 01ARZ3NDEKTSV4RRFFQ69G5FAV: read range: EOF"), p("GET /a", "block 01BX5ZZKBKACTAV9WEVGEMMVRZ: read range: EOF")},
 		{p("GET /a", "query 3fa85f6457174562b3fc2c963f66afa6 not found"), p("GET /b", "query 0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e not found")},
 		{p("HTTP GET /api/annotations", "error with HTTP status code 401"), p("HTTP GET /api/search", "error with HTTP status code 401")},
 	}

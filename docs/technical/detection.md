@@ -80,9 +80,10 @@ how much fails; this tells when something fails that didn't before, however litt
 - **Patterns:** names and messages are reduced as log lines are: numbers, IDs and addresses masked, and what your
   [`mask_patterns`](configuration.md#redact) match, so an ID doesn't make a new pattern. A path in a message, mostly a
   file's, is masked whole. A path in a span name says which operation failed, so it's kept, but for the IDs, long
-  opaque segments and names of files and hosts in it: `GET /orders/<NUM>/items` and `GET /payments` are two patterns.
-  A pattern is the service and the message, or the span name when the message is empty: one cause on many
-  operations, such as a 401 on every endpoint, is one pattern.
+  opaque segments and names of files and hosts in it, which all become `<*>`: `GET /orders/<*>/items` and
+  `GET /payments` are two patterns, and an order's number and its UUID make one. A pattern is the service and the
+  message, or the span name when the message is empty: one cause on many operations, such as a 401 on every endpoint,
+  is one pattern.
 - **A new pattern** makes a `trace` signal, "new error on checkout: `POST /pay` failing with `gateway timeout`",
   with up to three example traces, from the query's exemplars or a search, and is logged at INFO (`trace error new`).
   It ends `close_after` (30 minutes) after the pattern's last error span. A known pattern makes nothing: span

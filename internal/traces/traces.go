@@ -441,25 +441,43 @@ func (d *Detector) patternOf(labels map[string]string) pattern {
 }
 
 // pathIDRE finds a URL path's opaque segments, such as tokens and long IDs, which logmine's masks leave; pathNameRE, a
-// file's or host's name in a path, after its first segment.
+// file's or host's name in a path, after its first segment; ulidRE, a ULID, such as a storage block's ID, which reads
+// as a word to logmine's masks. (Log templates need no mask for one: a token that varies is a wildcard in them.)
 var (
 	pathIDRE   = regexp.MustCompile(`/[A-Za-z0-9_\-.~%]{20,}(/|$)`)
 	pathNameRE = regexp.MustCompile(`(/[^/\s]+)/[^/.\s][^/\s]*\.[^/\s]*`)
+	ulidRE     = regexp.MustCompile(`\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b`)
 )
 
 // reduceMessage masks what varies in a status message: the masks of your own first, then logmine's, a path whole, as
 // it's mostly a file's, then a path's opaque segments.
-func (d *Detector) reduceMessage(s string) string { return maskPathIDs(logmine.Mask(d.maskOwn(s))) }
+func (d *Detector) reduceMessage(s string) string { return maskPathIDs(logmine.Mask(d.maskIDs(s))) }
 
 // reduceName masks what varies in a span name. Its path says which operation failed, so it's kept but for what varies
 // in it: IDs, and the names of files and hosts.
 func (d *Detector) reduceName(s string) string {
-	s = maskPathIDs(logmine.MaskInPaths(d.maskOwn(s)))
+	s = maskPathIDs(logmine.MaskInPaths(d.maskIDs(s)))
 	for range 3 { // a match takes the segment before, so a pass can leave the name after another
 		s = pathNameRE.ReplaceAllString(s, "$1/<NAME>")
 	}
-	return s
+	return sameSegments(s)
 }
+
+// sameSegments makes a path's masked segments all alike: one route's ID is a number in one request, and hex or a token
+// in the next, which would each be a pattern. A mask of your own keeps its name, as it says what it matches.
+func sameSegments(s string) string {
+	parts := strings.Split(s, "/")
+	for i, p := range parts[1:] {
+		switch p {
+		case "<ID>", "<NAME>", "<NUM>", "<HEX>", "<UUID>", "<IP>", "<TS>", "<EMAIL>":
+			parts[i+1] = logmine.Wildcard
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// maskIDs replaces what your own masks match, then ULIDs.
+func (d *Detector) maskIDs(s string) string { return ulidRE.ReplaceAllString(d.maskOwn(s), "<ID>") }
 
 func (d *Detector) maskOwn(s string) string {
 	for _, m := range d.masks {
