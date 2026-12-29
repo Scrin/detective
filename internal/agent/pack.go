@@ -256,7 +256,8 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 		// The series' labels come from the stack, so the item is untrusted.
 		p.Add(b.Redact, "learned", "the series the learned models find unusual: "+s.Summary, b.learned(s), true)
 	}
-	if s.Query == "" || *series >= maxPackSeries {
+	// A trace signal's query is TraceQL, which no store of series answers: its counts are in its summary.
+	if s.Query == "" || s.Source == inventory.SourceTraces || *series >= maxPackSeries {
 		return
 	}
 	if t := b.seriesTable(ctx, s, now); t != "" {

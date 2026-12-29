@@ -2,8 +2,10 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 )
@@ -295,6 +298,50 @@ func TestKnownNoise(t *testing.T) {
 		marked := strings.Contains(it.Text, "known noise: people judged this signal not worth attention before; their reason: harmless fetches")
 		if want := strings.Contains(it.Text, "rate/2150") || it.Title == "media errors"; marked != want {
 			t.Errorf("signal %q: marked as known noise %v, want %v:\n%s", it.Title, marked, want, it.Text)
+		}
+	}
+}
+
+// asked records the queries the metrics store gets.
+type asked []string
+
+func (a *asked) Range(_ context.Context, q string, _, _ time.Time, _ time.Duration) ([]query.Series, error) {
+	*a = append(*a, q)
+	return nil, errors.New("parse error: unexpected character inside braces: '.'")
+}
+
+// TestTraceSignalNotCharted: a trace signal's query is TraceQL, so the metrics store isn't asked for its values, and
+// the evidence has no failed series in their place; a metric signal beside it still gets its series.
+func TestTraceSignalNotCharted(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store asked
+	var missing []string
+	b := &agent.Builder{
+		Sources: detect.Sources{Metrics: &store}, Redact: red, Location: time.UTC,
+		Missing: func(item string) { missing = append(missing, item) },
+	}
+	checkout := inventory.Entity{Workload: inventory.Ref{Label: "service.name", Value: "checkout"}}
+	c := correlate.Candidate{ID: "c", Start: t0, Signals: []detect.Signal{
+		{ID: "d", Detector: "deviation", Entity: checkout, Start: t0, Summary: "slow", Source: inventory.SourceMetrics, Query: `latency{service="checkout"}`},
+		{
+			ID: "t", Detector: "trace", Entity: checkout, Start: t0, Summary: "new error on checkout", Source: inventory.SourceTraces,
+			Query: `{ resource.service.name = "checkout" && status = error }`, JoinOnly: true,
+		},
+	}}
+	p := b.Build(t.Context(), c, nil, t0.Add(10*time.Minute))
+	if len(store) == 0 || slices.ContainsFunc(store, func(q string) bool { return strings.Contains(q, "status = error") }) {
+		t.Errorf("the metrics store was asked %q: want the metric signal's query only", store)
+	}
+	if len(missing) != 1 {
+		t.Errorf("missing %q: want the metric signal's series only", missing)
+	}
+	for _, it := range p.Items {
+		if it.Kind == "series" && strings.Contains(it.Title, "new error") {
+			t.Errorf("a series item for the trace signal: %q", it.Text)
 		}
 	}
 }
