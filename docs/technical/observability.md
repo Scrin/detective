@@ -124,7 +124,7 @@ Detective carries no gRPC. `detective check` tests the endpoint with an empty ex
 | `invoke_agent triage`, per candidate | `build evidence`, a `chat <model>` span per LLM request, `execute_tool <name>` per tool call with its queries, and `verify`; it ends with the verdict. Linked to the evaluation that found the candidate |
 | `classify templates` | The batch of log templates and the `chat` span that classified them |
 | `start` | Opening the store, pruning signals, reading log history, resuming candidates left open |
-| HTTP requests | A SERVER span per API and web UI request, named by route; `/healthz` and `/metrics` aren't traced |
+| HTTP requests | A SERVER span per API and web UI request, named by route; `/healthz` and `/metrics` aren't traced. One whose client left before the answer has status 499 and is no error |
 | CLI commands | `backtest`, `investigate`, `check`, `discover`, `probe` and `metricml replay` each make one trace of the whole run |
 
 LLM spans follow OpenTelemetry's [GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/):

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Scrin/detective/internal/config"
@@ -756,19 +758,7 @@ func TestRequestLog(t *testing.T) {
 	if refused != 2 {
 		t.Errorf("detective_auth_refused_total = %v, want 2", refused)
 	}
-	requests := map[string]float64{}
-	for _, mf := range mfs {
-		if mf.GetName() == "detective_http_requests_total" {
-			for _, m := range mf.GetMetric() {
-				var ls []string
-				for _, l := range m.GetLabel() {
-					ls = append(ls, l.GetValue())
-				}
-				requests[strings.Join(ls, " ")] = m.GetCounter().GetValue()
-			}
-		}
-	}
-	// The labels sort as code, route.
+	requests := requestCounts(t, reg)
 	if want := map[string]float64{"200 /healthz": 1, "200 /metrics": 1, "200 /api/findings": 1, "401 /api/findings": 1, "401 /api/status": 1}; !maps.Equal(requests, want) {
 		t.Errorf("detective_http_requests_total = %v, want %v", requests, want)
 	}
@@ -869,6 +859,115 @@ func TestTraced(t *testing.T) {
 	if s.SpanContext().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || s.Parent().SpanID().String() != "00f067aa0ba902b7" || !s.Parent().IsRemote() {
 		t.Errorf("the span doesn't continue the proxy's trace: parent %v", s.Parent())
 	}
+}
+
+// leftAPI's reads wait until their request is cancelled, then fail with err, or with the cancellation.
+type leftAPI struct {
+	*fakeAPI
+	reading chan struct{}
+	err     error
+}
+
+func (a *leftAPI) wait(ctx context.Context) error {
+	a.reading <- struct{}{}
+	<-ctx.Done()
+	if a.err != nil {
+		return a.err
+	}
+	return fmt.Errorf("reading the store: %w", ctx.Err())
+}
+
+func (a *leftAPI) Findings(ctx context.Context, _ time.Duration, _ string, _ int) ([]server.Item, string, error) {
+	return nil, "", a.wait(ctx)
+}
+
+func (a *leftAPI) Finding(ctx context.Context, _ string) (server.Detail, error) {
+	return server.Detail{}, a.wait(ctx)
+}
+
+func (a *leftAPI) Rules(ctx context.Context) (any, error) { return nil, a.wait(ctx) }
+
+// TestClientLeft: a request whose client goes away before the answer, such as a page left while it loads, counts as
+// 499 and its span is no error; one that failed on its own is a 500 and an error, whether anyone waits for it or not.
+func TestClientLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+		span codes.Code
+	}{
+		{"the client left", nil, "499", codes.Unset},
+		{"the store failed too", errors.New("the database is gone"), "500", codes.Error},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := tracingtest.Record(t)
+			reg := prometheus.NewRegistry()
+			api := &leftAPI{fakeAPI: &fakeAPI{}, reading: make(chan struct{}), err: tc.err}
+			s, err := server.New(config.Server{Listen: "127.0.0.1:0"}, reg, func() error { return nil }, func() any { return nil }, api, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			routes := []string{"/api/findings", "/api/findings/{id}", "/api/rules"}
+			for _, route := range routes {
+				ctx, leave := context.WithCancel(t.Context())
+				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.Addr()+strings.Replace(route, "{id}", "c@1", 1), nil)
+				go func() {
+					<-api.reading
+					leave()
+				}()
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					_ = resp.Body.Close()
+					t.Errorf("%s answered %d before its client left", route, resp.StatusCode)
+				}
+				leave()
+			}
+			// A shutdown waits for the requests under way, so each is counted and its span has ended.
+			if err := s.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]float64{}
+			for _, route := range routes {
+				want[tc.code+" "+route] = 1
+			}
+			if got := requestCounts(t, reg); !maps.Equal(got, want) {
+				t.Errorf("detective_http_requests_total = %v, want %v", got, want)
+			}
+			ended := rec.Ended()
+			if len(ended) != len(routes) {
+				t.Fatalf("%d spans, want one a request", len(ended))
+			}
+			for _, sp := range ended {
+				if sp.Status().Code != tc.span || tracingtest.Attr(sp, "http.response.status_code") != tc.code {
+					t.Errorf("%s: span status %v, attributes %v", sp.Name(), sp.Status(), sp.Attributes())
+				}
+			}
+		})
+	}
+}
+
+// requestCounts is detective_http_requests_total by code and route, such as "200 /healthz".
+func requestCounts(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() == "detective_http_requests_total" {
+			for _, m := range mf.GetMetric() {
+				var ls []string // sorted by name: code, route
+				for _, l := range m.GetLabel() {
+					ls = append(ls, l.GetValue())
+				}
+				counts[strings.Join(ls, " ")] = m.GetCounter().GetValue()
+			}
+		}
+	}
+	return counts
 }
 
 // TestStream: the live displays' stream sends events as they come, behind the API's auth, with the headers that keep

@@ -386,7 +386,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			case err != nil:
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				fail(w, r, err)
 				return
 			}
 			if next != "" {
@@ -403,21 +403,21 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			cs, err := api.Candidates(r.Context(), since)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				fail(w, r, err)
 				return
 			}
 			writeJSON(w, cs)
 		})))
 		mux.Handle("GET /api/candidates/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d, err := api.Candidate(r.Context(), r.PathValue("id"))
-			if !found(w, err, "candidate") {
+			if !found(w, r, err, "candidate") {
 				return
 			}
 			writeJSON(w, d)
 		})))
 		mux.Handle("GET /api/findings/{id}", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d, err := api.Finding(r.Context(), r.PathValue("id"))
-			if !found(w, err, "finding") {
+			if !found(w, r, err, "finding") {
 				return
 			}
 			writeJSON(w, d)
@@ -438,7 +438,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				fail(w, r, err)
 				return
 			}
 			writeJSON(w, o)
@@ -446,18 +446,18 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 		mux.Handle("GET /api/store", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			info, err := api.StoreInfo(r.Context())
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				fail(w, r, err)
 				return
 			}
 			writeJSON(w, info)
 		})))
 		mux.Handle("GET /api/rules", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			v, err := api.Rules(r.Context())
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		mux.Handle("GET /api/metricml", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			v, err := api.MetricMLOverview(r.Context())
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		mux.Handle("GET /api/metricml/series", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := r.URL.Query().Get("key")
@@ -466,7 +466,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			v, err := api.MetricMLSeries(r.Context(), key)
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		mux.Handle("GET /api/metricml/wall", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			version, ok := intParam(w, r, "layout")
@@ -478,7 +478,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			v, err := api.MetricMLWall(display, version)
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		mux.Handle("GET /api/metricml/pixel", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			pin, ok := juryPin(w, r, "", "layout")
@@ -494,7 +494,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			v, err := api.MetricMLPixel(display, pin.Layout, pin.Pixel)
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		mux.Handle("GET /api/metricml/jury", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			pin, ok := juryPin(w, r, "key", "layout")
@@ -506,7 +506,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			v, err := api.MetricMLJury(display, pin)
-			answer(w, v, err)
+			answer(w, r, v, err)
 		})))
 		// The live displays as an event stream, until the client goes or the server shuts down. It may last hours, so it
 		// gets no span; its request counts when it ends.
@@ -543,7 +543,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			defer s.streams.Dec()
 			ew := &eventWriter{w: w, rc: http.NewResponseController(w)}
 			if err := api.MetricMLStream(ctx, display, version, pin, ew); err != nil && !ew.started {
-				answer(w, nil, err)
+				answer(w, r, nil, err)
 			}
 		})))
 		// Prometheus's remote_write, 1.0: snappy-compressed protobuf. 204 when taken; 4xx it doesn't send again, 5xx it does.
@@ -583,7 +583,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			body := buf.Bytes()
 			if err := api.RemoteWrite(r.Context(), body); err != nil {
-				answer(w, nil, err)
+				answer(w, r, nil, err)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -607,7 +607,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			if err := api.ReceiveAlerts(r.Context(), body); err != nil {
-				answer(w, nil, err)
+				answer(w, r, nil, err)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -629,14 +629,14 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			}
 			trace.SpanFromContext(r.Context()).SetAttributes(tracing.Finding.String(r.PathValue("id")), tracing.Feedback.String(body.Feedback),
 				tracing.Via.String(via(r)))
-			if !found(w, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r)), "finding") {
+			if !found(w, r, api.Feedback(r.Context(), r.PathValue("id"), body.Feedback, body.Note, via(r)), "finding") {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})))
-		mux.Handle("GET /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mux.Handle("GET /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			st, err := api.LogLevels()
-			answer(w, st, err)
+			answer(w, r, st, err)
 		})))
 		mux.Handle("PUT /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !sameSiteJSON(w, r, "a change of log levels") {
@@ -650,7 +650,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 			trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("detective.log.level", body.Level),
 				attribute.String("detective.log.for", body.For), tracing.Via.String(via(r)))
 			st, err := api.SetLogLevels(body, via(r))
-			answer(w, st, err)
+			answer(w, r, st, err)
 		})))
 		mux.Handle("DELETE /api/log", s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
@@ -658,7 +658,7 @@ func New(cfg config.Server, reg *prometheus.Registry, health func() error, statu
 				return
 			}
 			st, err := api.ResetLogLevels(via(r))
-			answer(w, st, err)
+			answer(w, r, st, err)
 		})))
 	}
 	// No ReadTimeout or WriteTimeout, which would end the event streams: bodies have a deadline of their own (bodyFor);
@@ -699,8 +699,21 @@ func via(r *http.Request) string {
 	return "API"
 }
 
+// statusClientLeft is the status nginx gives a request whose client went away before its answer. HTTP has none for it.
+const statusClientLeft = 499
+
+// fail answers with err and 500. A request cut short because its client went away, such as a page left while it loads,
+// is a statusClientLeft instead: nobody reads the answer, and a 500 would count it, and trace it, as a failure here.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		status = statusClientLeft
+	}
+	http.Error(w, err.Error(), status)
+}
+
 // answer writes v as JSON, or err as the status it means.
-func answer(w http.ResponseWriter, v any, err error) {
+func answer(w http.ResponseWriter, r *http.Request, v any, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -713,7 +726,7 @@ func answer(w http.ResponseWriter, v any, err error) {
 	case errors.Is(err, ErrBusy):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		fail(w, r, err)
 	default:
 		writeJSON(w, v)
 	}
@@ -860,13 +873,13 @@ func headers(next http.Handler) http.Handler {
 }
 
 // found answers a failed lookup of what, such as a finding: 404 when there's none, 500 when it failed.
-func found(w http.ResponseWriter, err error, what string) bool {
+func found(w http.ResponseWriter, r *http.Request, err error, what string) bool {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, "no such "+what, http.StatusNotFound)
 		return false
 	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		fail(w, r, err)
 		return false
 	}
 	return true
