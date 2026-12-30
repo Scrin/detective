@@ -145,6 +145,7 @@ func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity
 	did := Verification{AlertNotes: len(v.Alerts), AlertNotesDropped: len(notes)}
 	var kept []Cause
 	for i, cause := range v.Causes {
+		cause.Evidence = citations(cause.Evidence)
 		cause, added, kinds := recite(cause, p)
 		for _, a := range added {
 			notes = append(notes, fmt.Sprintf("cause %d: %s", i+1, a))
@@ -203,6 +204,24 @@ func faultSignal(c correlate.Candidate) (detect.Signal, bool) {
 
 func rank(severity string) int {
 	return len(Severities) - slices.Index(Severities, severity)
+}
+
+// citationRE finds the item a citation names, at its start, bracketed or not.
+var citationRE = regexp.MustCompile(`^[\s(\[]*(E\d+)\b`)
+
+// citations returns the IDs of the items ids name, each once. A model may add what the item is, as in "E33 (requests by
+// host, my query)": the words go, as nothing checks them. One that names no item stays as it is, for verifyCause.
+func citations(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if m := citationRE.FindStringSubmatch(id); m != nil {
+			id = m[1]
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // verifyCause returns why a cause doesn't hold, as one of the Drop constants and in words, or "" twice.

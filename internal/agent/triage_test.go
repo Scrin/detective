@@ -199,6 +199,52 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// TestVerifyCitationsWithWords: a citation that says what the item is after its ID cites the item, and only the ID is
+// kept. What it says isn't evidence, and an item that doesn't exist is still none.
+func TestVerifyCitationsWithWords(t *testing.T) {
+	r, _ := redact.New(nil, nil)
+	p := &agent.Pack{}
+	p.Add(r, "signal", "requests a second on api", "rose to 94.5/s from 2/s at 14:49", false)
+	p.Add(r, "logs", "requests", "GET /login?next=/admin HTTP/1.1 from a crawler", true)
+	for _, tc := range []struct {
+		cites, want []string // want is nil when the cause is dropped
+		quote       string
+	}{
+		{[]string{"E1 (requests by host, my query)"}, []string{"E1"}, "rose to 94.5/s"},
+		{[]string{`E1: "rose to 94.5/s from 2/s"`}, []string{"E1"}, ""},
+		{[]string{"E1 [signal]", "E1", " E2 "}, []string{"E1", "E2"}, ""},
+		{[]string{"[E1]"}, []string{"E1"}, ""},
+		{[]string{"E1 (the pool is exhausted)"}, nil, "the pool is exhausted"}, // only the citation says so
+		{[]string{"E9 (requests by host)"}, nil, ""},
+		{[]string{"E12"}, nil, ""},
+		{[]string{"E1x"}, nil, ""},
+		{[]string{"the requests in E1"}, nil, ""},
+	} {
+		c := agent.Cause{Text: "traffic rose", Evidence: slices.Clone(tc.cites)}
+		if tc.quote != "" {
+			c.Quotes = []string{tc.quote}
+		}
+		kept, notes := agent.Verify(agent.Verdict{Verdict: "anomaly", Severity: "warning", Causes: []agent.Cause{c}}, p, candidate(false), config.SeverityWarning)
+		if tc.want == nil {
+			if len(kept.Causes) != 0 {
+				t.Errorf("%q: kept %+v", tc.cites, kept.Causes)
+			}
+			continue
+		}
+		if len(kept.Causes) != 1 || !slices.Equal(kept.Causes[0].Evidence, tc.want) {
+			t.Errorf("%q: kept %+v, notes %q, want evidence %q", tc.cites, kept.Causes, notes, tc.want)
+		}
+		if !slices.Equal(c.Evidence, tc.cites) {
+			t.Errorf("%q: the model's own answer became %q", tc.cites, c.Evidence)
+		}
+	}
+	// Words after the ID don't hide that outsiders wrote the item.
+	v := agent.Verdict{Verdict: "anomaly", Severity: "warning", Causes: []agent.Cause{{Text: "a crawler", Evidence: []string{"E2 (E1 agrees)"}}}}
+	if kept, _ := agent.Verify(v, p, candidate(false), config.SeverityWarning); len(kept.Causes) != 1 || kept.Severity != "info" {
+		t.Errorf("kept %+v at %s, want one cause at info", kept.Causes, kept.Severity)
+	}
+}
+
 // TestVerifyWrappedQuotes keeps quotes the model wrapped in quotation marks, whether or not the evidence has quotation
 // marks around the same words, as a triage did with a DNS error; a quote it reworded is still dropped.
 // TestVerifyFaultFloor raises an anomaly below warning to warning when the candidate has a signature hit that's a

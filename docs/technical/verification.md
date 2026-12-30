@@ -5,7 +5,7 @@ finding never says more than the evidence holds, whatever the model wrote.
 
 - **Causes must cite real evidence,** quote it verbatim and get its numbers right, or they're dropped. A quote,
   number or time that's real but cited from the wrong item of the evidence is kept, and the cause cites the item that
-  holds it as well.
+  holds it as well. Words after an item's ID, as in "E33 (requests by host)", are left out: nothing checks them.
 - **`critical` needs deterministic evidence,** such as a full disk; the LLM's judgement alone stops at `warning`
   ([`notify.alertmanager.llm_max_severity`](configuration.md#notify)).
 - **A failure in itself is at least `warning` when it's judged an anomaly:** a candidate with a signature hit for
