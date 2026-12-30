@@ -499,6 +499,50 @@ func TestTraceExample(t *testing.T) {
 	}
 }
 
+// TestScrapeTargetGone: the evidence for scrape targets that vanished says once that nobody scrapes them any more, which
+// isn't the same as down. It doesn't for what also ends when a target is down, or for another metric's absence.
+func TestScrapeTargetGone(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := detect.Catalogue()
+	i := slices.IndexFunc(all, func(s config.Signal) bool { return s.Name == "scrape_target" })
+	shipped := strings.ReplaceAll(all[i].PromQL, "<by>", "host, job, instance")
+	api := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "web1.example.com"}, Workload: inventory.Ref{Label: "job", Value: "api"}}
+	notes := func(detector, source string, queries ...string) (n int) {
+		c := correlate.Candidate{ID: "c", Start: t0}
+		for i, q := range queries {
+			c.Signals = append(c.Signals, detect.Signal{
+				ID: strconv.Itoa(i), Detector: detector, Name: "s", Entity: api, Start: t0, Summary: "stopped reporting", Source: source, Query: q,
+			})
+		}
+		for _, it := range (&agent.Builder{Redact: red, Location: time.UTC}).Build(t.Context(), c, nil, t0).Items {
+			if it.Kind == "note" && strings.Contains(it.Text, "nobody scrapes it any more") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		what, detector, source string
+		queries                []string
+		want                   int
+	}{
+		{"the shipped signal, on two targets", config.DetectorAbsence, inventory.SourceMetrics, []string{shipped, shipped}, 1},
+		{"a custom signal of up's", config.DetectorAbsence, inventory.SourceMetrics, []string{`max by (job) (up{zone="a"})`}, 1},
+		{"beside another metric's", config.DetectorAbsence, inventory.SourceMetrics, []string{"container_cpu_seconds", shipped}, 1},
+		{"a signal that ends when the target is down", config.DetectorAbsence, inventory.SourceMetrics, []string{"max by (job) (up) == 1"}, 0},
+		{"another metric's absence", config.DetectorAbsence, inventory.SourceMetrics, []string{"container_cpu_seconds"}, 0},
+		{"a target that's down", config.DetectorHealth, inventory.SourceMetrics, []string{"up"}, 0},
+	} {
+		if got := notes(tc.detector, tc.source, tc.queries...); got != tc.want {
+			t.Errorf("%s: %d notes, want %d", tc.what, got, tc.want)
+		}
+	}
+}
+
 // TestQueryMetricsRefusesLogQueries: a log query isn't sent to the metrics store, and the model is told which of the
 // tools it has to use instead.
 func TestQueryMetricsRefusesLogQueries(t *testing.T) {

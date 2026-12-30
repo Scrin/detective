@@ -29,6 +29,10 @@ var promKeywords = []string{
 	"limitk", "limit_ratio", "and", "or", "unless", "atan2", "bool", "offset", "inf", "nan",
 }
 
+// plainWords are the PromQL aggregations that give a value for as long as any of their series has one, and the words
+// that say by which labels.
+var plainWords = []string{"sum", "avg", "min", "max", "count", "group", "by", "without"}
+
 // labelLists are the PromQL words followed by a list of label names in parentheses.
 var labelLists = []string{"by", "without", "on", "ignoring", "group_left", "group_right"}
 
@@ -119,6 +123,21 @@ func ReadsLogs(query string) bool {
 		return sel
 	})
 	return logs
+}
+
+// Follows tells whether query's series last exactly as long as metric's: it only aggregates that metric, and compares,
+// filters and joins nothing, any of which can end a series whose metric still has values.
+func Follows(query, metric string) bool {
+	var text strings.Builder
+	n, only := 0, true
+	idents, ok := scan(query, true, func(s string) { text.WriteString(s) }, func(name, sel, _ string) string {
+		n++
+		got, _ := metricName(name, sel)
+		only = only && got == metric
+		return ""
+	})
+	return ok && n > 0 && only && !strings.ContainsAny(text.String(), "<>=!") &&
+		!slices.ContainsFunc(idents, func(id string) bool { return id != metric && !slices.Contains(plainWords, strings.ToLower(id)) })
 }
 
 // metricName is the metric a selector reads, from the name before its braces, a name quoted in them or a __name__

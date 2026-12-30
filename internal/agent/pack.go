@@ -21,6 +21,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/promql"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
@@ -218,6 +219,9 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
 		sigs = sigs[:maxPackSignals]
 	}
+	if slices.ContainsFunc(sigs, unscraped) {
+		p.Add(b.Redact, "note", "what the end of a scrape target's series means", unscrapedMeans, false)
+	}
 	series, learned, breakdowns, contexts, examples := 0, 0, 0, 0, 0
 	for _, s := range sigs {
 		b.addSignal(ctx, p, s, now, &series, &learned)
@@ -238,6 +242,21 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	b.addNeighbours(p, c, others)
 	b.addPast(ctx, p, c)
 	return p
+}
+
+// unscrapedMeans explains an absence of a scrape target. It's easily taken for a target that's down, which reads 0; but
+// what ran there may have stopped all the same, so it mustn't read as harmless either.
+const unscrapedMeans = "A scrape target has a value in the metric up at every scrape: 1, or 0 when it's down or doesn't " +
+	"answer. So a target whose series ended isn't failing its scrapes: nobody scrapes it any more. One of these is why:\n" +
+	"- the scrape configuration changed: the target was removed, or renamed, and then the same address is there under " +
+	"another job or other labels;\n" +
+	"- service discovery doesn't find it any more: then what ran there may have stopped, so check that;\n" +
+	"- what scrapes it stopped, or can't send its data: then its other targets' series end too."
+
+// unscraped tells whether s is the absence of a scrape target: its query's series end only when up's do. One that
+// filters, such as up == 1, also ends when the target is down.
+func unscraped(s detect.Signal) bool {
+	return s.Detector == config.DetectorAbsence && s.Source == inventory.SourceMetrics && promql.Follows(s.Query, "up")
 }
 
 // addSignal adds s, a learned model's signal's series against their usual range, and the values behind s over time,

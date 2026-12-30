@@ -9,6 +9,9 @@ Without an `llm` section there's no triage: Detective stores and annotates candi
 The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 
 - the signals and their series, with the times their values begin or end;
+- for a scrape target that vanished, what that means: `up` is 0 while a target is down, so one whose series ended is no
+  longer scraped. It was removed or renamed in the scrape configuration, service discovery lost it (perhaps because
+  what ran there stopped), or its scraper stopped;
 - what a signal's total is made of (split by a label its query adds up over, such as the host each request was for,
   to tell a part that moved from a mix that changed);
 - log examples with the lines around the first one and counts of the values their fields take;

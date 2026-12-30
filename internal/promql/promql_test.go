@@ -175,3 +175,22 @@ func TestReadsLogs(t *testing.T) {
 		}
 	}
 }
+
+// TestFollows: only a query that does no more than aggregate a metric has series for exactly as long.
+func TestFollows(t *testing.T) {
+	for _, q := range []string{
+		"up", `up{job!="lab"}`, "max by (host, job) (up)", `sum without (instance) (up{job=~"api|web"})`, `max(up{zone="a"}) by (job)`, `{__name__="up"}`,
+	} {
+		if !Follows(q, "up") {
+			t.Errorf("doesn't follow up: %s", q)
+		}
+	}
+	for _, q := range []string{
+		"up == 1", "max by (job) (up) > 0", "max by (job) (up != 0)", `up unless on (host) node_reboot_required`, "up and on (job) build_info",
+		"max by (job) (up or probe_success)", "absent(up)", "topk(3, up)", "probe_success", "vector(1)", `up{job="a`, `{__name__=~"up|probe_success"}`, "",
+	} {
+		if Follows(q, "up") {
+			t.Errorf("follows up: %s", q)
+		}
+	}
+}
