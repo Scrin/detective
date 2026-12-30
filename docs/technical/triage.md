@@ -52,6 +52,10 @@ with a `lookback_delta` of 150 s, and a series ends where that answer ends. One 
 its values. A store that doesn't know the parameter answers the same twice, and a series there ends up to five minutes
 late. The evidence pack's tables of a metric signal's values are read the same way.
 
+Models sometimes send a log query there, such as `rate({job="api"}[5m])` or `{job="api"} |= "error"`. A metrics store
+refuses the second, and for the first would read every metric with those labels. Neither is run: the answer says to use
+the log tool, or to name the metric. Selectors without a metric's name are fine otherwise, as in `{job="api"}`.
+
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the

@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/agent"
+	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
@@ -495,5 +496,34 @@ func TestTraceExample(t *testing.T) {
 	}
 	if got := items(signal("gone", "ffffff", 0)); len(got) != 0 || !slices.Equal(missing, []string{"trace"}) {
 		t.Errorf("a trace that's gone: items %+v, missing %q", got, missing)
+	}
+}
+
+// TestQueryMetricsRefusesLogQueries: a log query isn't sent to the metrics store, and the model is told which of the
+// tools it has to use instead.
+func TestQueryMetricsRefusesLogQueries(t *testing.T) {
+	var store asked
+	tools := &agent.Tools{Sources: detect.Sources{Metrics: &store}, Now: func() time.Time { return now }, Location: time.UTC}
+	call := func(tools *agent.Tools, q string) string {
+		_, err := tools.Call(t.Context(), "query_metrics", []byte(`{"query": `+strconv.Quote(q)+`}`))
+		if err == nil {
+			t.Fatalf("%s: no error", q)
+		}
+		return err.Error()
+	}
+	bare := call(tools, `sum(rate({job="api"} |= "error" [5m]))`)
+	if len(store) != 0 {
+		t.Errorf("the store was asked %q", store)
+	}
+	if !strings.Contains(bare, "this is a log query") || strings.Contains(bare, "query_logs") || strings.Contains(bare, "list_metrics") {
+		t.Errorf("without those tools: %q", bare)
+	}
+	full := &agent.Tools{Sources: detect.Sources{Metrics: &hypervisor{}}, Lines: &journal{}, Scopes: []config.Scope{{Name: "apps"}}, Now: tools.Now, Location: time.UTC}
+	if got := call(full, `rate({job="api"}[5m])`); !strings.Contains(got, "use query_logs") || !strings.Contains(got, "list_metrics shows") {
+		t.Errorf("with those tools: %q", got)
+	}
+	// A metric query still reaches the store, whose own error comes back.
+	if got := call(tools, `rate(http_requests_total{job="api"}[5m])`); len(store) != 1 || !strings.Contains(got, "parse error") {
+		t.Errorf("a metric query: asked %q, answered %q", store, got)
 	}
 }

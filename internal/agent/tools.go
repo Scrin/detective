@@ -15,6 +15,7 @@ import (
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logmine"
+	"github.com/Scrin/detective/internal/promql"
 	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/source/alertmanager"
@@ -153,6 +154,9 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 	if strings.TrimSpace(q) == "" || t.Sources.Metrics == nil {
 		return "", errors.New("query is empty")
 	}
+	if promql.ReadsLogs(q) {
+		return "", errors.New(t.notMetrics())
+	}
 	end := t.Now()
 	start := end.Add(-time.Duration(hours * float64(time.Hour)))
 	step := max(time.Minute, (end.Sub(start) / toolMaxPoints).Truncate(time.Minute))
@@ -198,6 +202,20 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 	b.WriteString("\n")
 	b.WriteString(rows.String())
 	return b.String(), nil
+}
+
+// notMetrics tells the model why a log query wasn't run as PromQL, and which of the tools it has to use instead. The
+// text is the same for every query, as it's also the error of the tool call's span.
+func (t *Tools) notMetrics() string {
+	msg := "not run: this is a log query, with a selector that names no metric, and query_metrics runs PromQL on metrics only"
+	if t.Lines != nil && len(t.Scopes) > 0 {
+		msg += "; for log lines, use query_logs"
+	}
+	msg += "; for a metric, put its name before the braces"
+	if t.catalogue() != nil {
+		msg += " (list_metrics shows which have those labels)"
+	}
+	return msg
 }
 
 // dropRepeats ends each series of ss, q's answer, at its last real sample, where the store repeated that sample

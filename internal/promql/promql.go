@@ -68,7 +68,7 @@ func addToSelectors(query string, promql bool, ms []string) (string, bool) {
 		out strings.Builder
 		n   int
 	)
-	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(name, sel string) string {
+	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(name, sel, _ string) string {
 		n++
 		return withMatchers(name, sel, ms)
 	})
@@ -87,7 +87,7 @@ func Selectors(query string, labels map[string]string) ([]string, bool) {
 		return nil, false
 	}
 	var out []string
-	_, ok = scan(query, true, nil, func(name, sel string) string {
+	_, ok = scan(query, true, nil, func(name, sel, _ string) string {
 		s := withMatchers(name, sel, ms)
 		if s == "{}" {
 			s = ""
@@ -101,6 +101,42 @@ func Selectors(query string, labels map[string]string) ([]string, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+// ReadsLogs tells whether query, given as PromQL, is a log query: a selector that names no metric has a range, as in
+// rate({job="api"}[5m]), or a log filter, as in {job="api"} |= "error". A metrics store refuses a filter, and for such
+// a range it would read every metric with those labels.
+func ReadsLogs(query string) bool {
+	logs := false
+	// A query that can't be read to its end may still show it.
+	_, _ = scan(query, true, nil, func(name, sel, rest string) string {
+		if _, named := metricName(name, sel); !named {
+			rest = strings.TrimSpace(rest)
+			equals, filter := strings.CutPrefix(rest, "!=")
+			logs = logs || strings.HasPrefix(rest, "[") || strings.HasPrefix(rest, "|") || strings.HasPrefix(rest, "!~") ||
+				filter && strings.IndexAny(strings.TrimSpace(equals), "\"'`") == 0
+		}
+		return sel
+	})
+	return logs
+}
+
+// metricName is the metric a selector reads, from the name before its braces, a name quoted in them or a __name__
+// matcher, whose pattern it is for one that isn't an exact name. named is false when it reads metrics of any name.
+func metricName(name, sel string) (metric string, named bool) {
+	if name != "" {
+		return name, true
+	}
+	for _, m := range splitMatchers(sel[1 : len(sel)-1]) {
+		if isQuotedName(m) {
+			return m[1 : len(m)-1], true
+		}
+		if v, ok := strings.CutPrefix(m, "__name__="); ok {
+			v = strings.Trim(strings.TrimPrefix(v, "~"), "\"'`")
+			return v, v != "" && v != ".*" && v != ".+"
+		}
+	}
+	return "", false
 }
 
 // StreamSelector is the LogQL stream selector for labels, such as {host="web1", container_name="api"}.
@@ -190,15 +226,16 @@ func splitMatchers(inner string) []string {
 }
 
 // scan walks a query, copying it to emit with each selector's braces replaced by what selector returns, and returns
-// the identifiers outside strings and selectors. selector gets the metric name before the braces, if any, and the
-// braces. In PromQL, a metric name without braces gets them, empty, so selector sees every selector. ok is false for
-// an unterminated string, brace or bracket. emit and selector may be nil, to collect identifiers only.
-func scan(q string, promql bool, emit func(string), selector func(name, sel string) string) (idents []string, ok bool) {
+// the identifiers outside strings and selectors. selector gets the metric name before the braces, if any, the braces,
+// and the rest of the query after them. In PromQL, a metric name without braces gets them, empty, so selector sees
+// every selector. ok is false for an unterminated string, brace or bracket. emit and selector may be nil, to collect
+// identifiers only.
+func scan(q string, promql bool, emit func(string), selector func(name, sel, rest string) string) (idents []string, ok bool) {
 	if emit == nil {
 		emit = func(string) {}
 	}
 	if selector == nil {
-		selector = func(_, s string) string { return s }
+		selector = func(_, s, _ string) string { return s }
 	}
 	// name is the metric name whose braces come next.
 	name := ""
@@ -231,7 +268,7 @@ func scan(q string, promql bool, emit func(string), selector func(name, sel stri
 			if end < 0 {
 				return nil, false
 			}
-			emit(selector(name, q[i:end]))
+			emit(selector(name, q[i:end], q[end:]))
 			name = ""
 			i = end
 		case isDigit(c) || c == '.' && i+1 < len(q) && isDigit(q[i+1]):
@@ -270,7 +307,7 @@ func scan(q string, promql bool, emit func(string), selector func(name, sel stri
 			case k < len(q) && q[k] == '{':
 				name = id
 			default:
-				emit(selector(id, "{}"))
+				emit(selector(id, "{}", q[i:]))
 			}
 		default:
 			emit(q[i : i+1])

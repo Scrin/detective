@@ -138,3 +138,40 @@ or sum by (service) (rate({__name__=~"otel_.+"}[4m])) or up`
 		t.Error("a query without selectors: ok")
 	}
 }
+
+// TestReadsLogs: log queries given as PromQL are told from metric queries, those over several metrics or all of a small
+// exporter's included.
+func TestReadsLogs(t *testing.T) {
+	for _, q := range []string{
+		`sum(rate({job="api"}[5m]))`,
+		`topk(5, sum by (level) (count_over_time({project="shop", container="api"} [5m])))`,
+		`sum by (level) (count_over_time({project="shop"} |= "level=error" [5m]))`,
+		`{job="api"} |~ "timeout|refused"`,
+		`sum by (level) (rate({project="shop"} | json level="level" |= "" [5m]))`,
+		`count_over_time({job="api"} != "health" [1h])`,
+		`count_over_time({job="api"} !~ "health.*" [1h])`,
+		`sum(rate({job="api"} |= "unfinished [5m]))`, // a string without its end
+		`rate({__name__=~".+", job="api"}[5m])`,
+		`up{job="api"} * on (host) rate({host="web1"}[5m])`,
+	} {
+		if !ReadsLogs(q) {
+			t.Errorf("not taken for a log query: %s", q)
+		}
+	}
+	for _, q := range []string{
+		`sum(rate(http_requests_total{job="api"}[5m]))`,
+		`rate(http_requests_total[5m]) or up`,
+		`{job="weather-station"}`,
+		`count by (__name__) ({job="weather-station"})`,
+		`{job="weather-station"} != 0`,
+		`rate({__name__="http_requests_total", job="api"}[5m])`,
+		`rate({__name__=~"http_(requests|errors)_total", job="api"}[5m])`,
+		`rate({"http.requests", job="api"}[5m])`,
+		`max_over_time((time() - job_last_success_seconds{job="backup"})[1h:5m])`,
+		`http_requests_total{path="{job}[5m] |= x"}`,
+	} {
+		if ReadsLogs(q) {
+			t.Errorf("taken for a log query: %s", q)
+		}
+	}
+}
