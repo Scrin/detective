@@ -20,7 +20,10 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 - a [trace signal](detection.md#traces)'s failing span and message, how often and when it failed, and its first example
   trace summarised (its services, error spans and slowest spans), for up to two trace signals; the trace tools can read
   more;
-- changes, recurrence, alerts, neighbouring problems;
+- what changed, from two hours before it started: restarts, versions, reloads and annotations. The same change on several
+  workloads of a group in the same minute, as when a deploy restarts a stack, is one line that names them. Of more than
+  30 lines, those nearest to when a signal started are kept, with a count of the changes left out;
+- recurrence, alerts, neighbouring problems;
 - earlier findings for the same problem (by any detector) with their feedback;
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
   mistaken for a problem.

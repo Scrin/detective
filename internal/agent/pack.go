@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -124,6 +125,9 @@ const (
 	// maxPackLearned is the most learned models' signals of one candidate that get their values over time, beside the
 	// other signals' maxPackSeries: most only joined, and a busy hour brings many.
 	maxPackLearned = 2
+	// maxPackChanges is the most lines of what changed, and maxChangeNames the most workloads one of them names.
+	maxPackChanges = 30
+	maxChangeNames = 12
 	// maxPackTraces is the most trace signals of one candidate that get their example trace summarised.
 	maxPackTraces = 2
 	seriesBefore  = 2 * time.Hour
@@ -229,7 +233,7 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 		b.addLogContext(ctx, p, s, now, &contexts)
 		b.addTrace(ctx, p, s, &examples)
 	}
-	b.addChanges(p, c)
+	b.addChanges(p, c, sigs)
 	b.addSelf(p, c, now)
 	if len(c.Recurrence) > 0 {
 		var days []string
@@ -439,19 +443,96 @@ func number(v float64) string {
 	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
-func (b *Builder) addChanges(p *Pack, c correlate.Candidate) {
+// addChanges lists what changed around the candidate, in time order. When there's too much, as on a day of deploys, it
+// keeps what's nearest to when one of sigs, the signals shown, started: the cause is likelier among those than among
+// the oldest.
+func (b *Builder) addChanges(p *Pack, c correlate.Candidate, sigs []detect.Signal) {
 	if len(c.Changes) == 0 {
 		return
 	}
-	var lines []string
-	for i, ch := range c.Changes {
-		if i == 30 {
-			lines = append(lines, fmt.Sprintf("and %d more", len(c.Changes)-i))
-			break
+	var starts []time.Time
+	for _, s := range sigs {
+		if !s.JoinOnly {
+			starts = append(starts, s.Start)
 		}
-		lines = append(lines, fmt.Sprintf("%s %s: %s", ch.At.In(b.Location).Format("15:04"), ch.Kind, ch.Detail))
 	}
-	p.Add(b.Redact, "changes", "what changed in the 2 hours before", strings.Join(lines, "\n"), false)
+	if len(starts) == 0 {
+		starts = append(starts, c.Start)
+	}
+	away := func(l changeLine) time.Duration {
+		nearest := l.at.Sub(starts[0]).Abs()
+		for _, t := range starts[1:] {
+			nearest = min(nearest, l.at.Sub(t).Abs())
+		}
+		return nearest
+	}
+	lines := changeLines(c.Changes)
+	left := 0
+	if len(lines) > maxPackChanges {
+		slices.SortStableFunc(lines, func(x, y changeLine) int { return cmp.Compare(away(x), away(y)) })
+		for _, l := range lines[maxPackChanges:] {
+			left += l.changes
+		}
+		lines = lines[:maxPackChanges]
+		slices.SortStableFunc(lines, func(x, y changeLine) int { return x.at.Compare(y.at) })
+	}
+	var text strings.Builder
+	for _, l := range lines {
+		fmt.Fprintf(&text, "%s %s\n", l.at.In(b.Location).Format("15:04"), l)
+	}
+	if left > 0 {
+		fmt.Fprintf(&text, "and %d more changes, all further from when the signals started than these\n", left)
+	}
+	p.Add(b.Redact, "changes", "what changed, from 2 hours before it started", strings.TrimSuffix(text.String(), "\n"), false)
+}
+
+// changeLine is one line of what changed: a change, or the same one on several workloads of a group in the same minute,
+// as when a deploy restarts a stack's containers.
+type changeLine struct {
+	at time.Time
+	// before and after are the text around the workloads' names. A change that can't share a line has all its text in
+	// before.
+	before, after string
+	names         []string
+	changes       int
+}
+
+func (l changeLine) String() string {
+	names := strings.Join(l.names[:min(len(l.names), maxChangeNames)], ", ")
+	if more := len(l.names) - maxChangeNames; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return l.before + names + l.after
+}
+
+// changeLines returns the lines for changes, by time.
+func changeLines(changes []detect.Change) []changeLine {
+	changes = slices.Clone(changes) // the candidate's own
+	slices.SortStableFunc(changes, func(x, y detect.Change) int { return x.At.Compare(y.At) })
+	var lines []changeLine
+	for _, ch := range changes {
+		l := changeLine{at: ch.At, before: ch.Kind + ": " + ch.Detail, changes: 1}
+		if w := ch.Entity.Workload; w.Label != "" {
+			// The text names the entity in brackets, the workload last.
+			if before, after, ok := strings.Cut(l.before, "("+ch.Entity.String()+")"); ok {
+				l.before = before + "(" + strings.TrimSuffix(ch.Entity.String(), w.Value)
+				l.after, l.names = ")"+after, []string{w.Value}
+			}
+		}
+		i := slices.IndexFunc(lines, func(x changeLine) bool {
+			return len(l.names) > 0 && len(x.names) > 0 && x.before == l.before && x.after == l.after &&
+				x.at.Truncate(time.Minute).Equal(l.at.Truncate(time.Minute))
+		})
+		if i < 0 {
+			lines = append(lines, l)
+			continue
+		}
+		lines[i].changes++
+		if !slices.Contains(lines[i].names, l.names[0]) {
+			lines[i].names = append(lines[i].names, l.names[0])
+		}
+	}
+	return lines
 }
 
 // addAlerts lists the alerts and silences that mention the candidate's entities, from the first Alertmanager that

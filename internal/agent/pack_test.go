@@ -3,9 +3,11 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -569,5 +571,101 @@ func TestQueryMetricsRefusesLogQueries(t *testing.T) {
 	// A metric query still reaches the store, whose own error comes back.
 	if got := call(tools, `rate(http_requests_total{job="api"}[5m])`); len(store) != 1 || !strings.Contains(got, "parse error") {
 		t.Errorf("a metric query: asked %q, answered %q", store, got)
+	}
+}
+
+// changesItem builds the evidence for changes around signals that started at starts, and returns the item on them.
+func changesItem(t *testing.T, changes []detect.Change, starts ...time.Time) string {
+	t.Helper()
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := correlate.Candidate{ID: "c", Start: starts[0], Changes: changes}
+	for i, at := range starts {
+		c.Signals = append(c.Signals, detect.Signal{ID: strconv.Itoa(i), Detector: config.DetectorAbsence, Name: "s", Start: at, Summary: "stopped reporting"})
+	}
+	for _, it := range (&agent.Builder{Redact: red, Location: time.UTC}).Build(t.Context(), c, nil, starts[0]).Items {
+		if it.Kind == "changes" {
+			return it.Text
+		}
+	}
+	return ""
+}
+
+// restarted is the change of a container of the shop's restart.
+func restarted(at time.Time, group, name string) detect.Change {
+	e := inventory.Entity{
+		Scope: inventory.Ref{Label: "host", Value: "web1.example.com"}, Group: inventory.Ref{Label: "compose_project", Value: group},
+		Workload: inventory.Ref{Label: "container_name", Value: name},
+	}
+	return detect.Change{At: at, Kind: detect.ChangeRestart, Name: "container_start", Entity: e, Detail: "container start time (" + e.String() + ") restarted"}
+}
+
+// TestChangesNearestTheProblem: with too many changes to show, those nearest to when a signal started are kept, not the
+// oldest, and the item says how many are left out.
+func TestChangesNearestTheProblem(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var changes []detect.Change
+	for i := range 110 { // a restart every minute from 10:00 to 11:49
+		changes = append(changes, restarted(t0.Add(time.Duration(i-120)*time.Minute), "shop", fmt.Sprintf("api-%d", i)))
+	}
+	// Another in the first one's minute shares its line, but counts. The latest came in last but isn't the latest to have
+	// happened.
+	changes = append(changes, restarted(t0.Add(-2*time.Hour), "shop", "db"), restarted(t0.Add(5*time.Minute), "shop", "after"), restarted(t0.Add(-time.Minute), "shop", "cause"))
+	before := slices.Clone(changes)
+	got := strings.Split(changesItem(t, changes, t0), "\n")
+	if len(got) != 31 || !strings.HasPrefix(got[0], "11:22 ") || !strings.Contains(got[28], "=cause)") || !strings.Contains(got[29], "=after)") {
+		t.Errorf("%d lines:\n%s", len(got), strings.Join(got, "\n"))
+	}
+	if want := "and 83 more changes, "; !strings.HasPrefix(got[len(got)-1], want) {
+		t.Errorf("last line %q, want %q", got[len(got)-1], want)
+	}
+	if !reflect.DeepEqual(changes, before) {
+		t.Error("the candidate's changes were reordered")
+	}
+
+	// A signal that joined later has its own: half of the lines each, here.
+	two := changesItem(t, changes, t0, t0.Add(-100*time.Minute))
+	if !strings.Contains(two, "=cause)") || !strings.Contains(two, "10:20 ") || strings.Contains(two, "11:00 ") {
+		t.Errorf("with two signals:\n%s", two)
+	}
+
+	if few := changesItem(t, changes[:30], t0); strings.Count(few, "\n") != 29 || strings.Contains(few, "more changes") {
+		t.Errorf("with 30:\n%s", few)
+	}
+}
+
+// TestChangesOfOneDeploy: the same change on several workloads of a group in the same minute is one line that names them.
+func TestChangesOfOneDeploy(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	at := t0.Add(-10 * time.Minute)
+	version := restarted(at, "shop", "api")
+	version.Kind, version.Detail = detect.ChangeVersion, "a container's image ("+version.Entity.String()+") changed from shop/api:1.4 to shop/api:1.5"
+	note := detect.Change{At: at, Kind: detect.ChangeAnnotation, Name: "grafana_annotation", Detail: "annotation: deployed shop"}
+	got := changesItem(t, []detect.Change{
+		note, note,
+		restarted(at, "shop", "api"), restarted(at.Add(2*time.Second), "shop", "db"), restarted(at.Add(9*time.Second), "shop", "api"),
+		restarted(at.Add(3*time.Second), "blog", "web"), version, restarted(at.Add(time.Minute), "shop", "worker"),
+	}, t0)
+	const on = "(host=web1.example.com/compose_project="
+	want := strings.Join([]string{
+		"11:50 annotation: annotation: deployed shop",
+		"11:50 annotation: annotation: deployed shop",
+		"11:50 restart: container start time " + on + "shop/container_name=api, db) restarted",
+		"11:50 version: a container's image " + on + "shop/container_name=api) changed from shop/api:1.4 to shop/api:1.5",
+		"11:50 restart: container start time " + on + "blog/container_name=web) restarted",
+		"11:51 restart: container start time " + on + "shop/container_name=worker) restarted",
+	}, "\n")
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+
+	var many []detect.Change
+	for i := range 40 {
+		many = append(many, restarted(at, "shop", fmt.Sprintf("job-%02d", i)))
+	}
+	if got := changesItem(t, many, t0); strings.Contains(got, "\n") || !strings.Contains(got, "job-11 and 28 more) restarted") {
+		t.Errorf("a stack of 40:\n%s", got)
 	}
 }
