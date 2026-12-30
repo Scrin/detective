@@ -120,6 +120,9 @@ type TraceReader interface {
 const (
 	maxPackSignals = 12
 	maxPackSeries  = 6
+	// maxPackLearned is the most learned models' signals of one candidate that get their values over time, beside the
+	// other signals' maxPackSeries: most only joined, and a busy hour brings many.
+	maxPackLearned = 2
 	// maxPackTraces is the most trace signals of one candidate that get their example trace summarised.
 	maxPackTraces = 2
 	seriesBefore  = 2 * time.Hour
@@ -215,9 +218,9 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)
 		sigs = sigs[:maxPackSignals]
 	}
-	series, breakdowns, contexts, examples := 0, 0, 0, 0
+	series, learned, breakdowns, contexts, examples := 0, 0, 0, 0, 0
 	for _, s := range sigs {
-		b.addSignal(ctx, p, s, now, &series)
+		b.addSignal(ctx, p, s, now, &series, &learned)
 		b.addBreakdown(ctx, p, s, now, &breakdowns)
 		b.addLogContext(ctx, p, s, now, &contexts)
 		b.addTrace(ctx, p, s, &examples)
@@ -237,7 +240,9 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	return p
 }
 
-func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now time.Time, series *int) {
+// addSignal adds s, a learned model's signal's series against their usual range, and the values behind s over time,
+// for the first of the signals: series counts those that got them, and learned those of the learned models.
+func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now time.Time, series, learned *int) {
 	end := "still active"
 	if !s.End.IsZero() {
 		end = "ended " + s.End.In(b.Location).Format("15:04")
@@ -268,12 +273,21 @@ func (b *Builder) addSignal(ctx context.Context, p *Pack, s detect.Signal, now t
 		p.Add(b.Redact, "learned", "the series the learned models find unusual: "+s.Summary, b.learned(s), true)
 	}
 	// A trace signal's query is TraceQL, which no store of series answers: its counts are in its summary.
-	if s.Query == "" || s.Source == inventory.SourceTraces || *series >= maxPackSeries {
+	if s.Query == "" || s.Source == inventory.SourceTraces {
+		return
+	}
+	done, most, which := series, maxPackSeries, ""
+	if len(s.Series) > 0 {
+		done, most = learned, maxPackLearned
+		which = "of the series that was furthest from usual when the signal opened, " + s.Query + "\n"
+	}
+	if *done >= most {
 		return
 	}
 	if t := b.seriesTable(ctx, s, now); t != "" {
-		*series++
-		p.Add(b.Redact, "series", "the values behind: "+s.Summary, t, false)
+		*done++
+		// The query's label values come from the stack.
+		p.Add(b.Redact, "series", "the values behind: "+s.Summary, which+t, untrustedRE.MatchString(which))
 	}
 }
 
@@ -324,7 +338,10 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 			continue
 		}
 		for _, pt := range q.Points {
-			sum[pt.T] += pt.V
+			// A mean or a percentile of nothing is NaN: no value then.
+			if !math.IsNaN(pt.V) {
+				sum[pt.T] += pt.V
+			}
 		}
 	}
 	if len(sum) == 0 {
@@ -374,9 +391,11 @@ func (b *Builder) learned(s detect.Signal) string {
 	return t.String()
 }
 
+// hasLabels tells whether a queried series' labels, have, include want, a signal's. The metric's name doesn't count: a
+// learned model's signal has it, and the query layer leaves it out of a series' labels, as rate() does.
 func hasLabels(have, want map[string]string) bool {
 	for k, v := range want {
-		if have[k] != v {
+		if k != "__name__" && have[k] != v {
 			return false
 		}
 	}

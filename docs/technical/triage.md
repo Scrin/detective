@@ -12,7 +12,8 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 - what a signal's total is made of (split by a label its query adds up over, such as the host each request was for,
   to tell a part that moved from a mix that changed);
 - log examples with the lines around the first one and counts of the values their fields take;
-- a learned model's signal's series against the range its models saw;
+- a learned model's signal's series against the range its models saw, and, for up to two such signals, the values over
+  time of the series that was furthest from usual when the signal opened;
 - a [trace signal](detection.md#traces)'s failing span and message, how often and when it failed, and its first example
   trace summarised (its services, error spans and slowest spans), for up to two trace signals; the trace tools can read
   more;

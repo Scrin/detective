@@ -141,8 +141,8 @@ trains most of a ring of 18 models, one every 3 hours), through the `prometheus`
 
 An entity's anomalous series of one metric family make a `metricml` signal. It starts as one that only joins other
 detectors' candidates, as evidence, and draws no other signal into them; it's promoted to open a candidate of its own
-when its family also meets the `open` conditions. Triage sees the series against the range its models saw
-([Triage](triage.md#the-evidence-pack)).
+when its family also meets the `open` conditions. Triage sees the series against the range its models saw,
+and the values over time of the one furthest from usual ([Triage](triage.md#the-evidence-pack)).
 
 - **The conditions** (`metricml.join` and `metricml.open`): a share of the family's scored series on the entity
   anomalous at once, and at least so many of them; or one series anomalous long enough, far enough beyond its models'

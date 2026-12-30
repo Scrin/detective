@@ -3,14 +3,18 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	pconfig "github.com/prometheus/common/config"
+	"github.com/prometheus/common/model"
 
 	"github.com/Scrin/detective/internal/agent"
 	"github.com/Scrin/detective/internal/conn"
@@ -274,6 +278,93 @@ func TestLearnedSeries(t *testing.T) {
 		if it.Kind == "learned" && !strings.HasPrefix(it.Text, "This family was anomalous on 5 of the 7 days before on this entity") {
 			t.Errorf("a habitual family's learned item %q doesn't open by saying so", it.Text)
 		}
+	}
+}
+
+// modelled answers each query with one series that has the metric's name and labels, as Prometheus does for a plain
+// selector: 3 until rose, then 9, and NaN at none.
+type modelled struct {
+	labels     model.Metric
+	rose, none time.Time
+	asked      *[]string
+}
+
+func (m modelled) QueryRange(_ context.Context, q string, r v1.Range, _ ...v1.Option) (model.Value, v1.Warnings, v1.Infos, error) {
+	*m.asked = append(*m.asked, q)
+	ss := &model.SampleStream{Metric: m.labels}
+	for t := r.Start; !t.After(r.End); t = t.Add(r.Step) {
+		v := 3.0
+		switch {
+		case t.Equal(m.none):
+			v = math.NaN()
+		case !t.Before(m.rose):
+			v = 9
+		}
+		ss.Values = append(ss.Values, model.SamplePair{Timestamp: model.TimeFromUnixNano(t.UnixNano()), Value: model.SampleValue(v)})
+	}
+	return model.Matrix{ss}, nil, nil, nil
+}
+
+// TestLearnedTable: a learned model's signal, whose labels include its metric's name, gets the values of the series its
+// query names, through the query layer, which leaves that name out. Only the first two do, and they take none of the
+// tables the other signals get.
+func TestLearnedTable(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	api := modelled{labels: model.Metric{"__name__": "queue_depth", "host": "db1", "queue": "mail"}, rose: t0, none: t0.Add(-time.Hour), asked: &asked}
+	b := &agent.Builder{Sources: detect.Sources{Metrics: query.NewMetrics(api, 1)}, Redact: red, Location: time.UTC}
+	host := inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}}
+	c := correlate.Candidate{ID: "c", Start: t0}
+	for i := range 3 {
+		n := strconv.Itoa(i)
+		c.Signals = append(c.Signals, detect.Signal{
+			ID: "metricml/" + n, Detector: "metricml", Entity: host, Start: t0, Summary: "learned " + n, JoinOnly: true, Source: inventory.SourceMetrics,
+			Query: `queue_depth{host="db1", queue="mail"}`, Labels: map[string]string{"__name__": "queue_depth", "host": "db1", "queue": "mail"},
+			Series: []detect.SeriesNote{{Query: `queue_depth{host="db1", queue="mail"}`, Kind: "gauge", Shape: true, Since: t0}},
+		})
+	}
+	for i := range 7 {
+		n := strconv.Itoa(i)
+		c.Signals = append(c.Signals, detect.Signal{
+			ID: "deviation/" + n, Detector: "deviation", Entity: host, Start: t0.Add(time.Minute), Summary: "depth " + n, Source: inventory.SourceMetrics,
+			Query: "sum by (host) (queue_depth)", Labels: map[string]string{"host": "db1"}, Score: 1,
+		})
+	}
+	tables := map[string]string{}
+	for _, it := range b.Build(t.Context(), c, nil, t0.Add(20*time.Minute)).Items {
+		if it.Kind == "series" {
+			tables[strings.TrimPrefix(it.Title, "the values behind: ")] = it.Text
+		}
+	}
+	learned, others := 0, 0
+	for title := range tables {
+		if strings.HasPrefix(title, "learned") {
+			learned++
+		} else {
+			others++
+		}
+	}
+	if learned != 2 || others != 6 {
+		t.Errorf("%d learned models' signals and %d others got their values, want 2 and 6", learned, others)
+	}
+	got := tables["learned 0"]
+	head := "of the series that was furthest from usual when the signal opened, queue_depth{host=\"db1\", queue=\"mail\"}\n" +
+		"every 5m0s from 12:00 to 14:20; min 3, median 3, max 9\n12:00  3\n"
+	if !strings.HasPrefix(got, head) || !strings.HasSuffix(got, "13:55  3\n14:00  9  <- during the signal\n14:05  9  <- during the signal\n"+
+		"14:10  9  <- during the signal\n14:15  9  <- during the signal\n14:20  9  <- during the signal\n") {
+		t.Errorf("got\n%s\nwant it to begin\n%s", got, head)
+	}
+	// Where the value isn't a number, there's no row.
+	if strings.Contains(got, "NaN") || strings.Contains(got, "\n13:00  ") || !strings.Contains(got, "\n12:55  3\n13:05  3\n") {
+		t.Errorf("a value that isn't a number: got\n%s", got)
+	}
+	// Each table is one query and its repeat with a short lookback; the third learned signal isn't asked for.
+	if n := len(asked); n != 2*(2+6) {
+		t.Errorf("the metrics store was asked %d times, want %d: %q", n, 2*(2+6), asked)
 	}
 }
 
