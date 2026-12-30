@@ -511,7 +511,9 @@ func changeLines(changes []detect.Change) []changeLine {
 	slices.SortStableFunc(changes, func(x, y detect.Change) int { return x.At.Compare(y.At) })
 	var lines []changeLine
 	for _, ch := range changes {
-		l := changeLine{at: ch.At, before: ch.Kind + ": " + ch.Detail, changes: 1}
+		// An annotation's text begins with its kind already. Said twice, the model quotes it once, and the verifier
+		// doesn't find the quote.
+		l := changeLine{at: ch.At, before: ch.Kind + ": " + strings.TrimPrefix(ch.Detail, ch.Kind+": "), changes: 1}
 		if w := ch.Entity.Workload; w.Label != "" {
 			// The text names the entity in brackets, the workload last.
 			if before, after, ok := strings.Cut(l.before, "("+ch.Entity.String()+")"); ok {

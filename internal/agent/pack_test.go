@@ -650,8 +650,8 @@ func TestChangesOfOneDeploy(t *testing.T) {
 	}, t0)
 	const on = "(host=web1.example.com/compose_project="
 	want := strings.Join([]string{
-		"11:50 annotation: annotation: deployed shop",
-		"11:50 annotation: annotation: deployed shop",
+		"11:50 annotation: deployed shop",
+		"11:50 annotation: deployed shop",
 		"11:50 restart: container start time " + on + "shop/container_name=api, db) restarted",
 		"11:50 version: a container's image " + on + "shop/container_name=api) changed from shop/api:1.4 to shop/api:1.5",
 		"11:50 restart: container start time " + on + "blog/container_name=web) restarted",
