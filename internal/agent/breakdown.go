@@ -51,6 +51,9 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 	if *done >= maxBreakdowns || b.Split == nil || s.Source != inventory.SourceMetrics || s.Query == "" {
 		return
 	}
+	if len(s.Series) > 0 {
+		return // a learned model's signal: its query is one series, which has no parts
+	}
 	cat, ok := b.Sources.Metrics.(MetricCatalogue)
 	if !ok {
 		return

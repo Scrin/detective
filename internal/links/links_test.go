@@ -256,6 +256,16 @@ func TestSignalLinks(t *testing.T) {
 		t.Errorf("range = %+v: want an hour before to half an hour after", p.Range)
 	}
 
+	// A learned model's signal carries its metric's name as a label, which its query has already.
+	learned := metric
+	learned.Labels = map[string]string{"__name__": "queue_depth", "host": "web1.example.com", "job": "shop"}
+	learned.Query = `queue_depth{host="web1.example.com", job="shop"}`
+	if ls := b.Signal(learned, now); len(ls) != 1 {
+		t.Errorf("learned model's signal links = %+v", ls)
+	} else if _, p := pane(t, ls[0].URL); p.Queries[0]["expr"] != learned.Query {
+		t.Errorf("learned model's query = %v, want %s", p.Queries[0]["expr"], learned.Query)
+	}
+
 	// A log template signal has no query: its entity's streams, up to now while it's active.
 	template := detect.Signal{Source: inventory.SourceLoki, Start: start, Entity: web, Labels: map[string]string{"host": "web1.example.com"}}
 	ls = b.Signal(template, now)

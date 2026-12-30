@@ -19,6 +19,9 @@ import (
 // proxy is a proxy's request latency by the host each request was for, before and during a signal that starts at
 // start, and its total over all hosts.
 type proxy struct {
+	// learned makes the signal a learned model's, and reads counts what was read for it.
+	learned bool
+	reads   int
 	// detector found the signal, a deviation unless set.
 	detector string
 	// start is the signal's start, and rose when the values changed; at start, unless set.
@@ -28,6 +31,7 @@ type proxy struct {
 }
 
 func (p *proxy) Range(_ context.Context, q string, from, to time.Time, step time.Duration) ([]query.Series, error) {
+	p.reads++
 	rose := p.rose
 	if rose.IsZero() {
 		rose = p.start
@@ -68,6 +72,7 @@ func (*proxy) Names(context.Context, []string, time.Time, time.Time) ([]string, 
 }
 
 func (p *proxy) SeriesLabels(context.Context, []string, time.Time, time.Time) ([]map[string]string, bool, error) {
+	p.reads++
 	var out []map[string]string
 	for h := range p.during {
 		for _, le := range []string{"0.1", "1", "+Inf"} {
@@ -105,6 +110,9 @@ func breakdown(t *testing.T, p *proxy, masked ...string) string {
 		Start: p.start, Baseline: 0.05, Summary: "95th percentile duration of checkout's requests rose to 1 s from 50 ms",
 		Query: "histogram_quantile(0.95, sum by (service, le) (rate(latency_bucket[4m])))",
 	}
+	if p.learned {
+		s.Series = []detect.SeriesNote{{Key: "span_latency"}}
+	}
 	c := correlate.Candidate{ID: "c", Start: p.start, Signals: []detect.Signal{s}}
 	for _, it := range b.Build(t.Context(), c, nil, p.start.Add(30*time.Minute)).Items {
 		if it.Kind == "breakdown" {
@@ -126,6 +134,19 @@ func TestBreakdownMasked(t *testing.T) {
 	}, "http_host")
 	if strings.Contains(got, "example.com") || !regexp.MustCompile(`\n  http_host_[0-9a-f]{4}: 10 → 10\.5\n`).MatchString(got) {
 		t.Errorf("got\n%s\nwant each part masked", got)
+	}
+}
+
+// TestBreakdownLearned: a learned model's signal is one series, which has no parts, so nothing is read to look for them.
+func TestBreakdownLearned(t *testing.T) {
+	p := &proxy{
+		learned: true, start: time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC),
+		before: map[string]float64{"shop.example.com": 0.05, "api.example.com": 0.04},
+		during: map[string]float64{"shop.example.com": 0.05, "api.example.com": 2},
+		total:  [2]float64{0.05, 1},
+	}
+	if got := breakdown(t, p); got != "" || p.reads > 1 {
+		t.Errorf("read %d times, got\n%s\nwant no breakdown, and no reads but the signal's own series", p.reads, got)
 	}
 }
 

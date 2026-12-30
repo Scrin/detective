@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
+	"github.com/Scrin/detective/internal/promql"
 )
 
 // TestPromQLNames: a signal's query writes plain names bare, as before, and quotes any other, so a pushed name that
@@ -36,6 +37,10 @@ func TestPromQLNames(t *testing.T) {
 	} {
 		if got := promQL(tc.labels, tc.kind); got != tc.want {
 			t.Errorf("%v:\n got %s\nwant %s", tc.labels, got, tc.want)
+		}
+		// It's one series already, so narrowing it to its labels, as its link into Explore does, changes nothing.
+		if got, _ := promql.Narrow(tc.want, tc.labels); got != tc.want {
+			t.Errorf("%v: narrowed to\n%s\nwant it unchanged:\n%s", tc.labels, got, tc.want)
 		}
 	}
 }

@@ -68,9 +68,9 @@ func addToSelectors(query string, promql bool, ms []string) (string, bool) {
 		out strings.Builder
 		n   int
 	)
-	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(_, sel string) string {
+	_, ok := scan(query, promql, func(s string) { out.WriteString(s) }, func(name, sel string) string {
 		n++
-		return withMatchers(sel, ms)
+		return withMatchers(name, sel, ms)
 	})
 	if !ok || n == 0 {
 		return query, false
@@ -88,7 +88,7 @@ func Selectors(query string, labels map[string]string) ([]string, bool) {
 	}
 	var out []string
 	_, ok = scan(query, true, nil, func(name, sel string) string {
-		s := withMatchers(sel, ms)
+		s := withMatchers(name, sel, ms)
 		if s == "{}" {
 			s = ""
 		}
@@ -135,21 +135,32 @@ func matchers(labels map[string]string) ([]string, bool) {
 	return ms, true
 }
 
-// withMatchers adds ms to a selector's braces, sel, leaving out those it has already.
-func withMatchers(sel string, ms []string) string {
+// withMatchers adds ms to a selector's braces, sel, leaving out those it has already. name is the metric name before
+// the braces, if any. A selector that names its metric, before the braces or quoted in them, doesn't get a __name__
+// matcher: Prometheus refuses a name set twice, and a mean's label is its family's name, not that of the _sum and
+// _count it reads.
+func withMatchers(name, sel string, ms []string) string {
 	inner := strings.TrimSpace(sel[1 : len(sel)-1])
 	inner = strings.TrimSpace(strings.TrimSuffix(inner, ","))
 	have := splitMatchers(inner)
+	named := name != "" || slices.ContainsFunc(have, isQuotedName)
 	var add []string
 	if inner != "" {
 		add = append(add, inner)
 	}
 	for _, m := range ms {
-		if !slices.Contains(have, m) {
-			add = append(add, m)
+		if named && strings.HasPrefix(m, "__name__=") || slices.Contains(have, m) {
+			continue
 		}
+		add = append(add, m)
 	}
 	return "{" + strings.Join(add, ", ") + "}"
+}
+
+// isQuotedName tells whether m, one of splitMatchers's, is a metric name in quotes, as in {"http.requests"}, and not a
+// matcher.
+func isQuotedName(m string) bool {
+	return m != "" && strings.IndexByte("\"'`", m[0]) >= 0 && stringEnd(m, 0) == len(m)
 }
 
 // splitMatchers splits a selector's matchers at the commas outside strings, without the spaces around the

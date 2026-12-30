@@ -49,6 +49,30 @@ func TestNarrowPromQL(t *testing.T) {
 			`sum by (exporter) (rate({__name__=~"otelcol_.+", exporter = "otlp"}[4m])) or label_value_absent("{x}")`,
 		},
 		{
+			"a learned model's one series: the name isn't set twice",
+			`time() - boot_time{host="web1", job="node"}`,
+			map[string]string{"__name__": "boot_time", "host": "web1", "job": "node"},
+			`time() - boot_time{host="web1", job="node"}`,
+		},
+		{
+			"a learned model's mean: its family's name isn't its parts'",
+			`rate(wait_seconds_sum{host="web1"}[5m]) / rate(wait_seconds_count{host="web1"}[5m])`,
+			map[string]string{"__name__": "wait_seconds", "host": "web1"},
+			`rate(wait_seconds_sum{host="web1"}[5m]) / rate(wait_seconds_count{host="web1"}[5m])`,
+		},
+		{
+			"a name in quotes",
+			`rate({"http.requests", host="web1"}[5m])`,
+			map[string]string{"__name__": "http.requests", "host": "web1", "job": "shop"},
+			`rate({"http.requests", host="web1", job="shop"}[5m])`,
+		},
+		{
+			"selectors without one name of their own get it, a quoted label name isn't one",
+			`count by (__name__) ({job="shop"}) or count by (__name__) ({"service.name"="shop", __name__=~"queue_.+"})`,
+			map[string]string{"__name__": "queue_depth"},
+			`count by (__name__) ({job="shop", __name__="queue_depth"}) or count by (__name__) ({"service.name"="shop", __name__=~"queue_.+", __name__="queue_depth"})`,
+		},
+		{
 			"a join takes labels from one side: filtered after instead",
 			"max by (host) (\n  a[4m]\n  - ignoring (remote_name, url) group_right\n  b[4m]\n) > 120",
 			map[string]string{"host": "web1.example.com", "remote_name": "mimir"},
@@ -102,6 +126,10 @@ or sum by (service) (rate({__name__=~"otel_.+"}[4m])) or up`
 	}
 	if !ok || !slices.Equal(got, want) {
 		t.Errorf("got %v %q\nwant %q", ok, got, want)
+	}
+	named := map[string]string{"__name__": "up", "job": "node"}
+	if got, ok := Selectors(`up{job="node"}`, named); !ok || !slices.Equal(got, []string{`up{job="node"}`}) {
+		t.Errorf("with the metric's name as a label: %q, %v", got, ok)
 	}
 	if got, ok := Selectors("up + up", nil); !ok || !slices.Equal(got, []string{"up"}) {
 		t.Errorf("without labels: %q, %v", got, ok)
