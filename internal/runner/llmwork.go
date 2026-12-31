@@ -124,6 +124,9 @@ func (w *worker) doTriage(ctx context.Context, t triageJob) {
 	}
 	cs, err := w.triager.Triage(ctx, t.candidate, pack, w.maxLLM)
 	agent.EndTriage(span, cs, err)
+	if err != nil && ctx.Err() != nil {
+		return // cut short by the stop, which says nothing about the LLM: the next start takes the candidate up again
+	}
 	select {
 	case w.triaged <- triaged{candidate: t.candidate, judgement: t.judgement, cs: cs, err: err, took: time.Since(started), span: span.SpanContext()}:
 	case <-ctx.Done():

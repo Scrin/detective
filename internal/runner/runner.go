@@ -689,6 +689,34 @@ func (r *Runner) loop(ctx context.Context) error {
 	}
 }
 
+// finishWithin is how long an evaluation may go on with what it found once Detective is asked to stop. It's short, as
+// what the stop saves after it, seconds of work with many learned models, matters more, and Docker kills a container
+// 10 seconds after asking it to stop unless told otherwise.
+const finishWithin = 3 * time.Second
+
+// finishing returns a context with ctx's values for what an evaluation does with what it found: it ends finishWithin
+// after ctx does, counted from now when ctx has ended already, or when the function returned is called.
+func (r *Runner) finishing(ctx context.Context) (context.Context, context.CancelFunc) {
+	fctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-fctx.Done():
+			return
+		}
+		t := time.NewTimer(finishWithin)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			r.log.WarnContext(fctx, "evaluation cut short by the stop", "after", finishWithin,
+				"effect", "what it found and hadn't saved or sent yet is lost, unless it still holds after the next start")
+			cancel()
+		case <-fctx.Done():
+		}
+	}()
+	return fctx, cancel
+}
+
 // tick evaluates everything after from, up to and including to. Each evaluation is a trace of its own.
 func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	started := time.Now()
@@ -718,6 +746,11 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		}
 		res.Changes = append(res.Changes, detect.AnnotationChanges(as, r.cfg.Notify.GrafanaAnnotations.Tags)...)
 	}
+	// What was found is saved, shown and sent even when Detective has been asked to stop meanwhile: the next start
+	// evaluates from its own start on, so it would find it again only if it still holds.
+	reading := ctx
+	ctx, finished := r.finishing(ctx)
+	defer finished()
 	cctx, cspan := tracing.Start(ctx, "correlate")
 	opened, closed, merged := r.corr.Update(res, to)
 	active := r.engine.Active()
@@ -878,6 +911,9 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	if err := r.st.SetCursor(ctx, "evaluated", to); err != nil {
 		r.storeFailed(ctx, "cursor", err)
 	}
+	// What was found is saved. A stop saves the rest itself, after the loop.
+	finished()
+	ctx = reading
 	if r.clk.Now().Sub(r.savedAt) >= saveStateEvery {
 		sctx, sspan := tracing.Start(ctx, "save state")
 		r.saveState(sctx)
@@ -1043,8 +1079,8 @@ func (r *Runner) storeFailed(ctx context.Context, op string, err error, attrs ..
 }
 
 // cutShort says whether a store operation failed only because Detective was asked to stop in the middle of an
-// evaluation, which says nothing about the store: it's logged at DEBUG and counted nowhere. What it would have saved
-// is lost, as at a crash, but for the state saved after the loop ends.
+// evaluation, which says nothing about the store: it's logged at DEBUG and counted nowhere. What an evaluation found
+// isn't cut short like that, unless saving it takes too long (finishing), and the stop saves the rest after the loop.
 func (r *Runner) cutShort(ctx context.Context, op string, err error, attrs ...any) bool {
 	if !errors.Is(ctx.Err(), context.Canceled) || !errors.Is(err, context.Canceled) {
 		return false

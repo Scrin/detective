@@ -79,8 +79,11 @@ weeks of history from the metrics store and Loki and a day of log lines.
   saved history is at most about 20 MB.
 - Upgrading from v0.4.0 to a version after v0.5.0 reads the history whole once; upgrading to v0.4.1 or v0.5.0 first
   avoids it. From v0.3.0 or earlier, it's read whole once either way.
-- A stop in the middle of an evaluation cuts it short: a problem it had just found and not saved yet is found again
-  after the restart only if it still holds.
+- A stop in the middle of an evaluation ends its reads, and gives it 3 seconds to save, show and send what it found:
+  the next start doesn't evaluate that time again. If that's too short, as when the database hangs, it logs
+  `evaluation cut short by the stop`, and a problem it hadn't saved is found again only if it still holds.
+- After that, a stop saves the state above, which takes several seconds with many learned models. Docker kills a
+  container 10 seconds after asking it to stop, which is like a crash: give it longer (`stop_grace_period` in Compose).
 - The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the
   looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with
   their findings and annotations.
