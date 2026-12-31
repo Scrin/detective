@@ -29,7 +29,7 @@ flowchart LR
 1. **[Detection](detection.md):** each minute, the detectors evaluate the signal catalogue against the metrics store
    and read the log scopes from Loki; a series that does something it usually doesn't opens a signal.
 2. **[Correlation](correlation.md):** signals of one problem, by workload, host or group and time, become a candidate,
-   with the changes before it and whether it happened at this time on earlier days.
+   with the changes around it and whether it happened at this time on earlier days.
 3. **[Triage](triage.md):** a settled candidate is judged by the LLM, from an evidence pack code built and
    [redacted](redaction.md), with a few read-only queries of its own.
 4. **[Verification](verification.md):** code checks the verdict's claims against the evidence and the severity against

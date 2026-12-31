@@ -18,8 +18,8 @@ workload, a scope and a group; `detective discover` suggests it.
 - **A signal without a host,** such as a trace service's latency, is about a workload that may run on several hosts. It
   brings no host into its candidate, and joins a candidate of the same workload on one host only when the two start
   within half an hour of each other.
-- **Changes,** such as a restart or a deploy just before, are attached to the candidate they precede
-  ([Detection](detection.md#changes)).
+- **Changes,** such as a restart or a deploy, are attached to a candidate from two hours before it started until it
+  closes ([Detection](detection.md#changes)).
 - **One signal can link two open candidates,** which are then one problem: they're folded into the oldest, unless
   another has a finding that notified, or would have in shadow mode. Then they're folded into that one, so its alert
   carries on instead of resolving while the other is judged again and notifies the same problem under another name;

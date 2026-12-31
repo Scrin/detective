@@ -6,7 +6,7 @@ import { SeverityBadge } from './badges'
 import Spark from './Spark'
 import { GrafanaLink, Panel } from './ui'
 
-// A candidate's signals, with their links into Grafana, and the changes before it: in a finding's detail and a
+// A candidate's signals, with their links into Grafana, and the changes around it: in a finding's detail and a
 // candidate's.
 
 const linkLabels: Record<Link['name'], string> = { query: 'Query in Grafana', logs: 'Logs in Grafana' }
@@ -121,7 +121,7 @@ export function Signals({
       </ul>
       {c.changes && c.changes.length > 0 && (
         <div className="mt-3 border-t border-zinc-800 pt-3">
-          <h3 className="text-xs font-medium text-zinc-500">Changes before it</h3>
+          <h3 className="text-xs font-medium text-zinc-500">Changes around it</h3>
           <ul className="mt-1 space-y-0.5 text-zinc-300">
             {c.changes.map((ch) => (
               <li key={`${ch.at}${ch.detail}`}>

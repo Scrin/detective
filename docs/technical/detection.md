@@ -113,7 +113,7 @@ how much fails; this tells when something fails that didn't before, however litt
 ## Changes
 
 Restarts, version and image changes, configuration reloads and Grafana annotations are attached to the candidates
-that follow them, so triage sees what changed just before a problem.
+around them, so triage sees what changed just before a problem and while it lasts.
 
 ## Learned models (experimental)
 
