@@ -331,6 +331,82 @@ func TestTriageLateAfterRetry(t *testing.T) {
 	}
 }
 
+// TestJudgedAsItCloses: a verdict that comes back in the evaluation that closes its candidate goes to the candidate as
+// it ended. Taken for open, it would stay open in the store and on its annotation, and its alert would fire until the
+// next start.
+func TestJudgedAsItCloses(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 29, 21, 0, 0, 0, time.UTC)
+	evaluated, quiet := t0.Add(time.Hour), t0.Add(45*time.Minute)
+	r, fake, clk, st := annotationRunner(t, evaluated.Add(2*time.Minute))
+	sink := &alertSink{}
+	n := notifyRunner(t, sink, t0)
+	r.cfg.Notify.Shadow = false
+	r.work, r.notifier, r.capped, r.unsent = newWorker(), n.notifier, map[string]int{}, map[string]bool{}
+	c := correlate.Candidate{
+		ID: "c@1", Fingerprint: "c", Start: t0, LastActive: quiet, Title: "disk busy",
+		Signals: []detect.Signal{{
+			ID: "disk", Detector: "deviation", Entity: inventory.Entity{Scope: inventory.Ref{Label: "host", Value: "db1"}},
+			Start: t0, End: quiet, Summary: "disk busy",
+		}},
+	}
+	if err := st.SaveCandidate(ctx, c, 6, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCursor(ctx, "evaluated", evaluated); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.resumeLeftOpen(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Its first triage goes to the worker while it's open.
+	r.pending[c.ID] = &pendingTriage{due: evaluated, first: evaluated, wanted: evaluated, signals: 1}
+	r.tick(ctx, evaluated, evaluated.Add(time.Minute))
+	var job triageJob
+	select {
+	case job = <-r.work.triage:
+	default:
+		t.Fatal("no triage handed to the worker")
+	}
+	r.work.triaged <- triaged{candidate: job.candidate, judgement: job.judgement, cs: &agent.Case{
+		Candidate: c.ID, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "high", Title: "The disk on db1 fails", Summary: "S."},
+	}}
+	closes := quiet.Add(correlate.Linger)
+	clk.Set(closes.Add(time.Minute))
+	r.tick(ctx, evaluated.Add(time.Minute), closes)
+
+	stored, err := st.Candidate(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := st.FindingOf(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.End.Equal(quiet) || !f.End.Equal(quiet) {
+		t.Errorf("stored: the candidate ends at %v and its finding at %v, want both where it went quiet, %v", stored.End, f.End, quiet)
+	}
+	if open, err := st.OpenCandidates(ctx); err != nil || len(open) != 0 {
+		t.Errorf("open in the store: %d candidates (%v), want none for the next start to take up", len(open), err)
+	}
+	if end := fake.bodies["PATCH /api/annotations/6"]["timeEnd"]; end != float64(quiet.UnixMilli()) {
+		t.Errorf("the annotation ends at %v, want %v", end, quiet.UnixMilli())
+	}
+	if len(r.findings) != 0 {
+		t.Errorf("held as ongoing: %d findings", len(r.findings))
+	}
+	sent := sink.received()
+	if len(sent) != 1 || len(sent[0]) != 1 || !sent[0][0].EndsAt.Equal(quiet) {
+		t.Fatalf("sent: %+v, want its alert once, ended", sent)
+	}
+	clk.Set(closes.Add(2 * time.Minute))
+	r.tick(ctx, closes, closes.Add(time.Minute))
+	if again := len(sink.received()) - len(sent); again != 0 {
+		t.Errorf("its alert was sent again %d times after it ended", again)
+	}
+}
+
 // TestPastLeavesItsOwnOut: when a candidate is judged again, its own finding isn't among the earlier ones for the same
 // problem, which are as many as for one judged for the first time.
 func TestPastLeavesItsOwnOut(t *testing.T) {

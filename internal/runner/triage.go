@@ -171,6 +171,10 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 	if r.work == nil {
 		return
 	}
+	// Before the verdicts: one that comes back as its candidate closes is about the candidate as it ended.
+	for _, c := range append(slices.Clone(open), closed...) {
+		r.lastSeen[c.ID] = c
+	}
 	for done := false; !done; {
 		select {
 		case t := <-r.work.triaged:
@@ -183,15 +187,8 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 	r.queueRechecks(ctx, now, open)
 	r.releaseHeld(ctx, now, open)
 	r.notifyUntriaged(ctx, now, open)
-	known := map[string]correlate.Candidate{}
-	for _, c := range append(slices.Clone(open), closed...) {
-		known[c.ID] = c
-	}
 	for id, p := range r.pending {
-		c, ok := known[id]
-		if !ok {
-			c, ok = r.lastSeen[id]
-		}
+		c, ok := r.lastSeen[id]
 		if !ok || p.inflight || now.Before(p.due) {
 			continue
 		}
@@ -216,9 +213,6 @@ func (r *Runner) triage(ctx context.Context, now time.Time, open, closed []corre
 		r.logs.triage.DebugContext(ctx, "triage sent to the LLM worker", "candidate", id, "attempt", p.attempts, "signals", len(c.Signals),
 			"judgement", max(job.judgement, 1))
 		r.work.triage <- job
-	}
-	for _, c := range append(slices.Clone(open), closed...) {
-		r.lastSeen[c.ID] = c
 	}
 	// Keep snapshots only of candidates still open or waiting for triage.
 	isOpen := map[string]bool{}
