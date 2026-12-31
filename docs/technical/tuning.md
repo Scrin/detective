@@ -94,9 +94,11 @@ actually cost.
   says the replays go without.
 - **`-runs N`** judges each case N times. Models answer the same question differently from one time to the next; the
   unsteady column counts the cases whose answers disagreed on notifying.
-- **`-parallel N`** lets N variants judge at once, each still one case at a time and at its own
-  `requests_per_minute`, so a comparison takes about as long as its slowest variant rather than all of them added up.
-  The report is the same; only the progress lines come in another order.
+- **`-parallel N`** makes N judgements at once, over all the variants, instead of one after another. Most of a
+  judgement's time is the model's, so ten at once take little more than a tenth of the time. Each variant's
+  [`requests_per_minute`](configuration.md#llm) still holds for its judgements together: raise it as far as the
+  provider allows, or they wait for each other. With `-live` the stack is read faster too, within what `-pace` and the
+  query layer allow. The report is the same; only the progress lines come in another order.
 - `-cases` names findings to judge, labelled or not; `-since` keeps the recent ones; `-out` writes every answer as
   JSON lines.
 - **A finding judged again** is a case for each judgement that got feedback: its earlier ones are named with `#n`,

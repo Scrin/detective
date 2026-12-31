@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -56,10 +57,11 @@ func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, 
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
 	}
-	rp, err := newReplayer(cfg, cfg.LLM, eps, sources, lines, split)
+	rps, err := newReplayers(cfg, cfg.LLM, eps, sources, lines, split, 1)
 	if err != nil {
 		return nil, err
 	}
+	rp := rps[0]
 	picked := pick(cands, n)
 	var out []replayed
 	for i, c := range picked {
@@ -116,25 +118,32 @@ func afterAlerts(c correlate.Candidate) (time.Time, *agent.Again) {
 
 // replayer triages candidates of the past as each looked when the live loop would have triaged it: only the signals
 // and changes known by then, evidence gathered as of then, and tools that see nothing later. Alerts are left out,
-// because those Alertmanager has now aren't those it had then.
+// because those Alertmanager has now aren't those it had then. It replays one time at a time.
 type replayer struct {
 	cfg     *config.Config
 	triager *agent.Triager
 	builder *agent.Builder
 	// at is the time being replayed, which the tools take as now.
-	at time.Time
-	// selfFrom is the metrics store, where Detective's own metrics rebuild its load as the live loop knew it, for the
-	// self item; selfWindow is their rate window, found at the first replay, and selfViews the loads rebuilt so far.
-	selfFrom   detect.Source
-	selfWindow time.Duration
-	selfViews  map[int64]agent.SelfLoad
-	selfWarned bool
+	at   time.Time
+	self *selfLoads
 }
 
-// newReplayer sets up replays with the model in llmCfg.
-func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
-	split func(name, label string) (string, bool),
-) (*replayer, error) {
+// selfLoads rebuilds Detective's own load as the live loop knew it, for the self item, from the metrics it exports
+// about itself in the metrics store. The replayers of a model share it.
+type selfLoads struct {
+	from detect.Source
+	mu   sync.Mutex
+	// window is the metrics' rate window, found at the first replay, and views the loads rebuilt so far.
+	window time.Duration
+	views  map[int64]agent.SelfLoad
+	warned bool
+}
+
+// newReplayers sets up n replayers with the model in llmCfg, to replay n times at once. They share its client, so
+// its requests_per_minute holds for them together.
+func newReplayers(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
+	split func(name, label string) (string, bool), n int,
+) ([]*replayer, error) {
 	client, err := llm.New(llmCfg, clock.Real{})
 	if err != nil {
 		return nil, err
@@ -148,21 +157,27 @@ func newReplayer(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, so
 	if err != nil {
 		return nil, err
 	}
-	r := &replayer{cfg: cfg, selfFrom: sources.Metrics, selfViews: map[int64]agent.SelfLoad{}}
-	tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location, Redact: red}
+	var traces *tempo.Client
 	if eps.Tempo != nil {
-		tools.Tempo = tempo.New(eps.Tempo)
+		traces = tempo.New(eps.Tempo)
 	}
-	r.triager = agent.NewTriager(client, llmCfg, tools, red, card)
-	r.triager.Log = component(logging.Triage)
-	r.builder = &agent.Builder{
-		Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
-		SelfBackends: agent.SelfBackends(cfg),
+	self := &selfLoads{from: sources.Metrics, views: map[int64]agent.SelfLoad{}}
+	rps := make([]*replayer, n)
+	for i := range rps {
+		r := &replayer{cfg: cfg, self: self}
+		tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location, Redact: red}
+		r.builder = &agent.Builder{
+			Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
+			SelfBackends: agent.SelfBackends(cfg),
+		}
+		if traces != nil {
+			tools.Tempo, r.builder.Traces = traces, traces
+		}
+		r.triager = agent.NewTriager(client, llmCfg, tools, red, card)
+		r.triager.Log = component(logging.Triage)
+		rps[i] = r
 	}
-	if tools.Tempo != nil {
-		r.builder.Traces = tools.Tempo
-	}
-	return r, nil
+	return rps, nil
 }
 
 // triage triages c as it looked when the live loop would have triaged it first. Of all, those open then are its
@@ -190,7 +205,7 @@ func (rp *replayer) triageAt(ctx context.Context, c correlate.Candidate, all []c
 	}
 	started := time.Now()
 	tctx, span := rp.triager.StartTriage(ctx, c)
-	rp.builder.Self = rp.selfAt(tctx, at)
+	rp.builder.Self = rp.self.at(tctx, at)
 	var pack *agent.Pack
 	if again != nil {
 		pack = rp.builder.BuildAgain(tctx, c, others, at, *again)
@@ -210,35 +225,37 @@ func (rp *replayer) triageAt(ctx context.Context, c correlate.Candidate, all []c
 	return r
 }
 
-// selfAt is Detective's own load as the live loop knew it at `at`, rebuilt from the metrics it exports about itself,
+// at is Detective's own load as the live loop knew it at `at`, rebuilt from the metrics it exports about itself,
 // for the self item; nil, so no item, when the metrics store has none. A live triage knows only its own process, and
 // so does this: the Detective process running at `at`.
-func (rp *replayer) selfAt(ctx context.Context, at time.Time) agent.SelfLoad {
-	if rp.selfFrom == nil {
+func (sl *selfLoads) at(ctx context.Context, at time.Time) agent.SelfLoad {
+	if sl.from == nil {
 		return nil
 	}
-	if v, ok := rp.selfViews[at.Unix()]; ok {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if v, ok := sl.views[at.Unix()]; ok {
 		return v
 	}
-	if rp.selfWindow == 0 {
-		rp.selfWindow = max(2*time.Minute, 2*detect.ScrapeInterval(ctx, rp.selfFrom, at))
+	if sl.window == 0 {
+		sl.window = max(2*time.Minute, 2*detect.ScrapeInterval(ctx, sl.from, at))
 	}
 	var self agent.SelfLoad
-	v, ok, err := query.LoadFromMetrics(ctx, rp.selfFrom, at.Add(-agent.SelfSpan), at, rp.selfWindow)
+	v, ok, err := query.LoadFromMetrics(ctx, sl.from, at.Add(-agent.SelfSpan), at, sl.window)
 	switch {
 	case err != nil:
 		component(logging.Triage).WarnContext(ctx, "own load unread", "at", at.UTC(), "err", err,
 			"hint", "this replay has no evidence of Detective's own load")
 		return nil // not kept: the next replay of this time tries again
-	case !ok && !rp.selfWarned:
-		rp.selfWarned = true
+	case !ok && !sl.warned:
+		sl.warned = true
 		component(logging.Triage).WarnContext(ctx, "own load unknown", "at", at.UTC(),
 			"reason", "the metrics store has no metrics of Detective's own by then",
 			"hint", "scrape Detective's /metrics into the metrics store, so replays get the evidence of its own load that live triage has")
 	case ok:
 		self = v
 	}
-	rp.selfViews[at.Unix()] = self
+	sl.views[at.Unix()] = self
 	return self
 }
 

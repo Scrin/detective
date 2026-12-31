@@ -143,19 +143,19 @@ func TestEval(t *testing.T) {
 		t.Errorf("%d requests; first evidence %q", len(llm.evidence), llm.evidence[0])
 	}
 
-	// With -parallel 2 the two variants judge at once, and the report is the same.
+	// With -parallel 5, five judgements are made at once, more than there are variants, and the report is the same.
 	llm.mu.Lock()
 	llm.delay, llm.peak = 20*time.Millisecond, 0
 	llm.mu.Unlock()
 	var par bytes.Buffer
-	if err := runEval(ctx, []string{"-config", cfgPath, "-variants", variants, "-runs", "2", "-parallel", "2"}, &par); err != nil {
+	if err := runEval(ctx, []string{"-config", cfgPath, "-variants", variants, "-runs", "2", "-parallel", "5"}, &par); err != nil {
 		t.Fatal(err)
 	}
 	if gotPar := strings.Join(strings.Fields(par.String()), " "); gotPar != got {
-		t.Errorf("-parallel 2 reported\n%s\nwant the sequential report\n%s", gotPar, got)
+		t.Errorf("-parallel 5 reported\n%s\nwant the sequential report\n%s", gotPar, got)
 	}
-	if llm.peak != 2 {
-		t.Errorf("%d requests at once at most, want 2: one for each variant", llm.peak)
+	if llm.peak != 5 {
+		t.Errorf("%d requests at once at most, want 5", llm.peak)
 	}
 	if err := runEval(ctx, []string{"-config", cfgPath, "-parallel", "0"}, io.Discard); err == nil || !strings.Contains(err.Error(), "-parallel must be 1 or more") {
 		t.Errorf("-parallel 0: %v", err)

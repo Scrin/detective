@@ -79,7 +79,7 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	only := fs.String("cases", "", "comma-separated finding IDs to judge, labelled or not, with #n for a finding's n-th judgement when it was judged again (default: every labelled judgement)")
 	live := fs.Bool("live", false, "triage again with today's evidence and tools as of each case's time, which reads the stack as backtest does (default: judge the stored evidence again)")
 	outPath := fs.String("out", "", "also write every answer to this file, as JSON lines")
-	parallel := fs.Int("parallel", 1, "how many variants judge at once; each still takes its cases one at a time, at its own requests_per_minute, so more than the variants gains nothing")
+	parallel := fs.Int("parallel", 1, "how many judgements to make at once, over all variants; each variant's requests_per_minute still holds")
 	rf := addReplayFlags(fs, true) // for -live
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -130,7 +130,7 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 	if *live {
 		liveFlags = &rf
 	}
-	set, stack, err := setUpVariants(ctx, cfg, variants, liveFlags)
+	set, stack, err := setUpVariants(ctx, cfg, variants, liveFlags, *parallel)
 	if err != nil {
 		return err
 	}
@@ -163,8 +163,8 @@ func runEval(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 // judgeAll has every variant judge every case, runs times, and returns the answers in order: run by run, case by
-// case, variant by variant. Up to parallel variants judge at once, each one case at a time, as a variant's triage
-// replays one case's time at a time. Each answer is reported, and written to out, as it comes.
+// case, variant by variant. They're started in that order, up to parallel at once. Each answer is reported, and
+// written to out, as it comes.
 func judgeAll(ctx context.Context, set []evalVariant, cases []evalCase, all []correlate.Candidate, runs, parallel int,
 	minSeverity config.Severity, out io.Writer,
 ) ([]evalAnswer, error) {
@@ -189,34 +189,16 @@ func judgeAll(ctx context.Context, set []evalVariant, cases []evalCase, all []co
 		}
 		fmt.Fprintf(os.Stderr, "  run %d, case %d of %d (%s), %s: %s\n", run, i+1, len(cases), a.Finding, v.Name, result)
 	}
-	if parallel == 1 || len(set) == 1 {
-		for run := 1; run <= runs; run++ {
-			for i := range cases {
-				for j := range set {
-					if one(run, i, j); ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-				}
-			}
-		}
-		return answers, nil
-	}
-	// A slot for each variant judging now: each variant's cases in turn, taking a slot for each.
 	slots := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
-	for j := range set {
+	for n := range answers {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
 		wg.Go(func() {
-			for run := 1; run <= runs; run++ {
-				for i := range cases {
-					select {
-					case slots <- struct{}{}:
-					case <-ctx.Done():
-						return
-					}
-					one(run, i, j)
-					<-slots
-				}
-			}
+			defer func() { <-slots }()
+			one(n/(len(cases)*len(set))+1, n/len(set)%len(cases), n%len(set))
 		})
 	}
 	wg.Wait()
@@ -333,8 +315,8 @@ func againAfter(prev, f finding.Finding, cand correlate.Candidate) *agent.Again 
 }
 
 // setUpVariants makes each variant's judge. Asking again needs only the model; a live triage, with live set,
-// connects to the stack, paced and cached as live says.
-func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live *replayFlags) ([]evalVariant, *liveStack, error) {
+// connects to the stack, paced and cached as live says. Each judge may be asked parallel times at once.
+func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.EvalVariant, live *replayFlags, parallel int) ([]evalVariant, *liveStack, error) {
 	red, err := redact.ForConfig(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -362,14 +344,20 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 		}
 		ev := evalVariant{EvalVariant: v}
 		if src != nil {
-			rp, err := newReplayer(cfg, v.LLM, src.eps, src.sources, src.lines, src.split)
+			rps, err := newReplayers(cfg, v.LLM, src.eps, src.sources, src.lines, src.split, parallel)
 			if err != nil {
 				return nil, nil, fmt.Errorf("variant %s: %w", v.Name, err)
 			}
-			if prompt != "" {
-				rp.triager.UsePrompt(prompt, promptName)
+			free := make(chan *replayer, len(rps)) // a replayer replays one case's time at a time
+			for _, rp := range rps {
+				if prompt != "" {
+					rp.triager.UsePrompt(prompt, promptName)
+				}
+				free <- rp
 			}
 			ev.judge = func(ctx context.Context, c evalCase, all []correlate.Candidate) (*agent.Case, time.Duration, error) {
+				rp := <-free
+				defer func() { free <- rp }()
 				r := rp.triageAt(ctx, c.cand, all, c.at, c.again)
 				if r.Error != "" {
 					return r.Case, r.Took, errors.New(r.Error)
