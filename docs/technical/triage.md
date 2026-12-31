@@ -24,7 +24,8 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   workloads of a group in the same minute, as when a deploy restarts a stack, is one line that names them. Of more than
   30 lines, those nearest to when a signal started are kept, with a count of the changes left out;
 - recurrence, alerts, neighbouring problems;
-- earlier findings for the same problem (by any detector) with their feedback;
+- earlier findings for the same problem (by any detector) with their feedback. A candidate [judged again](#judged-again)
+  doesn't get its own;
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
   mistaken for a problem.
 

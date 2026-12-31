@@ -82,8 +82,9 @@ type Past struct {
 	Feedback string
 }
 
-// PastFindings returns earlier findings for the same problem as a fingerprint, newest first.
-type PastFindings func(ctx context.Context, fingerprint string, limit int) ([]Past, error)
+// PastFindings returns earlier findings for the same problem as a candidate, newest first. The candidate's own isn't one of
+// them: when it's judged again, its earlier verdict would read as another finding that says the same (see Again).
+type PastFindings func(ctx context.Context, c correlate.Candidate, limit int) ([]Past, error)
 
 // Builder gathers evidence packs.
 type Builder struct {
@@ -700,7 +701,7 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 	if b.Past == nil {
 		return
 	}
-	past, err := b.Past(ctx, c.Fingerprint, 5)
+	past, err := b.Past(ctx, c, 5)
 	if err != nil {
 		b.missed("past")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "past findings", "err", err)

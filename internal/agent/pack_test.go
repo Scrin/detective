@@ -84,8 +84,8 @@ func TestPastFindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asked string
-	b := &agent.Builder{Redact: red, Location: time.UTC, Past: func(_ context.Context, fp string, _ int) ([]agent.Past, error) {
-		asked = fp
+	b := &agent.Builder{Redact: red, Location: time.UTC, Past: func(_ context.Context, c correlate.Candidate, _ int) ([]agent.Past, error) {
+		asked = c.Fingerprint
 		return []agent.Past{{
 			Start: t0.Add(-11 * time.Hour), Detector: "shift", Verdict: "anomaly", Severity: "warning", Title: "checkout p95 at 1 s",
 			Feedback: "noise",

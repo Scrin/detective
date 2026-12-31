@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -327,5 +328,54 @@ func TestTriageLateAfterRetry(t *testing.T) {
 	p := r.pending[c.ID]
 	if p == nil || !p.due.Equal(t0.Add(10*time.Minute+retryTriage)) || p.late(t0.Add(15*time.Minute)) != 12*time.Minute {
 		t.Fatalf("after a failure: %+v; want a retry in %s, late since the time it was due", p, retryTriage)
+	}
+}
+
+// TestPastLeavesItsOwnOut: when a candidate is judged again, its own finding isn't among the earlier ones for the same
+// problem, which are as many as for one judged for the first time.
+func TestPastLeavesItsOwnOut(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	r := &Runner{clk: clock.NewManual(t0), st: st}
+	save := func(id string, at time.Time) correlate.Candidate {
+		t.Helper()
+		c := correlate.Candidate{ID: id, Fingerprint: "peers", Start: at, LastActive: at, Title: "peers lost", Signals: []detect.Signal{{ID: id, Detector: "health", Start: at}}}
+		cs := &agent.Case{Candidate: id, Verdict: &agent.Verdict{Verdict: "anomaly", Severity: "warning", Confidence: "medium", Title: id, Summary: "S."}}
+		if err := errors.Join(st.SaveCandidate(ctx, c, 0, at), st.SaveFinding(ctx, finding.New(c, cs), cs, at)); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for i := range 3 {
+		save("earlier "+strconv.Itoa(i), t0.Add(time.Duration(i-5)*time.Hour))
+	}
+	own := save("own", t0.Add(-time.Hour))
+	other := own
+	other.ID = "not judged yet"
+	for _, tc := range []struct {
+		of    correlate.Candidate
+		limit int
+		want  []string
+	}{
+		{own, 2, []string{"earlier 2", "earlier 1"}},
+		{own, 5, []string{"earlier 2", "earlier 1", "earlier 0"}},
+		{other, 2, []string{"own", "earlier 2"}},
+	} {
+		past, err := r.past(ctx, tc.of, tc.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range past {
+			got = append(got, p.Title)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s, at most %d: %q, want %q", tc.of.ID, tc.limit, got, tc.want)
+		}
 	}
 }

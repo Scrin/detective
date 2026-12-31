@@ -149,11 +149,13 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 }
 
 // past gives the evidence pack the earlier findings for a problem.
-func (r *Runner) past(ctx context.Context, fingerprint string, limit int) ([]agent.Past, error) {
-	fs, err := r.st.PastFindings(ctx, correlate.Related(fingerprint), r.clk.Now(), limit)
+func (r *Runner) past(ctx context.Context, c correlate.Candidate, limit int) ([]agent.Past, error) {
+	fs, err := r.st.PastFindings(ctx, correlate.Related(c.Fingerprint), r.clk.Now(), limit+1) // c's own may be one
 	if err != nil {
 		return nil, err
 	}
+	fs = slices.DeleteFunc(fs, func(f finding.Finding) bool { return f.ID == c.ID })
+	fs = fs[:min(len(fs), limit)]
 	out := make([]agent.Past, 0, len(fs))
 	for _, f := range fs {
 		out = append(out, agent.Past{
