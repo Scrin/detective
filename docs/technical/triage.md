@@ -67,6 +67,12 @@ Models sometimes send a log query there, such as `rate({job="api"}[5m])` or `{jo
 refuses the second, and for the first would read every metric with those labels. Neither is run: the answer says to use
 the log tool, or to name the metric. Selectors without a metric's name are fine otherwise, as in `{job="api"}`.
 
+A log query's answer groups the lines into templates, the most frequent first, each with its count, when its lines came
+and the first of them. When they came is given in runs, lines a minute or a few apart at most: `in 3 runs: 22:30 (30),
+23:20–23:21 (90), 00:40 (5)` is a failure at each of three restarts, which a count and an example alone don't tell from
+one that lasted two hours. Of more than 12 runs, their number and the longest quiet between them are given. At most
+2,000 lines are read, the oldest first; an answer cut short by that says up to what time it goes.
+
 The prompt gives the verdict's form, a JSON schema, so the answer that ends the tool rounds is the verdict itself. An
 answer in prose instead is kept, and the model is asked to give that judgement in the form; one still calling tools
 when its rounds run out is asked for its verdict. The endpoint's `response_format` holds those last answers to the

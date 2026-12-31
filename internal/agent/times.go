@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Scrin/detective/internal/promql"
@@ -39,4 +41,58 @@ func valueText(q string, now time.Time, loc *time.Location) func(float64) string
 		}
 		return number(v)
 	}
+}
+
+// maxRuns is the most runs of a template's lines listed with their times.
+const maxRuns = 12
+
+// run is lines that came close together: when the first and the last came, and how many they were.
+type run struct {
+	from, to time.Time
+	n        int
+}
+
+// runsOf groups times, in order, into runs with at most gap between one line and the next.
+func runsOf(times []time.Time, gap time.Duration) []run {
+	var runs []run
+	for _, t := range times {
+		if n := len(runs); n > 0 && t.Sub(runs[n-1].to) <= gap {
+			runs[n-1].to = t
+			runs[n-1].n++
+			continue
+		}
+		runs = append(runs, run{t, t, 1})
+	}
+	return runs
+}
+
+// when says when lines came, from their times in order: a count and one example read the same for a failure that lasted
+// hours and for a few seconds of it at each of nine restarts. Lines at most gap apart are one run.
+func when(times []time.Time, gap time.Duration, loc *time.Location) string {
+	between := func(from, to time.Time) string {
+		a, b := from.In(loc).Format("15:04"), to.In(loc).Format("15:04")
+		if a == b {
+			return a
+		}
+		return a + "–" + b
+	}
+	runs := runsOf(times, gap)
+	whole := between(times[0], times[len(times)-1])
+	switch {
+	case len(runs) == 1:
+		return whole
+	case len(runs) > maxRuns:
+		quiet := 1
+		for i := 2; i < len(runs); i++ {
+			if runs[i].from.Sub(runs[i-1].to) > runs[quiet].from.Sub(runs[quiet-1].to) {
+				quiet = i
+			}
+		}
+		return fmt.Sprintf("%s, in %d runs; the longest quiet %s", whole, len(runs), between(runs[quiet-1].to, runs[quiet].from))
+	}
+	parts := make([]string, len(runs))
+	for i, r := range runs {
+		parts[i] = fmt.Sprintf("%s (%d)", between(r.from, r.to), r.n)
+	}
+	return fmt.Sprintf("in %d runs: %s", len(runs), strings.Join(parts, ", "))
 }

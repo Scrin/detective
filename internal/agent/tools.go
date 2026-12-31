@@ -82,7 +82,7 @@ func (t *Tools) Definitions() []llm.Tool {
 			}))
 	}
 	if t.Lines != nil && len(scopes) > 0 {
-		defs = append(defs, tool("query_logs", "Read a log scope's lines over the last minutes, up to 360, optionally only lines containing a text. Returns the messages grouped into templates with counts and an example each.",
+		defs = append(defs, tool("query_logs", "Read a log scope's lines over the last minutes, up to 360, optionally only lines containing a text. Returns the messages grouped into templates with counts, when they came and an example each.",
 			map[string]any{
 				"scope":    map[string]any{"type": "string", "enum": scopes},
 				"contains": map[string]any{"type": "string", "description": "keep only lines containing this text"},
@@ -336,7 +336,8 @@ func (t *Tools) queryLogs(ctx context.Context, scope, contains string, minutes f
 		sel += " |= " + strconv.Quote(contains)
 	}
 	end := t.Now()
-	lines, truncated, err := t.Lines.Lines(ctx, sel, end.Add(-time.Duration(minutes*float64(time.Minute))), end, toolMaxLines)
+	start := end.Add(-time.Duration(minutes * float64(time.Minute)))
+	lines, truncated, err := t.Lines.Lines(ctx, sel, start, end, toolMaxLines)
 	if err != nil {
 		return "", err
 	}
@@ -344,30 +345,33 @@ func (t *Tools) queryLogs(ctx context.Context, scope, contains string, minutes f
 		return "no lines", nil
 	}
 	m := logmine.New()
-	count := map[int]int{}
+	came := map[int][]time.Time{}
 	example := map[int]string{}
 	for _, l := range lines {
 		c, _ := m.Add(logmine.Prepare(l.Line).Message)
-		count[c.ID]++
+		came[c.ID] = append(came[c.ID], l.T)
 		if _, ok := example[c.ID]; !ok {
 			example[c.ID] = trim(strings.TrimSpace(l.Line), 300)
 		}
 	}
 	clusters := m.Clusters()
-	sort.Slice(clusters, func(i, j int) bool { return count[clusters[i].ID] > count[clusters[j].ID] })
+	sort.Slice(clusters, func(i, j int) bool { return len(came[clusters[i].ID]) > len(came[clusters[j].ID]) })
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d lines in the last %.0f minutes", len(lines), minutes)
+	clock := clockOver(start, end, t.Location)
+	fmt.Fprintf(&b, "%d lines in the last %.0f minutes, from %s to %s %s", len(lines), minutes, clock(start), clock(end), end.In(t.Location).Format("MST"))
 	if truncated {
-		fmt.Fprintf(&b, " (the first %d; there are more)", toolMaxLines)
+		fmt.Fprintf(&b, " (only the first %d, up to %s; ask for fewer minutes to see later ones)", toolMaxLines,
+			clock(lines[len(lines)-1].T))
 	}
 	fmt.Fprintf(&b, ", %d templates", len(clusters))
 	if len(clusters) > toolMaxPatterns {
 		fmt.Fprintf(&b, "; the %d most frequent", toolMaxPatterns)
 		clusters = clusters[:toolMaxPatterns]
 	}
-	b.WriteString(":\n")
+	gap := max(time.Minute, (end.Sub(start) / 60).Truncate(time.Minute))
+	fmt.Fprintf(&b, "; under each, when its lines came, in runs of lines at most %s apart:\n", gap)
 	for _, c := range clusters {
-		fmt.Fprintf(&b, "%d× %s\n   e.g. %s\n", count[c.ID], c.Template(), example[c.ID])
+		fmt.Fprintf(&b, "%d× %s\n   %s\n   e.g. %s\n", len(came[c.ID]), c.Template(), when(came[c.ID], gap, t.Location), example[c.ID])
 	}
 	return b.String(), nil
 }

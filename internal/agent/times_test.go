@@ -16,6 +16,79 @@ import (
 	"github.com/Scrin/detective/internal/redact"
 )
 
+// pages holds log lines, oldest first, and stops at the limit as query.Logs does.
+type pages []query.LogLine
+
+func (p pages) Lines(_ context.Context, _ string, start, end time.Time, limit int) (out []query.LogLine, truncated bool, err error) {
+	for _, l := range p {
+		if l.T.Before(start) || !l.T.Before(end) {
+			continue
+		}
+		if out = append(out, l); len(out) == limit {
+			return out, true, nil
+		}
+	}
+	return out, false, nil
+}
+
+// TestQueryLogsSaysWhen: each template says when its lines came, so a failure at each of a few restarts doesn't read as
+// one that lasted from the first to the last, and an answer cut at its limit says how far it got.
+func TestQueryLogsSaysWhen(t *testing.T) {
+	loc := time.FixedZone("EET", 2*3600)
+	end := time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC) // 01:00 the next day there
+	ask := func(minutes int, lines pages) string {
+		t.Helper()
+		tools := &agent.Tools{Lines: lines, Scopes: []config.Scope{{Name: "proxy", Logs: `{container_name="proxy"}`}}, Now: func() time.Time { return end }, Location: loc}
+		out, err := tools.Call(t.Context(), "query_logs", fmt.Appendf(nil, `{"scope": "proxy", "minutes": %d}`, minutes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// at is n lines a second apart, from ago before the end.
+	at := func(ago time.Duration, n int) pages {
+		var ls pages
+		for i := range n {
+			ls = append(ls, query.LogLine{T: end.Add(-ago + time.Duration(i)*time.Second), Line: "upstream connection refused"})
+		}
+		return ls
+	}
+	join := func(ps ...pages) (all pages) {
+		for _, p := range ps {
+			all = append(all, p...)
+		}
+		return all
+	}
+	var often []pages
+	for i := range 20 { // a line every 5 minutes, but for a pause from 00:15 to 00:30
+		if i < 11 || i > 12 {
+			often = append(often, at(100*time.Minute-time.Duration(i)*5*time.Minute, 1))
+		}
+	}
+	for _, tc := range []struct {
+		what    string
+		minutes int
+		lines   pages
+		want    []string
+	}{
+		{"three restarts", 180, join(at(150*time.Minute, 30), at(100*time.Minute, 90), at(20*time.Minute, 5)), []string{
+			"125 lines in the last 180 minutes, from 2026-12-08 22:00 to 2026-12-09 01:00 EET, 1 templates",
+			"in runs of lines at most 3m0s apart:", "\n   in 3 runs: 22:30 (30), 23:20–23:21 (90), 00:40 (5)\n",
+		}},
+		{"one that lasts", 60, at(50*time.Minute, 1200), []string{"from 00:00 to 01:00 EET", "at most 1m0s apart:", "\n   00:10–00:29\n"}},
+		{"a single line", 60, at(30*time.Minute, 1), []string{"\n   00:30\n"}},
+		{"more runs than are listed", 120, join(often...), []string{"\n   23:20–00:55, in 18 runs; the longest quiet 00:10–00:25\n"}},
+		{"cut", 60, at(50*time.Minute, 2500), []string{"2000 lines in the last 60 minutes, from 00:00 to 01:00 EET (only the first 2000, up to 00:43;", "\n   00:10–00:43\n"}},
+	} {
+		got := ask(tc.minutes, tc.lines)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: no %q in\n%s", tc.what, want, got)
+			}
+		}
+	}
+}
+
 // steps answers every query with one series that has these values, one at each step.
 type steps []float64
 
