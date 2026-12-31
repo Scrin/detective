@@ -212,16 +212,30 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	if again != nil {
 		b.addAgain(p, c, *again)
 	}
-	var alertNames []string
+	var alertNames, several []string
+	firing := map[string]int{}
 	for _, s := range sigs {
-		if s.Detector == alerts.DetectorName && !slices.Contains(alertNames, s.Name) {
+		if s.Detector != alerts.DetectorName {
+			continue
+		}
+		if firing[s.Name]++; firing[s.Name] == 1 {
 			alertNames = append(alertNames, s.Name)
 		}
 	}
+	for _, name := range alertNames {
+		if n := firing[name]; n > 1 {
+			several = append(several, fmt.Sprintf("%s has %d", name, n))
+		}
+	}
 	if len(alertNames) > 0 {
-		p.Add(b.Redact, "note", "alerts to answer",
-			"Among these signals are alerts from the people's own rules: "+strings.Join(alertNames, ", ")+
-				". Give each its entry in alerts, by that name: what's behind it.", false)
+		text := "Among these signals are alerts from the people's own rules: " + strings.Join(alertNames, ", ") +
+			". Give each its entry in alerts, by that name: what's behind it."
+		if len(several) > 0 {
+			// People get one message a rule, so one entry has to answer all of its alerts.
+			text += " A rule gets one entry however many alerts it has here (" + strings.Join(several, ", ") +
+				"): name everything they're about in it, and say what's behind them all, or behind each when that differs."
+		}
+		p.Add(b.Redact, "note", "alerts to answer", text, false)
 	}
 	if len(sigs) > maxPackSignals {
 		p.Add(b.Redact, "note", "signals left out", fmt.Sprintf("The candidate has %d signals; the first %d are here.", len(sigs), maxPackSignals), false)

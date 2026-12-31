@@ -621,6 +621,80 @@ func TestTriageAlertNotes(t *testing.T) {
 	}
 }
 
+// TestAlertNotesOfARule: people get one message a rule, so when a rule has several alerts on the candidate, the evidence
+// asks for one note on them all, and the notes a model writes for each anyway are joined.
+func TestAlertNotesOfARule(t *testing.T) {
+	red, _ := redact.New(nil, nil)
+	alert := func(id, name string) detect.Signal {
+		return detect.Signal{ID: id, Detector: "alert", Name: name, Start: now, Summary: "the alert " + name + " is firing"}
+	}
+	asked := func(sigs ...detect.Signal) string {
+		b := &agent.Builder{Redact: red, Location: time.UTC}
+		for _, e := range b.Build(t.Context(), correlate.Candidate{ID: "c", Start: now, Signals: sigs}, nil, now).Items {
+			if e.Title == "alerts to answer" {
+				return e.Text
+			}
+		}
+		return ""
+	}
+	if got := asked(alert("a", "Rebooted"), alert("b", "DiskFull")); !strings.Contains(got, "own rules: Rebooted, DiskFull. Give each") || strings.Contains(got, "one entry") {
+		t.Errorf("with one alert a rule, asked %q", got)
+	}
+	if got := asked(alert("a", "Rebooted"), alert("b", "DiskFull"), alert("c", "Rebooted")); !strings.Contains(got, "own rules: Rebooted, DiskFull. Give each") ||
+		!strings.Contains(got, "one entry") || !strings.Contains(got, "(Rebooted has 2)") {
+		t.Errorf("with two alerts of a rule, asked %q", got)
+	}
+
+	c := correlate.Candidate{ID: "c", Start: now, Signals: []detect.Signal{alert("a", "Rebooted"), alert("b", "Rebooted"), alert("c", "Rebooted"), alert("d", "DiskFull")}}
+	for _, tc := range []struct {
+		name  string
+		notes []agent.AlertNote
+		want  []agent.AlertNote
+	}{
+		{
+			"one for all",
+			[]agent.AlertNote{{Alert: "Rebooted", Text: "sw1, sw2 and ap1 lost power."}, {Alert: "DiskFull", Text: "Logs grew."}},
+			[]agent.AlertNote{{Alert: "Rebooted", Text: "sw1, sw2 and ap1 lost power."}, {Alert: "DiskFull", Text: "Logs grew."}},
+		},
+		{
+			"one for each",
+			[]agent.AlertNote{
+				{Alert: "Rebooted", Text: "sw1 rebooted at 10:01. The site lost power"},
+				{Alert: "DiskFull", Text: "Logs grew."},
+				{Alert: "rebooted", Text: " sw2 rebooted with it. Its uptime is 5 minutes. "},
+				{Alert: "Rebooted", Text: "ap1 did too."},
+			},
+			[]agent.AlertNote{{Alert: "Rebooted", Text: "sw1 rebooted at 10:01. The site lost power. sw2 rebooted with it. ap1 did too."}, {Alert: "DiskFull", Text: "Logs grew."}},
+		},
+		{
+			"the same for each",
+			[]agent.AlertNote{{Alert: "Rebooted", Text: "The site lost power."}, {Alert: "Rebooted", Text: "The site lost power."}, {Alert: "Rebooted", Text: " "}},
+			[]agent.AlertNote{{Alert: "Rebooted", Text: "The site lost power."}},
+		},
+	} {
+		got, problems := agent.Verify(agent.Verdict{Verdict: "anomaly", Severity: "warning", Alerts: tc.notes}, &agent.Pack{}, c, config.SeverityWarning)
+		if !slices.Equal(got.Alerts, tc.want) {
+			t.Errorf("%s: kept %+v, want %+v", tc.name, got.Alerts, tc.want)
+		}
+		if len(problems) > 0 {
+			t.Errorf("%s: noted %q, though nothing was dropped", tc.name, problems)
+		}
+	}
+
+	// Three notes on one rule and one on nobody's: one kept, two joined, one dropped.
+	answer := `{"verdict":"anomaly","severity":"warning","confidence":"high","title":"Reboots","summary":"Three rebooted.","causes":[],"next_checks":[],"alerts":[` +
+		`{"alert":"Rebooted","text":"sw1."},{"alert":"Rebooted","text":"sw2."},{"alert":"Rebooted","text":"ap1."},{"alert":"Elsewhere","text":"No."}]}`
+	tr := triager(t, &fake{replies: []string{answer}}, config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: config.ResponseFormatJSONSchema})
+	o := &observed{}
+	tr.Observer = o
+	if _, err := tr.Triage(t.Context(), c, &agent.Pack{}, config.SeverityWarning); err != nil {
+		t.Fatal(err)
+	}
+	if v := o.verified; len(v) != 1 || v[0].AlertNotes != 1 || v[0].AlertNotesJoined != 2 || v[0].AlertNotesDropped != 1 {
+		t.Errorf("counted %+v, want 1 kept, 2 joined and 1 dropped", v)
+	}
+}
+
 // moved answers like a target whose labels changed: the old labels' series went down and ended, the new ones' began
 // up while the old was still there, and a third has a hole in it.
 type moved struct{}

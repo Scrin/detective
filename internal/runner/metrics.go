@@ -217,7 +217,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 		}, []string{"reason"}),
 		verifierNotes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_verifier_alert_notes_total",
-			Help: "Notes on alerts the verifier checked, by outcome: kept, or dropped (on an alert the candidate doesn't hold, or a second on one).",
+			Help: "Notes on alerts the verifier checked, by outcome: kept, joined (to an earlier one on the same alert rule), or dropped (on an alert the candidate doesn't hold).",
 		}, []string{"outcome"}),
 		judgements: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_judgements_total",
@@ -541,7 +541,7 @@ func (m *metrics) zero(cfg *config.Config) {
 	zeroCounters(m.verifierAdded, []string{"quote", "time", "number"})
 	zeroCounters(m.verifierLowered, []string{agent.LoweredNotAnomaly, agent.LoweredNotDeterministic, agent.LoweredLLMCap, agent.LoweredUntrusted})
 	zeroCounters(m.verifierRaised, []string{agent.RaisedFault})
-	zeroCounters(m.verifierNotes, []string{"kept", "dropped"})
+	zeroCounters(m.verifierNotes, []string{"kept", "joined", "dropped"})
 
 	// The verdicts and severities a finding can have: an expected or inconclusive one is info, an untriaged one
 	// critical; and only an anomaly can notify.
@@ -610,6 +610,7 @@ func (m *metrics) Verified(v agent.Verification) {
 		m.verifierRaised.WithLabelValues(r).Inc()
 	}
 	m.verifierNotes.WithLabelValues("kept").Add(float64(v.AlertNotes))
+	m.verifierNotes.WithLabelValues("joined").Add(float64(v.AlertNotesJoined))
 	m.verifierNotes.WithLabelValues("dropped").Add(float64(v.AlertNotesDropped))
 }
 

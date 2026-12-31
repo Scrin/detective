@@ -94,9 +94,9 @@ type Verification struct {
 	Added   []string
 	Lowered []string
 	Raised  []string
-	// AlertNotes counts the notes on alerts kept, and AlertNotesDropped those dropped: on an alert the candidate
-	// doesn't hold, or a second on one.
-	AlertNotes, AlertNotesDropped int
+	// AlertNotes counts the notes on alerts kept, one a rule, AlertNotesJoined those joined to an earlier one on the
+	// same rule, and AlertNotesDropped those dropped, on an alert the candidate doesn't hold.
+	AlertNotes, AlertNotesJoined, AlertNotesDropped int
 }
 
 // Why the verifier drops a cause.
@@ -140,9 +140,10 @@ func Verify(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (
 
 // verifyAll is Verify, also telling what it did.
 func verifyAll(v Verdict, p *Pack, c correlate.Candidate, maxLLM config.Severity) (Verdict, []string, Verification) {
+	var did Verification
 	var notes []string
-	v.Alerts, notes = alertNotes(v.Alerts, c)
-	did := Verification{AlertNotes: len(v.Alerts), AlertNotesDropped: len(notes)}
+	v.Alerts, notes, did.AlertNotesJoined = alertNotes(v.Alerts, c)
+	did.AlertNotes, did.AlertNotesDropped = len(v.Alerts), len(notes)
 	var kept []Cause
 	for i, cause := range v.Causes {
 		cause.Evidence = citations(cause.Evidence)
@@ -447,11 +448,12 @@ func allUntrusted(causes []Cause, p *Pack) bool {
 	return true
 }
 
-// alertNotes keeps the notes for the alerts among c's signals, the first for each, at most maxSummarySentences
+// alertNotes keeps the notes for the alerts among c's signals, one for each rule, at most maxSummarySentences
 // sentences long, under the alert's own name: a note names its alert as the model wrote it, so case, spaces and
-// punctuation don't count, and a lone note on a candidate with one alert is that alert's. It also returns what it
-// dropped, for the verifier's notes.
-func alertNotes(notes []AlertNote, c correlate.Candidate) ([]AlertNote, []string) {
+// punctuation don't count, and a lone note on a candidate with one alert is that alert's. When a rule has several
+// alerts, the model may write one for each, and people get one message for the rule: the others' first sentences
+// follow the first note. It also returns what it dropped, for the verifier's notes, and how many it joined.
+func alertNotes(notes []AlertNote, c correlate.Candidate) (out []AlertNote, dropped []string, joined int) {
 	var names []string
 	for _, s := range c.Signals {
 		if s.Detector == alerts.DetectorName && !slices.Contains(names, s.Name) {
@@ -466,10 +468,9 @@ func alertNotes(notes []AlertNote, c correlate.Candidate) ([]AlertNote, []string
 			return -1
 		}, s)
 	}
-	var out []AlertNote
-	var dropped []string
 	for _, n := range notes {
-		if strings.TrimSpace(n.Text) == "" {
+		text := strings.TrimSpace(n.Text)
+		if text == "" {
 			continue
 		}
 		name := ""
@@ -481,14 +482,27 @@ func alertNotes(notes []AlertNote, c correlate.Candidate) ([]AlertNote, []string
 		if name == "" && len(names) == 1 && len(notes) == 1 {
 			name = names[0]
 		}
-		switch {
-		case name == "":
+		if name == "" {
 			dropped = append(dropped, fmt.Sprintf("alert note dropped: no alert %q among the signals", trim(n.Alert, 80)))
-		case slices.ContainsFunc(out, func(o AlertNote) bool { return o.Alert == name }):
-			dropped = append(dropped, fmt.Sprintf("alert note dropped: a second one on %s", name))
-		default:
-			out = append(out, AlertNote{Alert: name, Text: firstSentences(strings.TrimSpace(n.Text), maxSummarySentences)})
+			continue
+		}
+		i := slices.IndexFunc(out, func(o AlertNote) bool { return o.Alert == name })
+		if i < 0 {
+			out = append(out, AlertNote{Alert: name, Text: firstSentences(text, maxSummarySentences)})
+			continue
+		}
+		joined++
+		if more := firstSentences(text, 1); !strings.Contains(out[i].Text, more) {
+			out[i].Text = sentence(out[i].Text) + " " + more
 		}
 	}
-	return out, dropped
+	return out, dropped, joined
+}
+
+// sentence ends s with a full stop when nothing ends it, for what follows.
+func sentence(s string) string {
+	if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "?") {
+		return s
+	}
+	return s + "."
 }

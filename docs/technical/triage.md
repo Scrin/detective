@@ -38,7 +38,8 @@ An [alert](alerts.md) Alertmanager sent is one of the candidate's signals, first
 candidate's never leaves it out, with a note naming the alerts to answer. The prompt says the people know it fired
 and need what's behind it, and that an alert about something harmless or explained is `expected`. A candidate holding
 alerts is asked for one thing more in its verdict, `alerts`: for each alert, by its `alertname`, one or two sentences
-of what's behind it in the alert's own terms. That note is what goes back beside the alert, as the
+of what's behind it in the alert's own terms. A rule with several alerts on the candidate gets one note for them all,
+as people get one message for the rule. That note is what goes back beside the alert, as the
 [enrichment](alerts.md#the-enrichment)'s summary, so an alert that joined a bigger candidate is answered about itself,
 not with the whole candidate's story. Candidates without alerts are asked for their verdict as before.
 
