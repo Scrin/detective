@@ -122,6 +122,7 @@ type backfillState struct {
 	found, empty, notFound, failed int
 	err                            string
 	failingSince                   time.Time
+	failedReads                    int // since failingSince
 	busy                           bool
 }
 
@@ -221,7 +222,9 @@ func (ml *mlState) adopt(ln *metricml.Learned) metricml.Adopted {
 	return a
 }
 
-// backfilled counts and logs a group the backfill read.
+// backfilled counts and logs a group the backfill read. Failing reads are logged once, with the first one's error, and
+// once when they work again: while the metrics store is away, every group waiting fails, and there can be thousands.
+// The others are at DEBUG, and the Status page has the latest error.
 func (ml *mlState) backfilled(rep metricml.BackfillReport) {
 	ctx := context.Background()
 	ml.m.backfillPoints.Add(float64(rep.Points))
@@ -234,11 +237,14 @@ func (ml *mlState) backfilled(rep metricml.BackfillReport) {
 	if rep.Err != nil {
 		ml.m.backfilled.WithLabelValues("failed").Add(float64(rep.Series))
 		ml.bf.failed += rep.Series
+		level := slog.LevelDebug
 		if ml.bf.err == "" {
-			ml.bf.failingSince = ml.now()
+			ml.bf.failingSince, ml.bf.failedReads = ml.now(), 0
+			level = slog.LevelWarn
 		}
 		ml.bf.err = rep.Err.Error()
-		ml.log.WarnContext(ctx, "backfill failed", "query", rep.Query, "series", rep.Series, "err", rep.Err, "retry", rep.Retry.UTC())
+		ml.bf.failedReads++
+		ml.log.Log(ctx, level, "backfill failed", "query", rep.Query, "series", rep.Series, "err", rep.Err, "retry", rep.Retry.UTC())
 		return
 	}
 	ml.m.backfilled.WithLabelValues("found").Add(float64(rep.Found))
@@ -248,7 +254,8 @@ func (ml *mlState) backfilled(rep metricml.BackfillReport) {
 	ml.bf.empty += rep.Empty
 	ml.bf.notFound += rep.NotFound
 	if ml.bf.err != "" {
-		ml.log.InfoContext(ctx, "backfill reads again", "failed_for", ml.now().Sub(ml.bf.failingSince).Round(time.Second))
+		ml.log.InfoContext(ctx, "backfill reads again", "failed_for", ml.now().Sub(ml.bf.failingSince).Round(time.Second),
+			"failed_reads", ml.bf.failedReads)
 	}
 	ml.bf.err = ""
 	if ml.log.Enabled(ctx, slog.LevelDebug) {

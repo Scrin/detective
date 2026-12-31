@@ -1,12 +1,16 @@
 package runner
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/logging"
 	"github.com/Scrin/detective/internal/metricml"
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
@@ -362,6 +367,56 @@ func TestMetricMLBackfill(t *testing.T) {
 	}
 	if ps := ml.backfillProblems(added.Add(pace + time.Hour + time.Minute)); len(ps) != 1 || ps[0].Kind != ProblemMetricMLBackfillBehind {
 		t.Errorf("waiting longer: %+v, want it behind", ps)
+	}
+}
+
+// TestBackfillFailuresLogged: reads that fail one after another, as while the metrics store is away, are one warning
+// with the first error, the others at DEBUG, and one line with how many failed once a read goes through; the next
+// outage warns again. Every failure is counted.
+func TestBackfillFailuresLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelDebug}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	ml, now := newMLState(t, start, start, start, config.DefaultMetricML())
+	ml.log = log
+	fail := func(query, err string) {
+		ml.backfilled(metricml.BackfillReport{Query: query, Series: 2, Err: errors.New(err), Waiting: 3})
+	}
+	fail("a", "EOF")
+	*now = now.Add(20 * time.Second)
+	fail("b", "server error: 502")
+	fail("c", "EOF")
+	*now = now.Add(40 * time.Second)
+	ml.backfilled(metricml.BackfillReport{Query: "a", Series: 2, Found: 2, Waiting: 2})
+	*now = now.Add(time.Hour)
+	fail("b", "server error: 500")
+	ml.backfilled(metricml.BackfillReport{Query: "b", Series: 2, Found: 2, Waiting: 1})
+
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+		switch line["msg"] {
+		case "backfill failed":
+			got = append(got, fmt.Sprintf("%v %v: %v", line["level"], line["query"], line["err"]))
+		case "backfill reads again":
+			got = append(got, fmt.Sprintf("%v again after %v, %v failed", line["level"], line["failed_for"], line["failed_reads"]))
+		}
+	}
+	want := []string{
+		"WARN a: EOF", "DEBUG b: server error: 502", "DEBUG c: EOF", "INFO again after 1m0s, 3 failed",
+		"WARN b: server error: 500", "INFO again after 0s, 1 failed",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("logged %q, want %q", got, want)
+	}
+	if n := read(ml.m.backfilled.WithLabelValues("failed")); n != 8 {
+		t.Errorf("%v series counted as failed, want 8", n)
 	}
 }
 
