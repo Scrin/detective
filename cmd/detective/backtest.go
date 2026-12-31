@@ -291,7 +291,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if replay != nil {
 			when = afterAlerts // the judgement their enrichment comes from
 		}
-		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine.Split, judge, *triage, os.Stderr, when)
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine, judge, *triage, os.Stderr, when)
 		if err != nil {
 			return err
 		}

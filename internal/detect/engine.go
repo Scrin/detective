@@ -441,12 +441,61 @@ func (e *Engine) Split(name, label string) (string, bool) {
 		if w.sig.Name != name || w.source != inventory.SourceMetrics {
 			continue
 		}
-		if !strings.Contains(w.template, "<by>") && !strings.Contains(w.template, "{{by}}") || slices.Contains(w.by, label) {
+		if !groupsByEntity(w.template) || slices.Contains(w.by, label) {
 			return "", false
 		}
 		return expand(w.template, append(slices.Clone(w.by), label), w.window), true
 	}
 	return "", false
+}
+
+// Boots is the query for when hosts started, and its labels that say which host each series is of.
+type Boots struct {
+	Query string
+	// Hosts are the labels that may name a host, the first that does being the one to use: an entity's scope is a
+	// host for some, and a whole cluster for others.
+	Hosts []string
+	// Shared are the labels that may say what several hosts have in common: the partition labels, such as a zone, and
+	// the scope's, such as a cluster.
+	Shared []string
+}
+
+// Boots returns the queries of the signals about when whole hosts started: those of the restart detector over a start
+// time, on a scope.
+func (e *Engine) Boots() []Boots {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var out []Boots
+	for _, w := range e.watches {
+		if w.source != inventory.SourceMetrics || w.sig.Require != "scope" || w.sig.Restart == config.RestartCounter ||
+			!slices.Contains(w.sig.Detectors, config.DetectorRestart) || !groupsByEntity(w.template) {
+			continue
+		}
+		scope := w.mapping.Levels[w.source].Scope
+		b := Boots{Hosts: union(scope, hostLabels), Shared: union(w.partitions, scope)}
+		b.Query = expand(w.template, union(w.by, w.partitions, hostLabels), w.window)
+		out = append(out, b)
+	}
+	return out
+}
+
+// hostLabels name a host where the scope is wider than one, as service discovery and exporters label it.
+var hostLabels = []string{"node", "instance"}
+
+// union returns the values of lists in order, each once.
+func union(lists ...[]string) []string {
+	var out []string
+	for _, v := range slices.Concat(lists...) {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// groupsByEntity reports whether a query has a <by> placeholder.
+func groupsByEntity(q string) bool {
+	return strings.Contains(q, "<by>") || strings.Contains(q, "{{by}}")
 }
 
 // watch is one signal's state: its series and their detectors.
@@ -460,6 +509,8 @@ type watch struct {
 	template string
 	by       []string
 	window   time.Duration
+	// partitions are the mapping's partition labels, which aren't in by, for Boots.
+	partitions []string
 	// persist is how many evaluations in a row a condition must hold, or stop holding.
 	persist int
 	mapping inventory.Mapping
@@ -476,19 +527,14 @@ type versionState struct {
 }
 
 func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch {
-	source, q, window := inventory.SourceMetrics, sig.PromQL, set.Window
+	source, q, window, partitions := inventory.SourceMetrics, sig.PromQL, set.Window, mapping.PartitionLabels
 	if sig.LogQL != "" {
 		source, q, window = inventory.SourceLoki, sig.LogQL, set.LogWindow
 	}
 	if sig.Levels != nil {
 		mapping = inventory.Mapping{Levels: map[string]config.Levels{source: *sig.Levels}}
 	}
-	var by []string
-	for _, l := range append(mapping.AllLabels(source), sig.Keep...) {
-		if !slices.Contains(by, l) {
-			by = append(by, l)
-		}
-	}
+	by := union(mapping.AllLabels(source), sig.Keep)
 	// A rate window shows a moment's burst for the window's whole length. Persist is tuned with the metric window, so
 	// a longer log window needs as many more evaluations, for log signals to need as long a real condition.
 	persist := set.Persist
@@ -496,18 +542,19 @@ func newWatch(sig config.Signal, mapping inventory.Mapping, set Settings) *watch
 		persist += max(0, int((set.LogWindow-set.Window)/set.Interval))
 	}
 	return &watch{
-		log:      logging.Discard(),
-		sig:      sig,
-		set:      set,
-		source:   source,
-		query:    expand(q, by, window),
-		template: q,
-		by:       by,
-		window:   window,
-		persist:  persist,
-		mapping:  mapping,
-		series:   map[string]*series{},
-		versions: map[string]versionState{},
+		log:        logging.Discard(),
+		sig:        sig,
+		set:        set,
+		source:     source,
+		query:      expand(q, by, window),
+		template:   q,
+		by:         by,
+		window:     window,
+		partitions: partitions,
+		persist:    persist,
+		mapping:    mapping,
+		series:     map[string]*series{},
+		versions:   map[string]versionState{},
 	}
 }
 

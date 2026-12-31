@@ -23,6 +23,11 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
 - what changed, from two hours before it started: restarts, versions, reloads and annotations. The same change on several
   workloads of a group in the same minute, as when a deploy restarts a stack, is one line that names them. Of more than
   30 lines, those nearest to when a signal started are kept, with a count of the changes left out;
+- hosts that booted together: when two or more booted within 10 minutes of each other, from an hour before the
+  candidate on, which they are, whether they're all of a zone or another
+  [partition label](configuration.md#entities)'s hosts, which ones haven't reported since and which didn't boot. The
+  changes name only the candidate's own hosts, so without it what a power cut leaves behind looks caused by one host's
+  restart. The boot times are read as each candidate is judged, in one small query;
 - recurrence, alerts, neighbouring problems;
 - earlier findings for the same problem (by any detector) with their feedback. A candidate [judged again](#judged-again)
   doesn't get its own;

@@ -19,6 +19,7 @@ import (
 	"github.com/Scrin/detective/internal/conn"
 	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
+	"github.com/Scrin/detective/internal/inventory"
 	"github.com/Scrin/detective/internal/query"
 )
 
@@ -127,5 +128,19 @@ func TestReplayersAtOnce(t *testing.T) {
 		if got := read.ends[fmt.Sprint("case", i)]; !got.Equal(at(i)) {
 			t.Errorf("case %d's tool read up to %s, want its own time, %s", i, got, at(i))
 		}
+	}
+}
+
+// TestReplayersBoots checks that a replay's evidence can say which hosts booted together, as the live loop's can.
+func TestReplayersBoots(t *testing.T) {
+	cfg := &config.Config{Location: time.UTC, LLM: &config.LLM{BaseURL: "http://llm.example.com/v1", Model: "m"}}
+	src := detect.Sources{Metrics: &queriedAt{ends: map[string]time.Time{}}}
+	engine := detect.New(detect.Settings{Interval: time.Minute}, src, inventory.NewMapping(config.Entities{Preset: "compose"}), detect.Catalogue(), nil)
+	rps, err := newReplayers(cfg, cfg.LLM, &conn.Endpoints{}, src, nil, engine, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := rps[0].builder; b.Split == nil || b.Boots == nil || len(b.Boots()) == 0 {
+		t.Error("the replay's evidence builder lacks the engine's queries")
 	}
 }

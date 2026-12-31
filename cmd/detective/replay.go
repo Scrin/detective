@@ -51,13 +51,13 @@ type replayed struct {
 // when, if set, gives a candidate's judgement time and the again item, as for one judged again after alerts joined it;
 // a zero time is the first triage's.
 func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
-	split func(name, label string) (string, bool), cands []correlate.Candidate, n int, progress io.Writer,
+	engine *detect.Engine, cands []correlate.Candidate, n int, progress io.Writer,
 	when func(correlate.Candidate) (time.Time, *agent.Again),
 ) ([]replayed, error) {
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
 	}
-	rps, err := newReplayers(cfg, cfg.LLM, eps, sources, lines, split, 1)
+	rps, err := newReplayers(cfg, cfg.LLM, eps, sources, lines, engine, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ type selfLoads struct {
 // newReplayers sets up n replayers with the model in llmCfg, to replay n times at once. They share its client, so
 // its requests_per_minute holds for them together.
 func newReplayers(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
-	split func(name, label string) (string, bool), n int,
+	engine *detect.Engine, n int,
 ) ([]*replayer, error) {
 	client, err := llm.New(llmCfg, clock.Real{})
 	if err != nil {
@@ -167,8 +167,11 @@ func newReplayers(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, s
 		r := &replayer{cfg: cfg, self: self}
 		tools := &agent.Tools{Sources: sources, Lines: lines, Scopes: cfg.Scopes, Now: func() time.Time { return r.at }, Location: cfg.Location, Redact: red}
 		r.builder = &agent.Builder{
-			Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Split: split, Lines: lines, Scopes: cfg.Scopes,
+			Sources: sources, Redact: red, Location: cfg.Location, Log: component(logging.Triage), Lines: lines, Scopes: cfg.Scopes,
 			SelfBackends: agent.SelfBackends(cfg),
+		}
+		if engine != nil {
+			r.builder.Split, r.builder.Boots = engine.Split, engine.Boots
 		}
 		if traces != nil {
 			tools.Tempo, r.builder.Traces = traces, traces

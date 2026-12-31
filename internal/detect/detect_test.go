@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -819,5 +820,29 @@ func TestRecheck(t *testing.T) {
 	}
 	if back := e.Recheck(t.Context(), day.Add(15*time.Hour)); len(back) != 0 {
 		t.Errorf("watched again without series: %v", back)
+	}
+}
+
+// TestBoots checks which signals say when a host started, and that their query keeps the labels that name a host and
+// say what several share, which the detector's own query leaves out.
+func TestBoots(t *testing.T) {
+	mapping := inventory.NewMapping(config.Entities{Preset: "compose", PartitionLabels: []string{"zone"}})
+	signals := append(detect.Catalogue(),
+		config.Signal{Name: "switch_boot", PromQL: "max by (<by>) (time() - uptime)", Detectors: []string{config.DetectorRestart}, Restart: config.RestartStartTime, Require: "scope", Levels: &config.Levels{Scope: []string{"device"}}},
+		config.Signal{Name: "reboots", PromQL: "max by (<by>) (reboots_total)", Detectors: []string{config.DetectorRestart}, Restart: config.RestartCounter, Require: "scope"},
+		config.Signal{Name: "one", PromQL: "max(node_boot_time_seconds)", Detectors: []string{config.DetectorRestart}, Restart: config.RestartStartTime, Require: "scope"})
+	var src synth
+	got := detect.New(settings(), detect.Sources{Metrics: src}, mapping, signals, nil).Boots()
+	if len(got) != 2 {
+		t.Fatalf("got %+v, want the catalogue's node_boot and switch_boot: not containers, processes, counters or a query for all hosts", got)
+	}
+	if q := got[0].Query; !strings.Contains(q, "node_boot_time_seconds") || !strings.Contains(q, "host, ") || !strings.Contains(q, ", zone, node, instance)") {
+		t.Errorf("node_boot's query is %q, want it by the entity's labels, zone, node and instance", q)
+	}
+	if want := (detect.Boots{Query: got[0].Query, Hosts: []string{"host", "node", "instance"}, Shared: []string{"zone", "host"}}); !reflect.DeepEqual(got[0], want) {
+		t.Errorf("got %+v, want %+v", got[0], want)
+	}
+	if want := (detect.Boots{Query: "max by (device, zone, node, instance) (time() - uptime)", Hosts: []string{"device", "node", "instance"}, Shared: []string{"zone", "device"}}); !reflect.DeepEqual(got[1], want) {
+		t.Errorf("got %+v, want %+v", got[1], want)
 	}
 }

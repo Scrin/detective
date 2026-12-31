@@ -100,7 +100,7 @@ type Builder struct {
 	Self         SelfLoad
 	SelfBackends map[string]string
 	// Missing, when set, is told about each evidence item the builder wanted and couldn't get: series, context,
-	// fields, breakdown, trace, alerts, silences or past.
+	// fields, breakdown, trace, restarts, alerts, silences or past.
 	Missing func(item string)
 	// KnownNoise, when set, says why a suppression rule matches a signal, if one does: the pack marks the signal as
 	// known noise, so a candidate it's part of weighs it accordingly.
@@ -108,6 +108,9 @@ type Builder struct {
 	// Split, when set, rebuilds a metric signal's query with one more label to group by, for the breakdown of what
 	// its total is made of. detect.Engine.Split is the real one.
 	Split func(name, label string) (string, bool)
+	// Boots, when set, returns the queries for when hosts started, for the hosts that booted together.
+	// detect.Engine.Boots is the real one.
+	Boots func() []detect.Boots
 	// Lines and Scopes, when set, read a log signal's lines for its context and fields, through the scopes only.
 	Lines  detect.LineSource
 	Scopes []config.Scope
@@ -235,6 +238,7 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 		b.addTrace(ctx, p, s, &examples)
 	}
 	b.addChanges(p, c, sigs)
+	b.addBoots(ctx, p, c, now)
 	b.addSelf(p, c, now)
 	if len(c.Recurrence) > 0 {
 		var days []string

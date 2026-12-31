@@ -116,7 +116,7 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	r.setupInfo.Prompt = w.triager.PromptName()
 	w.builder = &agent.Builder{
 		Sources: r.sources, Alertmanagers: ams, Redact: red, Location: cfg.Location, Past: r.past, Log: r.logs.triage,
-		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Scopes: cfg.Scopes,
+		Self: r.load, SelfBackends: agent.SelfBackends(cfg), Split: r.engine.Split, Boots: r.engine.Boots, Scopes: cfg.Scopes,
 		Missing:    func(item string) { r.m.evidenceMissing.WithLabelValues(item).Inc() },
 		KnownNoise: r.knownNoise,
 	}

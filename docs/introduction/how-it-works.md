@@ -46,7 +46,7 @@ case to an engineer on call. The model gets:
 
 - the signals, with the numbers behind them;
 - examples of the log messages involved;
-- what changed just before, and what else is going wrong nearby;
+- what changed just before, what else is going wrong nearby, and which machines restarted together;
 - what people said about the same problem before.
 
 It can look up more on its own, a few times: other metrics, logs, traces and the alerts already firing. Then it gives

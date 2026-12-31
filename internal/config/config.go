@@ -181,7 +181,8 @@ type Entities struct {
 	Levels Levels `yaml:"levels"`
 	// Sources replaces label lists per source (loki, metrics, traces, alerts), on top of Levels.
 	Sources map[string]Levels `yaml:"sources"`
-	// PartitionLabels stay on the evidence but don't split entities, such as HA replica labels.
+	// PartitionLabels stay on the evidence but don't split entities, such as HA replica labels. Hosts that booted
+	// together are described by the ones they share.
 	PartitionLabels []string `yaml:"partition_labels"`
 }
 

@@ -344,7 +344,7 @@ func setUpVariants(ctx context.Context, cfg *config.Config, variants []config.Ev
 		}
 		ev := evalVariant{EvalVariant: v}
 		if src != nil {
-			rps, err := newReplayers(cfg, v.LLM, src.eps, src.sources, src.lines, src.split, parallel)
+			rps, err := newReplayers(cfg, v.LLM, src.eps, src.sources, src.lines, src.engine, parallel)
 			if err != nil {
 				return nil, nil, fmt.Errorf("variant %s: %w", v.Name, err)
 			}
@@ -391,7 +391,7 @@ type liveStack struct {
 	eps     *conn.Endpoints
 	sources detect.Sources
 	lines   detect.LineSource
-	split   func(name, label string) (string, bool)
+	engine  *detect.Engine
 	// metrics and logs are the query layers behind sources, for what their pacing and cache did.
 	metrics *query.Metrics
 	logs    *query.Logs
@@ -428,7 +428,7 @@ func connectLive(ctx context.Context, cfg *config.Config, rf replayFlags) (*live
 	}
 	s.metrics, s.logs = metrics, logs
 	set := detect.NewSettings(cfg.Detect, cfg.Location, detect.ScrapeInterval(ctx, metrics, clock.Real{}.Now()))
-	s.split = detect.New(set, s.sources, inventory.NewMapping(cfg.Entities), signals, component(logging.Detect)).Split
+	s.engine = detect.New(set, s.sources, inventory.NewMapping(cfg.Entities), signals, component(logging.Detect))
 	return s, nil
 }
 

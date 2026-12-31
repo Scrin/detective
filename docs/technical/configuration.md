@@ -149,7 +149,7 @@ entity, and links changes to the candidates on the same entity. `detective disco
 | `entities.preset` | `prometheus` | The label lists to start from: `kubernetes`, `compose` or `prometheus`. |
 | `entities.levels` | the preset's | Label lists, as `{ scope: […], group: […], workload: […] }`, that replace the preset's for every source. A level left out keeps the preset's. The first label present on a series wins. |
 | `entities.sources` | none | Label lists for one source (`loki`, `metrics`, `traces` or `alerts`), over `levels`, such as `{ loki: { workload: [container_name, unit, filename] } }`. `alerts`, for [the alerts Alertmanager sends](alerts.md), is by default the `metrics` source's lists, then the `loki` source's labels they lack. |
-| `entities.partition_labels` | none | Labels that tell replicas or zones apart, such as an HA pair's: kept on the evidence, but they don't split one entity into several. |
+| `entities.partition_labels` | none | Labels that tell replicas or zones apart, such as an HA pair's: kept on the evidence, but they don't split one entity into several. When hosts boot together, triage is told which of these they share. |
 
 The presets:
 
@@ -278,7 +278,7 @@ Signals of your own, in the shipped catalogue's schema. One with a shipped signa
 | `custom_signals[].levels` | `entities` | Label lists for this signal only, as in `entities.levels`, such as `{ workload: [service] }` for span metrics. |
 | `custom_signals[].require` | none | Drop series that don't resolve down to this level: `scope`, `group` or `workload`. |
 | `custom_signals[].limit` | — | The value that means full, for the saturation detector, such as `1` for a share. |
-| `custom_signals[].restart` | `start_time` | For the restart detector, what the value is: a `start_time` timestamp or a restart `counter`. |
+| `custom_signals[].restart` | `start_time` | For the restart detector, what the value is: a `start_time` timestamp or a restart `counter`. A start time with `require: scope` is a host's, or another device's, and counts for triage's [hosts that booted together](triage.md). |
 | `custom_signals[].critical` | `false` | The signal firing justifies critical severity on its own, without the LLM's judgement. |
 | `custom_signals[].version_label` | — | For the version detector, the label to watch, such as `version` or `image`. |
 
