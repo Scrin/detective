@@ -76,32 +76,51 @@ func TestAlertsWithoutSilences(t *testing.T) {
 	}
 }
 
-// TestPastFindings checks that earlier findings come with the detector that found them and their feedback.
+// TestPastFindings checks that earlier findings come with the detector that found them: those a person gave feedback on
+// first, whole and with the person's note, and the others without their titles, which nobody checked.
 func TestPastFindings(t *testing.T) {
 	t0 := time.Date(2026, 11, 9, 7, 10, 0, 0, time.UTC)
-	red, err := redact.New(nil, nil)
+	red, err := redact.New([]string{"email"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var asked string
-	b := &agent.Builder{Redact: red, Location: time.UTC, Past: func(_ context.Context, c correlate.Candidate, _ int) ([]agent.Past, error) {
+	var found []agent.Past
+	b := &agent.Builder{Redact: red, Location: time.UTC, Past: func(_ context.Context, c correlate.Candidate, _, _ int) ([]agent.Past, error) {
 		asked = c.Fingerprint
-		return []agent.Past{{
-			Start: t0.Add(-11 * time.Hour), Detector: "shift", Verdict: "anomaly", Severity: "warning", Title: "checkout p95 at 1 s",
-			Feedback: "noise",
-		}}, nil
+		return found, nil
 	}}
 	c := correlate.Candidate{ID: "c", Fingerprint: "deviation/span_latency/service=checkout", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}}
-	var past string
-	for _, it := range b.Build(t.Context(), c, nil, t0).Items {
-		if it.Kind == "past" {
-			past = it.Title + "\n" + it.Text
+	slow := agent.Past{Start: t0.Add(-11 * time.Hour), Detector: "shift", Verdict: "anomaly", Severity: "warning", Title: "checkout p95 at 1 s", Feedback: "noise"}
+	noted := slow
+	noted.Start, noted.Feedback, noted.Note = t0.AddDate(0, 0, -40), "wrong-cause", "the nightly export,\nask ops@example.com"
+	guess := agent.Past{Start: t0.Add(-2 * time.Hour), Detector: "deviation", Verdict: "expected", Severity: "info", Title: "checkout slowed by payments"}
+	mail := red.String("ops@example.com")
+	const title = "earlier findings for the same signal on the same thing, by any detector\n"
+	const own = "Detective's own judgements: no person has confirmed or corrected them, so their explanations, which nobody checked, are left out.\n" +
+		"2026-11-09 05:10, deviation: expected, info"
+	for _, tc := range []struct {
+		name  string
+		found []agent.Past
+		want  string
+	}{
+		{"none", nil, ""},
+		{"judged by a person", []agent.Past{slow}, title + "Judged by a person:\n2026-11-08 20:10, shift: anomaly, warning: checkout p95 at 1 s (feedback: noise)"},
+		{"by nobody", []agent.Past{guess}, title + own},
+		{"both, with a note", []agent.Past{guess, slow, noted}, title + "Judged by a person:\n" +
+			"2026-11-08 20:10, shift: anomaly, warning: checkout p95 at 1 s (feedback: noise)\n" +
+			"2026-09-30 07:10, shift: anomaly, warning: checkout p95 at 1 s (feedback: wrong-cause; their note: the nightly export, ask " + mail + ")\n" + own},
+	} {
+		found = tc.found
+		var past string
+		for _, it := range b.Build(t.Context(), c, nil, t0).Items {
+			if it.Kind == "past" {
+				past = it.Title + "\n" + it.Text
+			}
 		}
-	}
-	want := "earlier findings for the same signal on the same thing, by any detector\n" +
-		"2026-11-08 20:10, shift: anomaly, warning: checkout p95 at 1 s (feedback: noise)"
-	if asked != c.Fingerprint || past != want {
-		t.Errorf("asked for %q; past item\n%s\nwant\n%s", asked, past, want)
+		if asked != c.Fingerprint || past != tc.want {
+			t.Errorf("%s: asked for %q; past item\n%s\nwant\n%s", tc.name, asked, past, tc.want)
+		}
 	}
 }
 

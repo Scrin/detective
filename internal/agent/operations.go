@@ -47,7 +47,7 @@ var statusAttrs = []string{"span.http.response.status_code", "span.http.status_c
 // s doesn't count one service's failed spans, as span metrics have them.
 func failedSpans(s detect.Signal) (service, where string, ok bool) {
 	for _, ms := range promql.Matchers(s.Query) {
-		if !slices.Contains(ms, promql.Matcher{Label: "status_code", Op: "=", Value: "STATUS_CODE_ERROR"}) {
+		if !slices.Contains(ms, failedStatus) {
 			continue
 		}
 		var kinds []string
@@ -84,10 +84,45 @@ func failedSpans(s detect.Signal) (service, where string, ok bool) {
 	return "", "", false
 }
 
+// failedStatus picks failed spans in span metrics.
+var failedStatus = promql.Matcher{Label: "status_code", Op: "=", Value: "STATUS_CODE_ERROR"}
+
 // spanKinds are TraceQL's names for the kinds span metrics have.
 var spanKinds = map[string]string{
 	"SPAN_KIND_SERVER": "server", "SPAN_KIND_CONSUMER": "consumer", "SPAN_KIND_CLIENT": "client",
 	"SPAN_KIND_PRODUCER": "producer", "SPAN_KIND_INTERNAL": "internal",
+}
+
+// requestsText says which requests a signal that counts a service's failed ones is about, when each of its query's
+// selectors picks those: the ones the service receives, or the ones it makes to others. Without it, triage explained
+// failures of the one with the other's errors in the log. A duration doesn't get it: that of a request received holds
+// the wait for those made.
+func requestsText(q string) string {
+	var received, made, failed bool
+	for _, ms := range promql.Matchers(q) {
+		i := slices.IndexFunc(ms, func(m promql.Matcher) bool { return m.Label == "span_kind" && (m.Op == "=" || m.Op == "=~") })
+		if i < 0 {
+			return ""
+		}
+		for k := range strings.SplitSeq(ms[i].Value, "|") {
+			switch spanKinds[k] {
+			case "server", "consumer":
+				received = true
+			case "client", "producer":
+				made = true
+			default:
+				return ""
+			}
+		}
+		failed = failed || slices.Contains(ms, failedStatus)
+	}
+	switch {
+	case !failed || received == made:
+		return ""
+	case received:
+		return "it counts only requests the service received (span kinds server and consumer): requests it made to others, and whether those failed, aren't in it\n"
+	}
+	return "it counts only requests the service made to others (span kinds client and producer): requests it received, and whether those failed, aren't in it\n"
 }
 
 // addOperations adds what failed, by name, for a signal that counts a service's failed spans.

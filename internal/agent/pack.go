@@ -72,7 +72,8 @@ func (p *Pack) String() string {
 	return b.String()
 }
 
-// Past is an earlier finding for the same problem, with the detector that found it and the feedback it got.
+// Past is an earlier finding for the same problem, with the detector that found it, and the feedback and note a person
+// gave it.
 type Past struct {
 	Start    time.Time
 	Detector string
@@ -80,11 +81,19 @@ type Past struct {
 	Severity string
 	Title    string
 	Feedback string
+	Note     string
 }
 
-// PastFindings returns earlier findings for the same problem as a candidate, newest first. The candidate's own isn't one of
-// them: when it's judged again, its earlier verdict would read as another finding that says the same (see Again).
-type PastFindings func(ctx context.Context, c correlate.Candidate, limit int) ([]Past, error)
+// PastFindings returns earlier findings for the same problem as a candidate, newest first: the latest `judged` of those
+// a person gave feedback on, however old, and the latest `others` of the rest. The candidate's own isn't one of them:
+// when it's judged again, its earlier verdict would read as another finding that says the same (see Again).
+type PastFindings func(ctx context.Context, c correlate.Candidate, judged, others int) ([]Past, error)
+
+const (
+	// maxPastJudged and maxPastOthers cap the earlier findings shown, with a person's feedback and without.
+	maxPastJudged = 3
+	maxPastOthers = 5
+)
 
 // Builder gathers evidence packs.
 type Builder struct {
@@ -413,7 +422,7 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	clock := clockOver(from, last, b.Location)
 	counts := ""
 	if s.Source == inventory.SourceMetrics {
-		counts = b.countsText(ctx, s, now)
+		counts = requestsText(s.Query) + b.countsText(ctx, s, now)
 	}
 	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s%s", step, clock(from), clock(last),
 		cover(times[0], times[len(times)-1], from, last, step, b.Location), text(vals[0]), text(stats.Median(vals)),
@@ -729,7 +738,7 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 	if b.Past == nil {
 		return
 	}
-	past, err := b.Past(ctx, c, 5)
+	past, err := b.Past(ctx, c, maxPastJudged, maxPastOthers)
 	if err != nil {
 		b.missed("past")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "candidate", c.ID, "item", "past findings", "err", err)
@@ -737,16 +746,33 @@ func (b *Builder) addPast(ctx context.Context, p *Pack, c correlate.Candidate) {
 	if err != nil || len(past) == 0 {
 		return
 	}
-	var lines []string
+	var judged, others []string
 	for _, f := range past {
-		line := fmt.Sprintf("%s, %s: %s, %s: %s", f.Start.In(b.Location).Format("2006-01-02 15:04"), f.Detector, f.Verdict, f.Severity, f.Title)
-		if f.Feedback != "" {
-			line += " (feedback: " + f.Feedback + ")"
+		line := fmt.Sprintf("%s, %s: %s, %s", f.Start.In(b.Location).Format("2006-01-02 15:04"), f.Detector, f.Verdict, f.Severity)
+		if f.Feedback == "" {
+			others = append(others, line)
+			continue
 		}
-		lines = append(lines, line)
+		line += ": " + f.Title + " (feedback: " + f.Feedback
+		if f.Note != "" {
+			line += "; their note: " + strings.Join(strings.Fields(f.Note), " ")
+		}
+		judged = append(judged, line+")")
+	}
+	var lines []string
+	if len(judged) > 0 {
+		lines = append(append(lines, "Judged by a person:"), judged...)
+	}
+	if len(others) > 0 {
+		lines = append(append(lines, unconfirmed), others...)
 	}
 	p.Add(b.Redact, "past", "earlier findings for the same signal on the same thing, by any detector", strings.Join(lines, "\n"), false)
 }
+
+// unconfirmed comes before the earlier findings nobody gave feedback on. A finding's title holds its explanation, and
+// each later one was made knowing those before it, so one wrong guess came back as five findings that agreed. Saying
+// that they were unchecked didn't keep triage from repeating them; leaving them out did.
+const unconfirmed = "Detective's own judgements: no person has confirmed or corrected them, so their explanations, which nobody checked, are left out."
 
 // missed tells Missing about an evidence item the builder wanted and couldn't get.
 func (b *Builder) missed(item string) {

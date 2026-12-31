@@ -193,6 +193,35 @@ func TestShareCounts(t *testing.T) {
 	}
 }
 
+// TestWhichRequests: the table of values says when a signal of failed requests counts only those a service receives, or
+// only those it makes, and nothing when it counts both, its query doesn't say, or it isn't about failures.
+func TestWhichRequests(t *testing.T) {
+	start := time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC)
+	const received, made = "it counts only requests the service received (span", "it counts only requests the service made to others (span"
+	for _, tc := range []struct{ kind, want string }{
+		{"", received},
+		{`span_kind="SPAN_KIND_SERVER"`, received},
+		{`span_kind="SPAN_KIND_CLIENT"`, made},
+		{`span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CLIENT"`, ""},
+		{`span_kind=~"SPAN_KIND_.*"`, ""},
+		{`span_kind!="SPAN_KIND_CLIENT"`, ""},
+		{`team="shop"`, ""},
+		{"slow", ""},
+	} {
+		s := failures(start)
+		s.Query = failureShare("service", tc.kind)
+		if tc.kind == "slow" {
+			s.Query = strings.ReplaceAll(failureShare("service", ""), `,status_code="STATUS_CODE_ERROR"`, "")
+		}
+		r := &requests{start: start, floor: 0.1, rates: map[string][2]float64{"200": {0, 1.75}, "500": {0.2, 0.2}}}
+		items, _ := shareEvidence(t, r, nil, s, start.Add(6*time.Minute))
+		got := items["series"]
+		if got == "" || strings.Contains(got, "it counts only") != (tc.want != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: the values are\n%s\nwant them to say %q", tc.kind, got, tc.want)
+		}
+	}
+}
+
 // TestShareCountsFew: when what failed is too little for a share of its own, the total still rose because of it, not
 // because the mix of parts changed.
 func TestShareCountsFew(t *testing.T) {

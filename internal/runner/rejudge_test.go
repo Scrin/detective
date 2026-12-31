@@ -442,7 +442,7 @@ func TestPastLeavesItsOwnOut(t *testing.T) {
 		{own, 5, []string{"earlier 2", "earlier 1", "earlier 0"}},
 		{other, 2, []string{"own", "earlier 2"}},
 	} {
-		past, err := r.past(ctx, tc.of, tc.limit)
+		past, err := r.past(ctx, tc.of, 3, tc.limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -453,5 +453,52 @@ func TestPastLeavesItsOwnOut(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s, at most %d: %q, want %q", tc.of.ID, tc.limit, got, tc.want)
 		}
+	}
+}
+
+// TestPastKeepsFeedback: the latest earlier findings a person gave feedback on come first, with the note, one judged
+// again since as the judgement the feedback is on. However many have feedback, the latest others come after them.
+func TestPastKeepsFeedback(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, pgtest.Store(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	r := &Runner{clk: clock.NewManual(t0), st: st}
+	f := func(id string, days int) finding.Finding {
+		return finding.Finding{
+			ID: id, Fingerprint: "peers", Start: t0.AddDate(0, 0, -days),
+			Verdict: agent.Verdict{Verdict: "expected", Severity: "info", Confidence: "low", Title: id},
+		}
+	}
+	for i := range 12 {
+		id := "day " + strconv.Itoa(i+1)
+		if err := st.SaveFinding(ctx, f(id, i+1), nil, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"day 2", "day 3", "day 4", "day 5", "day 6", "day 7", "day 9"} {
+		if err := st.SetFeedback(ctx, id, finding.Noise, "note on "+id, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again := f("day 4", 4)
+	again.Verdict.Title, again.Judgement = "day 4 again", 2
+	if err := st.Rejudged(ctx, again, nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	past, err := r.past(ctx, correlate.Candidate{ID: "now", Fingerprint: "peers", Start: t0}, 3, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range past {
+		got = append(got, strings.TrimSpace(p.Title+" "+p.Note))
+	}
+	want := []string{"day 2 note on day 2", "day 3 note on day 3", "day 4 note on day 4", "day 1", "day 8", "day 10", "day 11", "day 12"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }

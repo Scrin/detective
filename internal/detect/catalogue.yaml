@@ -190,7 +190,7 @@
 
 # Span metrics from Tempo's metrics-generator, per service. Requests only count server and consumer spans.
 - name: span_errors
-  description: share of a service's requests that fail
+  description: share of the requests a service receives that fail
   requires: traces_spanmetrics_calls_total
   promql: >-
     (

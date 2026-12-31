@@ -772,6 +772,40 @@ func (s *Store) PastFindings(ctx context.Context, fingerprints []string, before 
 		WHERE fingerprint = ANY($1) AND start_at < $2 ORDER BY start_at DESC, id DESC LIMIT $3`, fingerprints, before, limit))
 }
 
+// FindingsWithFeedback returns the findings with any of fingerprints that started before `before` and that a person
+// gave feedback on, newest first, at most limit. One judged again since comes as the judgement the feedback is on, the
+// last of them when several have some.
+func (s *Store) FindingsWithFeedback(ctx context.Context, fingerprints []string, before time.Time, limit int) (_ []finding.Finding, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
+	if len(fingerprints) == 0 {
+		return nil, nil
+	}
+	return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM (
+			SELECT DISTINCT ON (start_at, id) * FROM (
+				SELECT id, start_at, NULL::integer AS seq, data, feedback, feedback_note, feedback_at FROM findings
+				WHERE fingerprint = ANY($1) AND start_at < $2 AND feedback IS NOT NULL
+				UNION ALL
+				SELECT f.id, f.start_at, j.seq, j.data, j.feedback, j.feedback_note, j.feedback_at FROM findings f JOIN judgements j ON j.finding = f.id
+				WHERE f.fingerprint = ANY($1) AND f.start_at < $2 AND j.feedback IS NOT NULL
+			) judged ORDER BY start_at DESC, id DESC, seq DESC NULLS FIRST
+		) latest ORDER BY start_at DESC, id DESC LIMIT $3`, fingerprints, before, limit))
+}
+
+// FindingsWithoutFeedback returns the findings with any of fingerprints that started before `before` and that nobody
+// gave feedback on, in any of their judgements, newest first, at most limit.
+func (s *Store) FindingsWithoutFeedback(ctx context.Context, fingerprints []string, before time.Time, limit int) (_ []finding.Finding, err error) {
+	ctx, end := s.call(ctx, OpRead, "findings")
+	defer end(&err)
+	if len(fingerprints) == 0 {
+		return nil, nil
+	}
+	return findings(query(ctx, s.pool, `SELECT data, NULL::jsonb, feedback, feedback_note, feedback_at FROM findings f
+		WHERE fingerprint = ANY($1) AND start_at < $2 AND feedback IS NULL
+			AND NOT EXISTS (SELECT 1 FROM judgements j WHERE j.finding = f.id AND j.feedback IS NOT NULL)
+		ORDER BY start_at DESC, id DESC LIMIT $3`, fingerprints, before, limit))
+}
+
 func findings(rows pgx.Rows, err error) ([]finding.Finding, error) {
 	if err != nil {
 		return nil, err

@@ -16,7 +16,9 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   to tell a part that moved from a mix that changed);
 - for a share of a counter, such as failed requests of all, the counts behind it ("about 150 of 1200"), during the
   signal and in the two hours before, and for each part of the split. A label only the failed ones are picked by, such
-  as the span's status, isn't split by: all of that part failed, whatever happened;
+  as the span's status, isn't split by: all of that part failed, whatever happened. When the share counts only the
+  requests a service receives, as `span_errors` does, or only those it makes to others, the values say so, or an error
+  in its log from the other kind reads as the cause;
 - for a signal that counts a service's failed spans, such as `span_errors`, what failed: the same spans counted in Tempo
   by name, HTTP status and message, reduced to patterns, each with an example trace, over the signal's first hour. It
   takes one small TraceQL metrics query, for up to two such signals;
@@ -35,8 +37,10 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   changes name only the candidate's own hosts, so without it what a power cut leaves behind looks caused by one host's
   restart. The boot times are read as each candidate is judged, in one small query;
 - recurrence, alerts, neighbouring problems;
-- earlier findings for the same problem (by any detector) with their feedback. A candidate [judged again](#judged-again)
-  doesn't get its own;
+- earlier findings for the same problem (by any detector): the latest three a person gave feedback on, however old, whole
+  and with the person's note, then when the latest five others were and their verdict and severity. The others'
+  explanations are left out, with a line that says nobody has confirmed them: shown, one wrong guess came back in every
+  finding after it, each citing those before. A candidate [judged again](#judged-again) doesn't get its own;
 - Detective's own requests to the backends it reads, so load it caused, such as reading its history at start, isn't
   mistaken for a problem.
 

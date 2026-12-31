@@ -152,19 +152,26 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints, observe q
 	return nil
 }
 
-// past gives the evidence pack the earlier findings for a problem.
-func (r *Runner) past(ctx context.Context, c correlate.Candidate, limit int) ([]agent.Past, error) {
-	fs, err := r.st.PastFindings(ctx, correlate.Related(c.Fingerprint), r.clk.Now(), limit+1) // c's own may be one
+// past gives the evidence pack the earlier findings for a problem: the latest a person gave feedback on, which newer
+// ones don't push out, and the latest others.
+func (r *Runner) past(ctx context.Context, c correlate.Candidate, judged, others int) ([]agent.Past, error) {
+	same, now := correlate.Related(c.Fingerprint), r.clk.Now()
+	// One more of each than wanted: c's own may be among them.
+	marked, err := r.st.FindingsWithFeedback(ctx, same, now, judged+1)
 	if err != nil {
 		return nil, err
 	}
-	fs = slices.DeleteFunc(fs, func(f finding.Finding) bool { return f.ID == c.ID })
-	fs = fs[:min(len(fs), limit)]
-	out := make([]agent.Past, 0, len(fs))
-	for _, f := range fs {
+	rest, err := r.st.FindingsWithoutFeedback(ctx, same, now, others+1)
+	if err != nil {
+		return nil, err
+	}
+	own := func(f finding.Finding) bool { return f.ID == c.ID }
+	marked, rest = slices.DeleteFunc(marked, own), slices.DeleteFunc(rest, own)
+	var out []agent.Past
+	for _, f := range append(marked[:min(len(marked), judged)], rest[:min(len(rest), others)]...) {
 		out = append(out, agent.Past{
 			Start: f.Start, Detector: correlate.Detector(f.Fingerprint), Verdict: f.Verdict.Verdict, Severity: f.Verdict.Severity,
-			Title: f.Verdict.Title, Feedback: f.Feedback,
+			Title: f.Verdict.Title, Feedback: f.Feedback, Note: f.FeedbackNote,
 		})
 	}
 	return out, nil

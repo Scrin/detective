@@ -209,7 +209,7 @@ with a shipped signal's name replaces it.
 | `process_start` | process start time | restart |
 | `scrape_target` | whether a scrape target exists | absence |
 | `scrape_failing` | scrape targets that are down | health |
-| `span_errors` | share of a service's requests that fail | deviation, shift |
+| `span_errors` | share of the requests a service receives that fail; those it makes to others aren't in it | deviation, shift |
 | `span_latency` | 95th percentile duration of a service's requests | deviation, shift |
 | `span_requests` | requests a service handles (drops only) | deviation |
 | `loki_discarded` | log lines Loki discards | health |
