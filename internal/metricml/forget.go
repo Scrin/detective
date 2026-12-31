@@ -189,6 +189,7 @@ func (d *Detector) letGoWhere(gone func(*series) bool) int {
 		// The wall is laid out again without them; a series made and let go before its backfill was asked for isn't.
 		d.generation++
 		d.made = slices.DeleteFunc(d.made, func(s *series) bool { return d.series[s.key] != s })
+		d.clearWalls()
 	}
 	return n
 }

@@ -3,9 +3,11 @@ package metricml
 import (
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/Scrin/detective/internal/metricml/remotewrite"
 	"github.com/Scrin/detective/internal/query"
@@ -99,6 +101,58 @@ func TestForget(t *testing.T) {
 	if n := d.Forget(24 * time.Hour); n != 1 || len(d.made) != 0 {
 		t.Errorf("let go of %d, made %d; want h2 let go again, and nothing made", n, len(d.made))
 	}
+}
+
+// TestForgetFreesMemory: a series let go is freed though the wall showed it, in the layout before as in the current one,
+// and nobody looks at the wall again. A pin or a hover on its place in the layout before finds nothing, and one on the
+// place of a series still there finds that.
+func TestForgetFreesMemory(t *testing.T) {
+	d := New(DefaultConfig(), compose(), nil)
+	end := t0.Add(9 * time.Hour)
+	h1, h2 := until(gauge("h1"), "h1", forever), until(gauge("h2"), "h2", end)
+	byHost := Display{GroupBy: "host"}
+	feedAll(d, t0, end, h1, h2)
+	d.Wall(end, Display{}, -1, nil)
+	d.Wall(end, byHost, -1, nil)
+	// h0 is new, and lays the wall out again before h1 and h2: they're in the layout before too.
+	h0 := until(gauge("h0"), "h0", forever)
+	feedAll(d, end, end.Add(time.Minute), h0, h1)
+	last := d.Wall(end, Display{}, -1, nil).Frame.Layout
+	place := map[string]int{}
+	for i, s := range d.walls[Display{}.key()].series {
+		place[s.key] = i
+	}
+	if o := d.walls[Display{}.key()]; len(o.series) != 3 || len(o.prev) != 2 {
+		t.Fatalf("the wall shows %d series, the layout before %d; want 3 and 2", len(o.series), len(o.prev))
+	}
+	gone, kept := weak.Make(d.series[key(gauge("h2"))]), weak.Make(d.series[key(gauge("h1"))])
+
+	feedAll(d, end.Add(time.Minute), end.Add(3*time.Hour), h0, h1)
+	if n := d.Forget(2 * time.Hour); n != 1 {
+		t.Fatalf("let go of %d series, want h2", n)
+	}
+	runtime.GC()
+	if gone.Value() != nil {
+		t.Error("h2 is still in memory after it was let go")
+	}
+	if kept.Value() == nil {
+		t.Error("h1 isn't in memory, though it wasn't let go")
+	}
+
+	now := end.Add(3 * time.Hour)
+	if v, ok := d.Pixel(Display{}, last, place[key(gauge("h2"))]); ok {
+		t.Errorf("h2's place in the layout before shows %s, want nothing", v.Key)
+	}
+	if v, ok := d.Pixel(Display{}, last, place[key(gauge("h1"))]); !ok || v.Key != key(gauge("h1")) {
+		t.Errorf("h1's place in the layout before shows %q, want h1", v.Key)
+	}
+	if v, ok := d.Jury(now, Display{}, Pin{Layout: last, Pixel: place[key(gauge("h2"))]}); !ok || v.Why == "pinned" {
+		t.Errorf("a pin on h2's place shows %q (%s), want the autopilot's pick", v.Key, v.Why)
+	}
+	if v, ok := d.Jury(now, Display{}, Pin{Layout: last, Pixel: place[key(gauge("h1"))]}); !ok || v.Why != "pinned" || v.Key != key(gauge("h1")) {
+		t.Errorf("a pin on h1's place shows %q (%s), want h1, pinned", v.Key, v.Why)
+	}
+	runtime.KeepAlive(d)
 }
 
 // TestForgetBreaks: a time no data comes isn't silence: not a break in all of it, nor in one HA cluster's, nor the

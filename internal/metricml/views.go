@@ -163,7 +163,8 @@ func (d Display) key() string {
 }
 
 // wallOrder is a display's cached layout and its series in their order; and the series in the layout before, by its
-// version, so a pin a viewer made before the new layout reached it still finds its series.
+// version, so a pin a viewer made before the new layout reached it still finds its series. A series let go since is nil
+// in both (clearWalls).
 type wallOrder struct {
 	display     Display
 	layout      WallLayout
@@ -186,8 +187,11 @@ func (o *wallOrder) compare(a, b *series) int {
 		cmp.Compare(a.labels.get("job"), b.labels.get("job")), cmp.Compare(a.family, b.family), cmp.Compare(a.key, b.key))
 }
 
-// pixelOf is s's pixel in o; -1 when o was laid out before s was made, or doesn't show it.
+// pixelOf is s's pixel in o; -1 when o was laid out before s was made, or doesn't show it, or s was let go (nil).
 func (o *wallOrder) pixelOf(s *series) int {
+	if s == nil {
+		return -1
+	}
 	i, ok := slices.BinarySearchFunc(o.series, s, o.compare)
 	if !ok || o.series[i] != s {
 		return -1
@@ -280,6 +284,23 @@ func (d *Detector) layoutFor(display Display) *wallOrder {
 		delete(d.walls, least)
 	}
 	return o
+}
+
+// clearWalls empties the places of the series let go in the layouts kept. A layout stays until its display is asked for
+// again, which may be never, and would hold their models and values in memory until then. The generation has changed
+// when it's called, so no layout with an empty place is shown: only a pin or a hover by its pixel still looks in one.
+func (d *Detector) clearWalls() {
+	d.wallMu.Lock()
+	defer d.wallMu.Unlock()
+	for _, o := range d.walls {
+		for _, shown := range [][]*series{o.series, o.prev} {
+			for i, s := range shown {
+				if s != nil && d.series[s.key] != s {
+					shown[i] = nil
+				}
+			}
+		}
+	}
 }
 
 // wallLabels returns the labels the wall can be grouped by besides job, counted again once a generation.
