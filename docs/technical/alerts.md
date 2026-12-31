@@ -95,7 +95,9 @@ candidate's judgement.
   waits; a candidate with no judgement left sends its last one, whose description says it was made before the alerts
   joined.
 - **After:** sent again each evaluation while its alerts fire, as findings are; updated when a later judgement
-  changes it or more of the rule's alerts join; resolved when they've all ended, or when the candidate ends.
+  changes it, more of the rule's alerts join, or one fires again after they had all ended; resolved when they've all
+  ended, or when the candidate ends. A judgement made after they ended isn't sent; the finding's page shows what it
+  says of them.
 - **Instead of the finding's own alert, when an alert is as urgent:** a finding whose judgement saw an alert at least
   as severe as its verdict doesn't send a `DetectiveFinding`: the person has that alert, and its enrichment says
   what's behind it. An alert's severity is its `severity` label read as Detective's own (critical, warning and info,
@@ -106,7 +108,8 @@ candidate's judgement.
   says so.
 - **Every verdict:** an alert with a harmless cause gets its enrichment too, saying so.
 - **Limits:** at most [`alerts.enrichment.max_per_day`](configuration.md#alerts) new ones in 24 hours (50 by
-  default); under `notify.shadow`, none is sent, and each is kept on its finding.
+  default), updates not counted; one held back goes with a later judgement, if there's room by then. Under
+  `notify.shadow`, none is sent, and each is kept on its finding.
 
 Route them beside the alerts, such as to the chat the alerts go to, grouped by what your alerts are grouped by:
 

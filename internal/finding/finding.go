@@ -177,11 +177,12 @@ func (f Finding) HeldForNoise() bool {
 	return f.NoiseSeverity != "" && atLeast(config.Severity(f.NoiseSeverity), config.Severity(f.Verdict.Severity))
 }
 
-// CarryAlert takes over the state of prev's alert, prev being the candidate's judgement before f.
+// CarryAlert takes over the state of prev's alert and enrichments, prev being the candidate's judgement before f.
 func (f *Finding) CarryAlert(prev Finding) {
 	f.Notified, f.Alerted = prev.Notified, prev.Alerted
 	f.AlertStart, f.AlertEnd, f.AlertEndReason = prev.AlertStart, prev.AlertEnd, prev.AlertEndReason
 	f.NoiseSeverity, f.NoiseJudgement, f.HeldBack = prev.NoiseSeverity, prev.NoiseJudgement, prev.HeldBack
+	f.Enrichments = slices.Clone(prev.Enrichments)
 	if prev.Notified && prev.Alerted == nil {
 		v := prev.Verdict
 		f.Alerted = &v

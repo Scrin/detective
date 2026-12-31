@@ -116,8 +116,8 @@ func (r *Runner) candidateOf(id string) (correlate.Candidate, bool) {
 
 // enrich keeps the enrichments of the open candidates' alerts up to date at now. A rule's alerts get theirs from the
 // first judgement that saw them all, or, when the candidate has no judgement left to see them, from its last one;
-// it's sent again when a later judgement changes it or more of the rule's alerts join, and resolved when they've all
-// ended. A new one goes within alerts.enrichment.max_per_day; under notify.shadow none is sent.
+// it's sent again when a later judgement changes it, more of the rule's alerts join or one fires again, and resolved
+// when they've all ended. A new one goes within alerts.enrichment.max_per_day; under notify.shadow none is sent.
 func (r *Runner) enrich(ctx context.Context, now time.Time, open []correlate.Candidate) {
 	if r.alerts == nil || r.notifier == nil {
 		return
@@ -155,14 +155,22 @@ func (r *Runner) enrichGroup(ctx context.Context, c correlate.Candidate, f *find
 		f.Enrichments = append(f.Enrichments, finding.Enrichment{Alert: g.alert})
 		e = &f.Enrichments[len(f.Enrichments)-1]
 	}
+	if !g.end.IsZero() && !e.End.IsZero() && e.Status != finding.EnrichmentUnsent {
+		return false // resolved, and a judgement since has nothing to add beside an alert that's over
+	}
+	// A later judgement gives one the cap held back another chance, and starts one from before notify.shadow changed
+	// afresh.
+	if e.Judgement != f.Judgement && (e.Status == finding.EnrichmentCapped || (e.Status == finding.EnrichmentShadow) != r.cfg.Notify.Shadow) {
+		e.Status = ""
+	}
+	ending, again := !g.end.IsZero() && e.End.IsZero(), g.end.IsZero() && !e.End.IsZero()
 	fresh := e.Status == "" || e.Status == finding.EnrichmentUnsent
 	moved := e.Judgement != f.Judgement || !slices.Equal(e.Signals, g.signals) || !maps.Equal(e.Labels, g.labels)
-	ending := !g.end.IsZero() && e.End.IsZero()
-	if !fresh && !moved && !ending {
+	if !fresh && !moved && !ending && !again {
 		return false
 	}
 	e.Labels, e.Signals, e.Start, e.Judgement, e.Before = g.labels, g.signals, g.start, f.Judgement, before
-	if ending {
+	if ending || again {
 		e.End = g.end
 	}
 	switch {

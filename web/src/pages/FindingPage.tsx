@@ -446,7 +446,8 @@ function Enrichments({
     <Panel title="Alerts">
       <ul className="space-y-3 text-xs">
         {enrichments.map((e) => {
-          const note = e.judgement === judgement ? notes?.find((n) => n.alert === e.alert) : undefined
+          // While its alerts fire, a note is shown once it was sent; a judgement made after they ended isn't sent.
+          const note = e.judgement === judgement || e.end ? notes?.find((n) => n.alert === e.alert) : undefined
           return (
             <li key={e.alert}>
               <p className="font-mono text-sm text-zinc-200">{e.alert}</p>

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +96,7 @@ func TestEnrichments(t *testing.T) {
 		t.Errorf("updated before the judgement that sees the new alert: %d", n)
 	}
 	f = judged(c, 2, t0.Add(12*time.Minute), "Backups filled /var and /home on db1")
-	f.Enrichments = r.findings[c.ID].Enrichments
+	f.CarryAlert(*r.findings[c.ID])
 	r.findings[c.ID] = f
 	r.enrich(ctx, t0.Add(12*time.Minute), r.corr.Open())
 	got = enrichmentsIn(sink.received())
@@ -122,6 +123,104 @@ func TestEnrichments(t *testing.T) {
 	if n := len(enrichmentsIn(sink.received())); n != before {
 		t.Errorf("resent after it was resolved: %d", n-before)
 	}
+}
+
+// TestEnrichmentAcrossJudgements: a later judgement updates the enrichment an earlier one sent, rather than sending a
+// new one that counts against max_per_day; one whose alert has ended has nothing more to say, until the alert fires
+// again; one the cap held back gets another chance; and notify.shadow holds for one sent before it was set.
+func TestEnrichmentAcrossJudgements(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	sink := &alertSink{}
+	r := notifyRunner(t, sink, t0)
+	r.alerts = &alertsState{}
+	r.cfg.Alerts.Enrichment.MaxPerDay = 1
+	alert := alertSignal("/var", t0)
+	r.corr.Update(detect.Result{Opened: []detect.Signal{alert}}, t0)
+	id := r.corr.Open()[0].ID
+	n := 0
+	// judge takes up another judgement of the candidate, as the loop does, and brings its enrichment up to date.
+	judge := func(at time.Time) {
+		t.Helper()
+		n++
+		c := r.corr.Open()[0]
+		if err := r.st.SaveCandidate(ctx, c, 0, at); err != nil {
+			t.Fatal(err)
+		}
+		r.pending[id] = &pendingTriage{due: at, first: at, wanted: at, inflight: true, again: n > 1}
+		r.work.triaged <- triaged{candidate: c, judgement: n, cs: &agent.Case{Candidate: id, Verdict: &agent.Verdict{
+			Verdict: "expected", Severity: "info", Confidence: "high", Title: "judgement " + strconv.Itoa(n), Summary: "S.",
+		}}}
+		r.triage(ctx, at, r.corr.Open(), nil)
+		if f := r.findings[id]; f == nil || f.Judgement != n {
+			t.Fatalf("judgement %d not taken up: %+v", n, f)
+		}
+		r.enrich(ctx, at, r.corr.Open())
+	}
+	last := func() alertmanager.Alert {
+		got := enrichmentsIn(sink.received())
+		return got[len(got)-1]
+	}
+	check := func(when string, posts int, results map[string]float64) {
+		t.Helper()
+		if got := len(enrichmentsIn(sink.received())); got != posts {
+			t.Errorf("%s: sent to Alertmanager %d times, want %d", when, got, posts)
+		}
+		for result, want := range results {
+			if got := counter(t, r.m.enrichments.WithLabelValues(result)); got != want {
+				t.Errorf("%s: %v counted %s, want %v", when, got, result, want)
+			}
+		}
+	}
+
+	judge(t0.Add(5 * time.Minute))
+	check("first judgement", 1, map[string]float64{"sent": 1})
+	judge(t0.Add(40 * time.Minute))
+	check("second judgement", 2, map[string]float64{"sent": 1, "updated": 1, "daily_cap": 0})
+	if len(r.enrichedOn) != 1 || last().Annotations["summary"] != "judgement 2" {
+		t.Errorf("second judgement: %d count against the cap, want 1; it says %q", len(r.enrichedOn), last().Annotations["summary"])
+	}
+
+	// The alert ends: its enrichment is resolved, and the next judgement doesn't send it again.
+	ended := alert
+	ended.End = t0.Add(50 * time.Minute)
+	r.corr.Update(detect.Result{Closed: []detect.Signal{ended}}, ended.End)
+	r.enrich(ctx, ended.End, r.corr.Open())
+	check("ended", 3, map[string]float64{"resolved": 1})
+	judge(t0.Add(75 * time.Minute))
+	check("judged after it ended", 3, map[string]float64{"sent": 1, "updated": 1, "resolved": 1})
+	if e := r.findings[id].Enrichment("DiskFull"); e == nil || !e.End.Equal(ended.End) || e.SentAt.IsZero() {
+		t.Errorf("judged after it ended: recorded %+v, want its end kept", r.findings[id].Enrichments)
+	}
+
+	// It fires again on the same candidate: so does its enrichment, still the one that counted.
+	at := t0.Add(78 * time.Minute)
+	again := alertSignal("/var", at)
+	r.corr.Update(detect.Result{Opened: []detect.Signal{again}}, at)
+	r.enrich(ctx, at, r.corr.Open())
+	check("fires again", 4, map[string]float64{"sent": 1, "updated": 2})
+	if !last().EndsAt.After(at) || len(r.enrichedOn) != 1 {
+		t.Errorf("fires again: ends at %v, %d against the cap; want it firing, 1", last().EndsAt, len(r.enrichedOn))
+	}
+
+	// Held back by the cap, it goes at a later judgement once there's room.
+	e := r.findings[id].Enrichment("DiskFull")
+	e.Status, e.SentAt = finding.EnrichmentCapped, time.Time{}
+	r.enrich(ctx, at.Add(time.Minute), r.corr.Open())
+	check("held back, the same judgement", 4, nil)
+	r.cfg.Alerts.Enrichment.MaxPerDay = 2
+	judge(t0.Add(110 * time.Minute))
+	check("held back, a later judgement", 5, map[string]float64{"sent": 2})
+
+	// Under shadow mode, set since, a later judgement isn't sent, and it's kept once for all the judgements after; out
+	// of it again, the next one is sent as new.
+	r.cfg.Notify.Shadow = true
+	judge(t0.Add(145 * time.Minute))
+	judge(t0.Add(180 * time.Minute))
+	check("shadow mode", 5, map[string]float64{"shadow": 1, "updated": 2})
+	r.cfg.Notify.Shadow, r.cfg.Alerts.Enrichment.MaxPerDay = false, 0
+	judge(t0.Add(215 * time.Minute))
+	check("out of shadow mode", 6, map[string]float64{"sent": 3})
 }
 
 // TestEnrichmentLimits: under notify.shadow an enrichment is kept and not sent; beyond max_per_day a new one isn't
