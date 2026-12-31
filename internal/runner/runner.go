@@ -1034,9 +1034,23 @@ func (r *Runner) learnSeries(labels map[string]string) {
 
 // storeFailed counts and logs a failed store operation; op says what it was about, such as candidate or finding.
 func (r *Runner) storeFailed(ctx context.Context, op string, err error, attrs ...any) {
+	if r.cutShort(ctx, op, err, attrs...) {
+		return
+	}
 	r.m.storeErrors.WithLabelValues(op).Inc()
 	r.storeFailing.failed(r.clk.Now(), storeFailingFor, op, err)
 	r.logs.store.WarnContext(ctx, "store", append([]any{"op", op, "err", err}, attrs...)...)
+}
+
+// cutShort says whether a store operation failed only because Detective was asked to stop in the middle of an
+// evaluation, which says nothing about the store: it's logged at DEBUG and counted nowhere. What it would have saved
+// is lost, as at a crash, but for the state saved after the loop ends.
+func (r *Runner) cutShort(ctx context.Context, op string, err error, attrs ...any) bool {
+	if !errors.Is(ctx.Err(), context.Canceled) || !errors.Is(err, context.Canceled) {
+		return false
+	}
+	r.logs.store.DebugContext(ctx, "store call cut short by the stop", append([]any{"op", op}, attrs...)...)
+	return true
 }
 
 // logReadErrors logs the parts of the evaluation at now whose reads failed: once when a part starts failing, with
@@ -1373,6 +1387,9 @@ func (r *Runner) saveBaselines(ctx context.Context) {
 		err = r.st.SaveSnapshots(ctx, detect.BaselinePrefix, snaps, r.clk.Now())
 	}
 	if err != nil {
+		if r.cutShort(ctx, "baselines", err) {
+			return
+		}
 		r.m.storeErrors.WithLabelValues("baselines").Inc()
 		r.logs.store.WarnContext(ctx, "baselines not saved", "err", err)
 		return

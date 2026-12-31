@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -254,6 +256,54 @@ func TestStoreErrorsCounted(t *testing.T) {
 	r.save(context.Background(), correlate.Candidate{ID: "c@1", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}})
 	if got := counter(t, r.m.storeErrors.WithLabelValues("candidate")); got != 1 {
 		t.Errorf("store errors = %v, want 1", got)
+	}
+}
+
+// TestStoreCutShort: a store call that fails because Detective was asked to stop in the middle of an evaluation is no
+// failure of the store: no warning, no count, no problem. Any other error warns and counts, during a stop too, and so
+// does a call that's cancelled while Detective runs on.
+func TestStoreCutShort(t *testing.T) {
+	var buf bytes.Buffer
+	log, _, err := logging.New(logging.Options{Writer: &buf, Levels: logging.Levels{Level: logging.LevelDebug}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	r := notifyRunner(t, &alertSink{}, t0)
+	r.logs = newLoggers(log)
+	r.engine = detect.New(detect.Settings{Interval: time.Minute}, detect.Sources{}, inventory.Mapping{}, nil, nil)
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	// The store's own error for a call made after the stop.
+	r.save(stopped, correlate.Candidate{ID: "c@1", Start: t0, Signals: []detect.Signal{{ID: "s", Start: t0}}})
+	r.saveBaselines(stopped)
+	if got := series(r.m.storeErrors); len(got) != 0 {
+		t.Errorf("calls cut short by the stop counted: %v", got)
+	}
+	if ps := r.problems(t0); len(ps) != 0 {
+		t.Errorf("calls cut short by the stop are a problem: %+v", ps)
+	}
+	r.storeFailed(stopped, "finding", errors.New("disk I/O error"))
+	r.storeFailed(t.Context(), "cursor", context.Canceled)
+	if got := series(r.m.storeErrors); len(got) != 2 || got[`op="finding"`] != 1 || got[`op="cursor"`] != 1 {
+		t.Errorf("counted %v, want the finding's and the cursor's errors", got)
+	}
+
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+		got = append(got, fmt.Sprintf("%v %v %v", line["level"], line["msg"], line["op"]))
+	}
+	want := []string{
+		"DEBUG store call cut short by the stop candidate", "DEBUG store call cut short by the stop baselines",
+		"WARN store finding", "WARN store cursor",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("logged %q, want %q", got, want)
 	}
 }
 

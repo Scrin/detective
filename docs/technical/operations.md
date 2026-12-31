@@ -78,6 +78,8 @@ weeks of history from the metrics store and Loki and a day of log lines.
   log signal's history stays when only the metrics' lists change. (Upgrading from v0.3.0 to v0.4.0 read it all again
   once, when the `alerts` source's lists came; history saved by v0.4.0 is still taken up after this change.) On a stack with about 1,700 series of two weeks, the saved history is at most
   about 20 MB.
+- A stop in the middle of an evaluation cuts it short: a problem it had just found and not saved yet is found again
+  after the restart only if it still holds.
 - The detectors' state is saved with the history, so a signal open at the stop stays open after the restart, under the
   looser condition for staying open rather than the one for opening, and candidates open at the stop carry on with
   their findings and annotations.
