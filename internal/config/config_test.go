@@ -157,6 +157,9 @@ func TestParseErrors(t *testing.T) {
 		{"push credential without a password", "sources: { prometheus: { url: https://p } }\nmetricml: { enabled: true }\nserver: { push_auth: { basic_auth: { username: prometheus } } }\n", "push_auth.basic_auth: username and password_file are both required"},
 		{"push credential without the learned models", "server: { push_auth: { bearer_token_file: push } }\n", "server.push_auth: only pushes to the learned models take it"},
 		{"match-all scope", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".*\"}' }]\n", "would match every stream"},
+		{"match-all scope with a filter", "sources: { loki: { url: https://l } }\nscopes: [{ name: all, logs: '{job=~\".+\"} |= \"error\"' }]\n", "would match every stream"},
+		{"scope with a parser", "sources: { loki: { url: https://l } }\nscopes: [{ name: shop, logs: '{app=\"shop\"} | json | level=\"error\"' }]\n", "isn't only filters"},
+		{"scope that isn't a selector", "sources: { loki: { url: https://l } }\nscopes: [{ name: shop, logs: 'app=\"shop\"' }]\n", "isn't a stream selector"},
 		{"scope without loki", "scopes: [{ name: shop, logs: '{namespace=\"shop\"}' }]\n", "need sources.loki"},
 		{"mask pattern matching nothing", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: 'x*' } }]\n", "matches empty text"},
 		{"bad mask pattern", "sources: { loki: { url: https://l } }\nscopes: [{ name: chat, logs: '{app=\"chat\"}', mask_patterns: { user: '(' } }]\n", "mask_patterns.user"},
@@ -494,6 +497,35 @@ sources:
 	g := cfg.Sources.Grafana
 	if g.LinksURL() != "https://grafana.example.com" || g.LinksOrgID() != 2 || g.LinksDatasourceUID("tempo") != "tempo-uid" {
 		t.Errorf("links = %s, org %d, tempo %q", g.LinksURL(), g.LinksOrgID(), g.LinksDatasourceUID("tempo"))
+	}
+}
+
+func TestScopeFilters(t *testing.T) {
+	for logs, filtered := range map[string]bool{
+		`{app="shop"}`:                                                                  false,
+		` {app="shop", path="/a}b"} `:                                                   false,
+		"{app=`shop`} |~ `(?i)\\b(error|fatal)\\b`":                                     true,
+		`{app="shop"} |= "error" or "fatal" != "GET /health"`:                           true,
+		`{app="shop"} | decolorize`:                                                     false,
+		`{app="shop"} | decolorize |~ "\\berror\\b"`:                                    true,
+		`{app="shop"} | detected_level=~"error|critical"`:                               true,
+		`{app="shop"} | detected_level="error" or detected_level="fatal" |= "x | json"`: true,
+	} {
+		y, err := yaml.Marshal(map[string]any{
+			"sources": map[string]any{"loki": map[string]any{"url": "https://l"}},
+			"scopes":  []any{map[string]any{"name": "shop", "logs": logs}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse(y, ".")
+		if err != nil {
+			t.Errorf("%s: %v", logs, err)
+			continue
+		}
+		if got := cfg.Scopes[0].Filtered(); got != filtered {
+			t.Errorf("%s: filtered = %v, want %v", logs, got, filtered)
+		}
 	}
 }
 

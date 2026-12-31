@@ -169,6 +169,9 @@ scopes:
     logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
 ```
 
+List your applications too, if only for [their error lines](technical/configuration.md#only-the-error-lines): a failure
+that only a log tells of is seen only when a scope reads that log.
+
 Run `check` again.
 
 ## 6. Connect the LLM

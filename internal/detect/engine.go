@@ -141,16 +141,21 @@ func New(set Settings, src Sources, mapping inventory.Mapping, signals []config.
 	return e
 }
 
-// ScopeSignals returns the log-volume signal of each scope: lines per second per entity.
+// ScopeSignals returns the log-volume signal of each scope: lines per second per entity, of the lines it reads.
 func ScopeSignals(scopes []config.Scope) []config.Signal {
 	out := make([]config.Signal, 0, len(scopes))
 	for _, s := range scopes {
+		detectors, direction := []string{config.DetectorDeviation, config.DetectorShift, config.DetectorAbsence}, config.DirectionBoth
+		if s.Filtered() {
+			// Fewer of some of the lines, such as errors, or none, is no sign that a service went quiet.
+			detectors, direction = []string{config.DetectorDeviation, config.DetectorShift}, config.DirectionUp
+		}
 		out = append(out, config.Signal{
 			Name:        "log_volume_" + strings.ReplaceAll(s.Name, "-", "_"),
 			Description: "log lines a second",
 			LogQL:       fmt.Sprintf("sum by (<by>) (rate(%s[<window>]))", s.Logs),
-			Detectors:   []string{config.DetectorDeviation, config.DetectorShift, config.DetectorAbsence},
-			Direction:   config.DirectionBoth,
+			Detectors:   detectors,
+			Direction:   direction,
 			MinDelta:    0.1,
 			MinRelative: 1,
 			Unit:        "per_second",

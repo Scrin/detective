@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -245,7 +246,7 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 				if err != nil {
 					continue
 				}
-				got = append(got, LogLine{T: time.Unix(0, ns), Labels: st.Labels, Line: v[1]})
+				got = append(got, LogLine{T: time.Unix(0, ns), Labels: st.Labels, Line: withoutColours(v[1])})
 				textBytes += len(v[1]) + lineOverhead
 			}
 		}
@@ -263,6 +264,18 @@ func (l *Logs) Lines(ctx context.Context, selector string, start, end time.Time,
 		cur = got[len(got)-1].T.Add(time.Nanosecond)
 	}
 	return lines, false, nil
+}
+
+// colourRE is a terminal's escape sequence for a colour or a style, such as ESC[31m.
+var colourRE = regexp.MustCompile("\x1b\\[[0-9;:]*m")
+
+// withoutColours returns a line without the colours some programs write even when no terminal reads them. They stick to
+// the words they colour, so a level or an error word wouldn't be read as one.
+func withoutColours(line string) string {
+	if !strings.Contains(line, "\x1b[") {
+		return line
+	}
+	return colourRE.ReplaceAllString(line, "")
 }
 
 // page asks for up to limit lines matching selector from start up to end.

@@ -114,6 +114,10 @@ scopes:
   - name: platform
     logs: '{compose_project=~"proxy|monitoring"}' # a stream selector; match-anything selectors are refused
     # mask: [url]   # masks to add, as redact takes them; they apply to all text sent to the LLM
+  # Only some of the lines: filters may follow the selector. detected_level needs Loki's discover_log_levels;
+  # | decolorize |~ "(?i)\\b(err|error|fatal|panic|exception)\\b" does without.
+  # - name: apps
+  #   logs: '{compose_project=~"shop|billing"} | detected_level=~"error|critical|fatal"'
 
 # Signals of your own, in the shipped catalogue's schema (internal/detect/catalogue.yaml). <by> becomes the entity
 # labels and <window> a rate window; {{by}} and {{window}} work too, but Ansible and Helm would take them for their

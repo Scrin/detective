@@ -287,8 +287,9 @@ func validateSignals(signals []Signal) error {
 // everything.
 type Scope struct {
 	Name string `yaml:"name"`
-	// Logs is a LogQL stream selector. It must narrow the streams: `{}` and match-anything selectors are refused,
-	// because they would make Detective read everything.
+	// Logs is a LogQL stream selector, and filters after it for reading only some of the streams' lines, such as
+	// |~ "(?i)error" or | detected_level="error". The selector must narrow the streams: `{}` and match-anything
+	// selectors are refused, because they would make Detective read everything.
 	Logs string `yaml:"logs"`
 	// Mask lists what's replaced with stable placeholders before anything reaches the LLM: ip, email, url (whole
 	// URLs, also JSON-escaped or percent-encoded inside another URL).
@@ -346,7 +347,7 @@ var (
 	scopeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	maskNameRE  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-	matcherRE   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"`)
+	matcherRE   = regexp.MustCompile("([A-Za-z_]\\w*)\\s*(=~|!~|!=|=)\\s*(" + stringPattern + ")")
 )
 
 func validateScopes(scopes []Scope) error {
@@ -361,7 +362,7 @@ func validateScopes(scopes []Scope) error {
 			errs = append(errs, fmt.Errorf("%s.name: %q used twice", field, s.Name))
 		}
 		seen[s.Name] = true
-		if err := validateSelector(s.Logs); err != nil {
+		if err := validateLogs(s.Logs); err != nil {
 			errs = append(errs, fmt.Errorf("%s.logs: %w", field, err))
 		}
 		errs = append(errs, validateMasks(field+".", s.Mask, s.MaskPatterns)...)
@@ -390,20 +391,56 @@ func validateMasks(prefix string, mask []string, patterns map[string]string) []e
 	return errs
 }
 
-// validateSelector accepts a stream selector with at least one matcher that narrows the streams.
-func validateSelector(sel string) error {
-	sel = strings.TrimSpace(sel)
-	if !strings.HasPrefix(sel, "{") || !strings.HasSuffix(sel, "}") {
-		return fmt.Errorf("%q isn't a stream selector such as {namespace=\"shop\"}", sel)
+// Filtered reports whether the scope reads only some of its streams' lines.
+func (s Scope) Filtered() bool {
+	_, filters, _ := splitLogs(s.Logs)
+	return strings.TrimSpace(decolorizeRE.ReplaceAllString(filters, "")) != ""
+}
+
+// logsRE is a stream selector and what follows it; filtersRE, the filters that leave lines and labels as they are:
+// line filters, label filters, which work on structured metadata such as detected_level without a parser, and
+// decolorize, which lets a line filter find words that programs colour.
+var (
+	decolorizeRE = regexp.MustCompile(`^\|\s*decolorize\b`)
+	logsRE       = regexp.MustCompile("(?s)^(\\{(?:[^\"`{}]|" + stringPattern + ")*\\})\\s*(.*)$")
+	filtersRE    = regexp.MustCompile(`(?s)^(?:\|\s*decolorize\b\s*)?(?:(?:` + lineFilter + `|\|\s*` + labelFilter + `(?:(?:\s*,\s*|\s+(?:and|or)\s+)` + labelFilter + `)*)\s*)*$`)
+)
+
+const (
+	stringPattern = "(?:\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`)"
+	lineFilter    = `(?:\|=|!=|\|~|!~)\s*` + stringPattern + `(?:\s+or\s+` + stringPattern + `)*`
+	labelFilter   = `[A-Za-z_]\w*\s*(?:=~|!~|!=|=)\s*` + stringPattern
+)
+
+// splitLogs splits a scope's query into its stream selector and the filters after it. ok is false when it doesn't
+// start with a selector.
+func splitLogs(logs string) (selector, filters string, ok bool) {
+	m := logsRE.FindStringSubmatch(strings.TrimSpace(logs))
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], strings.TrimSpace(m[2]), true
+}
+
+// validateLogs accepts a stream selector with at least one matcher that narrows the streams, and filters after it.
+func validateLogs(logs string) error {
+	sel, filters, ok := splitLogs(logs)
+	if !ok {
+		return fmt.Errorf("%q isn't a stream selector such as {namespace=\"shop\"}", logs)
+	}
+	if !filtersRE.MatchString(filters) {
+		return fmt.Errorf("%q after the stream selector isn't only filters, such as |~ \"(?i)error\" or | detected_level=\"error\"; parsers and formats aren't taken, "+
+			"as they change the lines or their labels", filters)
 	}
 	for _, m := range matcherRE.FindAllStringSubmatch(sel, -1) {
+		value := m[3][1 : len(m[3])-1]
 		switch m[2] {
 		case "=":
-			if m[3] != "" {
+			if value != "" {
 				return nil
 			}
 		case "=~":
-			if m[3] != "" && m[3] != ".*" && m[3] != ".+" {
+			if value != "" && value != ".*" && value != ".+" {
 				return nil
 			}
 		}

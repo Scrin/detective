@@ -81,6 +81,24 @@ func TestLinesSizesPagesByBytes(t *testing.T) {
 	}
 }
 
+// Colours would stick to the words they colour: "31mERR" isn't the word ERR.
+func TestLinesWithoutColours(t *testing.T) {
+	start := time.Unix(1_000_000, 0)
+	for raw, want := range map[string]string{
+		"\x1b[90m10:00AM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1mfailed to send\x1b[0m \x1b[38;5;208merror=\x1b[0mtimeout": "10:00AM ERR failed to send error=timeout",
+		"array[31m] stays": "array[31m] stays",
+	} {
+		api := &sized{start: start, n: 1, line: raw, maxBytes: 1000}
+		got, _, err := query.NewLogs(api).Lines(context.Background(), `{job="a"}`, start, start.Add(time.Minute), 10)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d lines, err %v", len(got), err)
+		}
+		if got[0].Line != want {
+			t.Errorf("line = %q, want %q", got[0].Line, want)
+		}
+	}
+}
+
 func TestLinesGivesUpOnRefusedQuery(t *testing.T) {
 	start := time.Unix(1_000_000, 0)
 	refused := &conn.HTTPError{URL: "https://loki.example.com", StatusCode: http.StatusBadRequest}

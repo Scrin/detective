@@ -239,12 +239,35 @@ signatures (a full disk, I/O errors, the OOM killer). Its lines are also what tr
 | Key | Default | What it does |
 |---|---|---|
 | `scopes[].name` | required | A name of lower-case letters, digits, `-` and `_`. |
-| `scopes[].logs` | required | A LogQL [stream selector](https://grafana.com/docs/loki/latest/query/log_queries/#log-stream-selector), such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. |
+| `scopes[].logs` | required | A LogQL [stream selector](https://grafana.com/docs/loki/latest/query/log_queries/#log-stream-selector), such as `{namespace="shop"}`. It must narrow the streams: `{}` and match-anything selectors are refused. Filters may follow it, to read [only some of the lines](#only-the-error-lines). |
 | `scopes[].mask` | none | Built-in masks to add for this scope's sake, as [`redact.mask`](#redact) takes them. |
 | `scopes[].mask_patterns` | none | Masks of your own to add, as [`redact.mask_patterns`](#redact) takes them. |
 
 A scope's masks apply to all text sent to the LLM, not only to that scope's lines, so a scope can name what its own
 lines carry and the masks follow those values wherever they turn up.
+
+### Only the error lines
+
+A failure that only an application's log tells of is seen only when a scope reads that log. Where all its lines would
+be too many, or more than you want the LLM to see, filters after the selector let Detective read only some of them:
+
+```yaml
+scopes:
+  - name: apps
+    logs: '{namespace=~"shop|billing"} | detected_level=~"error|critical|fatal"'
+```
+
+`detected_level` is there when Loki [detects levels](https://grafana.com/docs/loki/latest/configure/#limits_config)
+(`discover_log_levels`). Otherwise filter by the text, such as
+`| decolorize |~ "(?i)\\b(err|error|fatal|panic|exception)\\b"`; `decolorize` first, as a program that colours its lines
+hides the words from the filter. Line filters and label filters are taken; parsers (`| json`) and formats aren't, as
+they change the lines or their labels.
+
+A scope with filters differs in three ways:
+
+- its volume raises signals only when it rises, as fewer errors, or none, are no sign that a service went quiet;
+- known failure signatures are found only in the lines the filters let through;
+- triage sees only those lines too, so the evidence can't show what an application logged just before an error.
 
 ## `redact`
 
