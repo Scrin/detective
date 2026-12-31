@@ -100,7 +100,7 @@ type Builder struct {
 	Self         SelfLoad
 	SelfBackends map[string]string
 	// Missing, when set, is told about each evidence item the builder wanted and couldn't get: series, context,
-	// fields, breakdown, trace, restarts, alerts, silences or past.
+	// fields, breakdown, counts, operations, trace, restarts, alerts, silences or past.
 	Missing func(item string)
 	// KnownNoise, when set, says why a suppression rule matches a signal, if one does: the pack marks the signal as
 	// known noise, so a candidate it's part of weighs it accordingly.
@@ -116,6 +116,8 @@ type Builder struct {
 	Scopes []config.Scope
 	// Traces, when set, reads a trace signal's example trace.
 	Traces TraceReader
+	// Spans, when set, counts the failed spans behind a signal over span metrics by what they were.
+	Spans SpanCounter
 }
 
 // TraceReader reads a trace's spans by its ID; tempo.Client is the real one.
@@ -244,10 +246,11 @@ func (b *Builder) build(ctx context.Context, c correlate.Candidate, others []cor
 	if slices.ContainsFunc(sigs, unscraped) {
 		p.Add(b.Redact, "note", "what the end of a scrape target's series means", unscrapedMeans, false)
 	}
-	series, learned, breakdowns, contexts, examples := 0, 0, 0, 0, 0
+	series, learned, breakdowns, failed, contexts, examples := 0, 0, 0, 0, 0, 0
 	for _, s := range sigs {
 		b.addSignal(ctx, p, s, now, &series, &learned)
 		b.addBreakdown(ctx, p, s, now, &breakdowns)
+		b.addOperations(ctx, p, s, now, &failed)
 		b.addLogContext(ctx, p, s, now, &contexts)
 		b.addTrace(ctx, p, s, &examples)
 	}
@@ -408,9 +411,13 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	slices.Sort(vals)
 	last := from.Add(to.Sub(from) / step * step)
 	clock := clockOver(from, last, b.Location)
-	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s", step, clock(from), clock(last),
+	counts := ""
+	if s.Source == inventory.SourceMetrics {
+		counts = b.countsText(ctx, s, now)
+	}
+	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s%s", step, clock(from), clock(last),
 		cover(times[0], times[len(times)-1], from, last, step, b.Location), text(vals[0]), text(stats.Median(vals)),
-		text(vals[len(vals)-1]), rows.String())
+		text(vals[len(vals)-1]), counts, rows.String())
 }
 
 // learned describes a learned model's signal's series, each against the range its models saw.

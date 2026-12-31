@@ -14,6 +14,12 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   what ran there stopped), or its scraper stopped;
 - what a signal's total is made of (split by a label its query adds up over, such as the host each request was for,
   to tell a part that moved from a mix that changed);
+- for a share of a counter, such as failed requests of all, the counts behind it ("about 150 of 1200"), during the
+  signal and in the two hours before, and for each part of the split. A label only the failed ones are picked by, such
+  as the span's status, isn't split by: all of that part failed, whatever happened;
+- for a signal that counts a service's failed spans, such as `span_errors`, what failed: the same spans counted in Tempo
+  by name, HTTP status and message, reduced to patterns, each with an example trace, over the signal's first hour. It
+  takes one small TraceQL metrics query, for up to two such signals;
 - log examples with the lines around the first one and counts of the values their fields take;
 - a learned model's signal's series against the range its models saw, and, for up to two such signals, the values over
   time of the series that was furthest from usual when the signal opened;

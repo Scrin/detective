@@ -643,7 +643,7 @@ func (r *Runner) setup(ctx context.Context) error {
 		return err
 	}
 	if cfg.LLM != nil {
-		if err := r.startWorker(ctx, eps); err != nil {
+		if err := r.startWorker(ctx, eps, observe); err != nil {
 			return fmt.Errorf("llm: %w", err)
 		}
 		// Triage waiting when Detective stopped lives in memory; take it up again for candidates young enough.

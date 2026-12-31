@@ -372,11 +372,11 @@ func holding(p *Pack, n float64) (string, bool) {
 	return "", false
 }
 
-// measured reports whether e holds Detective's measurements: a signal, its series and breakdown, Detective's own
-// load, or the answer to a metrics query.
+// measured reports whether e holds Detective's measurements: a signal, its series, breakdown and failed spans,
+// Detective's own load, or the answer to a metrics query.
 func measured(e Evidence) bool {
 	switch e.Kind {
-	case "signal", "series", "breakdown", "self":
+	case "signal", "series", "breakdown", "operations", "self":
 		return true
 	case "tool":
 		return strings.HasPrefix(e.Title, "query_metrics")

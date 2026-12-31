@@ -20,6 +20,7 @@ import (
 	"github.com/Scrin/detective/internal/finding"
 	"github.com/Scrin/detective/internal/llm"
 	"github.com/Scrin/detective/internal/logging"
+	"github.com/Scrin/detective/internal/query"
 	"github.com/Scrin/detective/internal/source/alertmanager"
 	"github.com/Scrin/detective/internal/source/tempo"
 	"github.com/Scrin/detective/internal/store"
@@ -74,7 +75,7 @@ func (r *Runner) seal(ctx context.Context, id string, judgements int) {
 }
 
 // startWorker sets up the LLM's work: template classification when there are log scopes, and triage.
-func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
+func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints, observe query.Observer) error {
 	cfg := r.cfg
 	client, err := llm.New(cfg.LLM, r.clk)
 	if err != nil {
@@ -126,6 +127,9 @@ func (r *Runner) startWorker(ctx context.Context, eps *conn.Endpoints) error {
 	}
 	if tools.Tempo != nil {
 		w.builder.Traces = tools.Tempo
+		spans := query.NewTraces(tools.Tempo)
+		spans.Observe, spans.Log = observe, r.logs.query
+		w.builder.Spans = spans
 	}
 	w.maxLLM = cfg.Notify.Alertmanager.LLMMaxSeverity
 	r.work = w

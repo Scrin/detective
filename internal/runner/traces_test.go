@@ -15,8 +15,11 @@ import (
 	"github.com/Scrin/detective/internal/clock"
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/conn"
+	"github.com/Scrin/detective/internal/correlate"
 	"github.com/Scrin/detective/internal/detect"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/redact"
 	"github.com/Scrin/detective/internal/store"
 	"github.com/Scrin/detective/internal/testutil"
 	"github.com/Scrin/detective/internal/testutil/pgtest"
@@ -114,5 +117,50 @@ func TestTracesStart(t *testing.T) {
 	key := res.Opened[0].Key()
 	if kept := last.keepTraces(func(s detect.Signal) bool { return s.Key() == key }); len(kept) != 1 || len(last.traceSignals()) != 1 {
 		t.Errorf("after a restart %d signals go on in their candidate, of %d open; want the one", len(kept), len(last.traceSignals()))
+	}
+}
+
+// TestWorkerSpans: with Tempo, the live loop's evidence for a service's failing requests asks it what failed, through the
+// query layer, which counts Detective's own requests.
+func TestWorkerSpans(t *testing.T) {
+	st, err := store.Open(t.Context(), pgtest.Store(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	f := &testutil.FakeTempo{TraceQLMetric: true, MetricSeries: []any{tempoSeries(t, "orders", "PlaceOrder", "", now, 12)}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	ep, err := conn.New("tempo", srv.URL, pconfig.DefaultHTTPClientConfig, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Detect: config.DefaultDetect(), Location: time.UTC, Sources: config.Sources{Tempo: &config.Source{URL: srv.URL}},
+		LLM: &config.LLM{BaseURL: srv.URL, Model: "m"},
+	}
+	red, err := redact.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{cfg: cfg, st: st, clk: clock.NewManual(now), logs: newLoggers(nil), m: newMetrics(prometheus.NewRegistry()), red: red, load: query.NewLoad(time.Hour)}
+	r.engine = detect.New(detect.NewSettings(cfg.Detect, time.UTC, time.Minute), detect.Sources{}, inventory.NewMapping(config.Entities{Preset: "compose"}), nil, nil)
+	observed := ""
+	if err := r.startWorker(t.Context(), &conn.Endpoints{Tempo: ep}, func(_ context.Context, req query.Request) { observed = req.Backend }); err != nil {
+		t.Fatal(err)
+	}
+	c := correlate.Candidate{ID: "c", Start: now.Add(-10 * time.Minute), Signals: []detect.Signal{{
+		ID: "s", Detector: config.DetectorDeviation, Name: "span_errors", Source: inventory.SourceMetrics, Labels: map[string]string{"service": "orders"},
+		Start: now.Add(-10 * time.Minute), Query: `sum by (service) (rate(traces_spanmetrics_calls_total{status_code="STATUS_CODE_ERROR"}[4m]))`,
+	}}}
+	got := ""
+	for _, it := range r.work.builder.Build(t.Context(), c, nil, now).Items {
+		if it.Kind == "operations" {
+			got = it.Text
+		}
+	}
+	if !strings.Contains(got, "12 × PlaceOrder") || observed != query.BackendTempo {
+		t.Errorf("the evidence says %q, and a request to %q was observed", got, observed)
 	}
 }

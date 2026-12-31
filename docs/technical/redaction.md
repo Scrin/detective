@@ -5,9 +5,10 @@ what's sent and what's masked on the way.
 
 ## What's sent
 
-- **For triage:** the [evidence pack](triage.md#the-evidence-pack) (signals and their series, log examples, trace
-  signals' failing span names and status messages, reduced to patterns, their example trace IDs and one example trace's
-  services, span names, durations and error messages, changes, alerts, earlier findings and their feedback), the answers
+- **For triage:** the [evidence pack](triage.md#the-evidence-pack) (signals and their series, log examples, the
+  failing span names, HTTP statuses and status messages behind trace signals and signals that count a service's failed
+  spans, reduced to patterns, with example trace IDs, one example trace's services, span names, durations and error
+  messages for trace signals, changes, alerts, earlier findings and their feedback), the answers
   to the read-only queries it makes, entity names and the system card ([`system_card`](configuration.md#top-level)).
 - **For classification:** new log templates, where they were seen, and an example line or two.
 - **For `detective eval`:** stored evidence, to every variant's endpoint, redacted again with today's masks.

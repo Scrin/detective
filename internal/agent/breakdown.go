@@ -22,6 +22,9 @@ import (
 // counted across all of a service's endpoints. The breakdown splits the total by a label its query adds up over,
 // such as the host each request was for, and shows how each part moved. It tells a part that changed from a mix
 // that did: an average or percentile can move with no part moving, when the parts' shares change.
+//
+// A count's share of another, such as failed requests of all, comes with the counts behind it: a part whose share went
+// to 1 says that all of it failed, and reads as one failure without them.
 
 // Limits of the breakdown.
 const (
@@ -77,16 +80,25 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "breakdown", "err", err)
 		return
 	}
-	labels := splitLabels(series, s.Labels)
+	share, isShare := promql.CountShare(s.Query)
+	labels := splitLabels(series, s.Labels, share.Filtered)
 	if len(labels) == 0 {
 		return
 	}
 	// The total over the look-back picks the reference hour; the parts are read from its start.
 	totalPoints, totalOK := b.totalPoints(ctx, s, s.Start.Add(-breakdownLookBack), to)
 	before := referenceHour(s, totalPoints)
-	var total window
+	parts := partsOf{before: before, during: during, share: isShare}
 	if totalOK {
-		total = medians(totalPoints, before, during)
+		parts.total, parts.hasTotal = medians(totalPoints, before, during), true
+	}
+	if isShare {
+		parts.counted = countedSpan(share, during.from, to)
+		if q, ok := promql.Narrow(s.Query, s.Labels); ok {
+			if n := b.shareCounts(ctx, s, q, parts.counted); len(n) == 1 {
+				parts.totalCount = &n[0]
+			}
+		}
 	}
 	var texts []string
 	for _, l := range labels {
@@ -101,7 +113,11 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 			logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "breakdown", "label", l, "err", err)
 			continue
 		}
-		if text := b.partsText(l, ss, total, totalOK, before, during); text != "" {
+		var counts []shareCount
+		if isShare {
+			counts = b.shareCounts(ctx, s, q, parts.counted)
+		}
+		if text := b.partsText(l, ss, counts, parts); text != "" {
 			texts = append(texts, text)
 		}
 	}
@@ -113,13 +129,13 @@ func (b *Builder) addBreakdown(ctx context.Context, p *Pack, s detect.Signal, no
 	p.Add(b.Redact, "breakdown", "the parts behind: "+s.Summary, text, untrustedRE.MatchString(text))
 }
 
-// splitLabels are the labels of a signal's series worth splitting by: not the signal's own, the metric name or a
-// histogram's buckets, with 2 to breakdownMaxValues values; those with the most values first.
-func splitLabels(series []map[string]string, own map[string]string) []string {
+// splitLabels are the labels of a signal's series worth splitting by: not the signal's own, the metric name, a
+// histogram's buckets or those of filtered, with 2 to breakdownMaxValues values; those with the most values first.
+func splitLabels(series []map[string]string, own map[string]string, filtered []string) []string {
 	values := map[string]map[string]bool{}
 	for _, s := range series {
 		for k, v := range s {
-			if k == "__name__" || k == "le" {
+			if k == "__name__" || k == "le" || slices.Contains(filtered, k) {
 				continue
 			}
 			if _, ok := own[k]; ok {
@@ -219,56 +235,109 @@ func (b *Builder) totalPoints(ctx context.Context, s detect.Signal, from, to tim
 	return ss[0].Points, true
 }
 
-// partsText renders a label's parts, those that changed most first.
-func (b *Builder) partsText(label string, ss []query.Series, total window, totalOK bool, before, during span) string {
+// partsOf is what the parts are shown against: the times they're compared over, and the total.
+type partsOf struct {
+	before, during span
+	total          window
+	hasTotal       bool
+	// share is set when the values are a count's share of another, counted over counted, and totalCount is the total's.
+	share      bool
+	counted    span
+	totalCount *shareCount
+}
+
+// partsText renders a label's parts, those that changed most first, with the counts behind each when it's a share.
+func (b *Builder) partsText(label string, ss []query.Series, counts []shareCount, of partsOf) string {
 	type part struct {
-		name string
-		w    window
+		name  string
+		w     window
+		count *shareCount
 	}
 	var parts []part
-	for _, q := range ss {
-		w := medians(q.Points, before, during)
-		if !w.hasBefore && !w.hasDuring {
-			continue
-		}
+	add := func(labels map[string]string, w window, n *shareCount) {
 		// A masked label's part is its placeholder: in the series' job, or in any when the split drops the job.
-		name := b.Redact.Label(q.Labels["job"], label, q.Labels[label])
+		name := b.Redact.Label(labels["job"], label, labels[label])
 		if name == "" {
 			name = "(none)"
 		}
 		if len(name) > listValueLen {
 			name = name[:listValueLen] + "…"
 		}
-		parts = append(parts, part{name, w})
+		parts = append(parts, part{name, w, n})
+	}
+	left := map[string]*shareCount{}
+	for i := range counts {
+		left[seriesOf(counts[i].labels)] = &counts[i]
+	}
+	for _, q := range ss {
+		w := medians(q.Points, of.before, of.during)
+		if !w.hasBefore && !w.hasDuring {
+			continue
+		}
+		k := seriesOf(q.Labels)
+		add(q.Labels, w, left[k])
+		delete(left, k)
+	}
+	// The query may give no share for a part with little of the whole, which can be what failed.
+	few := false
+	for _, n := range counts {
+		if left[seriesOf(n.labels)] != nil && math.Round(n.part) >= 1 {
+			few = true
+			add(n.labels, window{}, &n)
+		}
 	}
 	if len(parts) < 2 {
 		return ""
 	}
 	// A part missing on one side changed by what it has on the other.
 	change := func(w window) float64 { return math.Abs(w.during - w.before) }
+	counted := func(p part) float64 {
+		if p.count == nil {
+			return 0
+		}
+		return p.count.part
+	}
 	sort.SliceStable(parts, func(i, j int) bool {
-		ci, cj := change(parts[i].w), change(parts[j].w)
-		if ci != cj {
+		if ci, cj := change(parts[i].w), change(parts[j].w); ci != cj {
 			return ci > cj
+		}
+		if ni, nj := counted(parts[i]), counted(parts[j]); ni != nj {
+			return ni > nj
 		}
 		return parts[i].name < parts[j].name
 	})
-	loc := b.Location
+	clock := func(t time.Time) string { return t.In(b.Location).Format("15:04") }
 	var lines strings.Builder
-	fmt.Fprintf(&lines, "by %s, %d parts; the median from %s to %s, before the signal, and from %s to %s, during it:\n", label, len(parts),
-		before.from.In(loc).Format("15:04"), before.to.In(loc).Format("15:04"), during.from.In(loc).Format("15:04"),
-		during.to.In(loc).Format("15:04"))
+	fmt.Fprintf(&lines, "by %s, %d parts; the median from %s to %s, before the signal, and from %s to %s, during it", label, len(parts),
+		clock(of.before.from), clock(of.before.to), clock(of.during.from), clock(of.during.to))
+	if of.share {
+		fmt.Fprintf(&lines, ", and the counts behind it from %s to %s", clock(of.counted.from), clock(of.counted.to))
+	}
+	lines.WriteString(":\n")
 	value := func(v float64, ok bool) string {
-		if !ok {
+		switch {
+		case !ok:
 			return "none"
+		case of.share:
+			return number(v*100) + "%"
 		}
 		return number(v)
 	}
-	if totalOK && total.hasBefore && total.hasDuring {
-		fmt.Fprintf(&lines, "  the total: %s → %s\n", number(total.before), number(total.during))
+	behind := func(n *shareCount) string {
+		if n == nil || !n.hasWhole && math.Round(n.part) < 1 {
+			return ""
+		}
+		return " (" + n.String() + ")"
+	}
+	if t := of.total; of.hasTotal && t.hasBefore && t.hasDuring {
+		fmt.Fprintf(&lines, "  the total: %s → %s%s\n", value(t.before, true), value(t.during, true), behind(of.totalCount))
 	}
 	for _, pt := range parts[:min(len(parts), breakdownParts)] {
-		fmt.Fprintf(&lines, "  %s: %s → %s\n", pt.name, value(pt.w.before, pt.w.hasBefore), value(pt.w.during, pt.w.hasDuring))
+		if !pt.w.hasBefore && !pt.w.hasDuring {
+			fmt.Fprintf(&lines, "  %s: about %s, too few in all for a share\n", pt.name, number(math.Round(pt.count.part)))
+			continue
+		}
+		fmt.Fprintf(&lines, "  %s: %s → %s%s\n", pt.name, value(pt.w.before, pt.w.hasBefore), value(pt.w.during, pt.w.hasDuring), behind(pt.count))
 	}
 	if left := len(parts) - breakdownParts; left > 0 {
 		fmt.Fprintf(&lines, "  and %d more that changed less\n", left)
@@ -277,7 +346,7 @@ func (b *Builder) partsText(label string, ss []query.Series, total window, total
 	for i, pt := range parts {
 		ws[i] = pt.w
 	}
-	if totalOK && mixChanged(total, ws) {
+	if of.hasTotal && !few && mixChanged(of.total, ws) {
 		lines.WriteString("No part changed nearly as much as the total did: the mix of parts changed, not the parts themselves.\n")
 	}
 	return strings.TrimRight(lines.String(), "\n")

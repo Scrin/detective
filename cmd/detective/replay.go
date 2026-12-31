@@ -173,9 +173,14 @@ func newReplayers(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, s
 	if err != nil {
 		return nil, err
 	}
-	var traces *tempo.Client
+	var (
+		traces *tempo.Client
+		spans  *query.Traces
+	)
 	if eps.Tempo != nil {
 		traces = tempo.New(eps.Tempo)
+		spans = query.NewTraces(traces)
+		spans.Log = component(logging.Query)
 	}
 	self := &selfLoads{from: sources.Metrics, views: map[int64]agent.SelfLoad{}}
 	rps := make([]*replayer, n)
@@ -190,7 +195,7 @@ func newReplayers(cfg *config.Config, llmCfg *config.LLM, eps *conn.Endpoints, s
 			r.builder.Split, r.builder.Boots = engine.Split, engine.Boots
 		}
 		if traces != nil {
-			tools.Tempo, r.builder.Traces = traces, traces
+			tools.Tempo, r.builder.Traces, r.builder.Spans = traces, traces, spans
 		}
 		r.triager = agent.NewTriager(client, llmCfg, tools, red, card)
 		r.triager.Log = component(logging.Triage)
