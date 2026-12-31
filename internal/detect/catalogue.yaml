@@ -14,6 +14,16 @@
   unit: ratio
   require: scope
 
+# A processor too hot to run at its speed slows itself down, and everything on the host with it. A few times a minute is
+# normal for a small machine under load; once a second or more, its cooling can't keep up.
+- name: node_cpu_throttled
+  description: times a second the host's processor slowed itself down because it was too hot
+  requires: node_cpu_package_throttles_total
+  promql: sum by (<by>) (rate(node_cpu_package_throttles_total[<window>])) >= 1
+  detectors: [health]
+  unit: per_second
+  require: scope
+
 # Linux counts ZFS's cache, the ARC, as used memory, though it gives back all above its minimum when programs need it: a
 # host with ZFS would always look nearly full. Hosts without ZFS get MemAvailable as it is.
 - name: node_memory
@@ -236,6 +246,27 @@
   description: samples Mimir discards
   requires: cortex_build_info
   promql: sum by (<by>) (rate(cortex_discarded_samples_total[<window>])) > 0
+  detectors: [health]
+  unit: per_second
+  keep: [reason]
+
+# Tempo refuses spans when there are more traces at once, or more spans a second, than its limits allow: any service's.
+- name: tempo_discarded
+  description: spans Tempo discards
+  requires: tempo_build_info
+  promql: sum by (<by>) (rate(tempo_discarded_spans_total{reason!~"trace_too_large.*"}[<window>])) > 0
+  detectors: [health]
+  unit: per_second
+  keep: [reason]
+
+# A trace over the size limit loses the rest of its own spans and no other's, so a burst is one big trace. An hour of it
+# without a break is something that keeps making them.
+- name: tempo_traces_too_large
+  description: spans Tempo discards, for an hour now, from traces over its size limit
+  requires: tempo_build_info
+  promql: >-
+    min_over_time(sum by (<by>) (rate(tempo_discarded_spans_total{reason=~"trace_too_large.*"}[<window>]))[1h:5m]) > 0
+    and count_over_time(sum by (<by>) (rate(tempo_discarded_spans_total{reason=~"trace_too_large.*"}[<window>]))[1h:5m]) > 10
   detectors: [health]
   unit: per_second
   keep: [reason]

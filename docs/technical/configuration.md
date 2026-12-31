@@ -192,6 +192,7 @@ with a shipped signal's name replaces it.
 | Signal | What it watches | Detectors |
 |---|---|---|
 | `node_cpu` | share of the host's CPU time spent busy | deviation, shift |
+| `node_cpu_throttled` | the host's processor slowing itself down once a second or more because it's too hot; needs hardware that reports it, so rarely a virtual machine | health |
 | `node_memory` | share of the host's memory in use; what ZFS's cache can give back counts as available | deviation, shift, saturation |
 | `node_memory_pressure` | programs waiting for memory for over a tenth of the last 10 minutes; needs a kernel that reports [pressure](https://docs.kernel.org/accounting/psi.html) | health |
 | `node_disk_space` | share of a filesystem's space in use | saturation |
@@ -213,6 +214,8 @@ with a shipped signal's name replaces it.
 | `span_requests` | requests a service handles (drops only) | deviation |
 | `loki_discarded` | log lines Loki discards | health |
 | `mimir_discarded` | samples Mimir discards | health |
+| `tempo_discarded` | spans Tempo discards, but for those of traces over its size limit: any service's, when there are more traces at once or more spans a second than its limits allow | health |
+| `tempo_traces_too_large` | spans Tempo has discarded for an hour without a break from traces over its size limit, so something keeps making them; a burst is one big trace, and doesn't count | health |
 | `remote_write_failed` | samples remote write failed to send | health |
 | `remote_write_lag` | how far remote write is behind | health |
 | `promtail_dropped` | log entries Promtail dropped | health |
