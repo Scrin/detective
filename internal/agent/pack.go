@@ -378,19 +378,21 @@ func (b *Builder) seriesTable(ctx context.Context, s detect.Signal, now time.Tim
 	}
 	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
 	var rows strings.Builder
+	text := valueText(s.Query, now, b.Location)
 	for _, t := range times {
 		vals = append(vals, sum[t])
 		mark := ""
 		if !t.Before(s.Start) && (s.End.IsZero() || !t.After(s.End)) {
 			mark = "  <- during the signal"
 		}
-		fmt.Fprintf(&rows, "%s  %s%s\n", t.In(b.Location).Format("15:04"), number(sum[t]), mark)
+		fmt.Fprintf(&rows, "%s  %s%s\n", t.In(b.Location).Format("15:04"), text(sum[t]), mark)
 	}
 	slices.Sort(vals)
 	last := from.Add(to.Sub(from) / step * step)
 	clock := clockOver(from, last, b.Location)
 	return fmt.Sprintf("every %s from %s to %s%s; min %s, median %s, max %s\n%s", step, clock(from), clock(last),
-		cover(times[0], times[len(times)-1], from, last, step, b.Location), number(vals[0]), number(stats.Median(vals)), number(vals[len(vals)-1]), rows.String())
+		cover(times[0], times[len(times)-1], from, last, step, b.Location), text(vals[0]), text(stats.Median(vals)),
+		text(vals[len(vals)-1]), rows.String())
 }
 
 // learned describes a learned model's signal's series, each against the range its models saw.
@@ -402,6 +404,7 @@ func (b *Builder) learned(s detect.Signal) string {
 	}
 	t.WriteString("Each series as modelled, against the range its models saw over the last two days:\n")
 	for _, n := range s.Series {
+		text := valueText(n.Query, n.Since, b.Location)
 		how := "moving unlike it has"
 		switch {
 		case n.Shape && n.Level:
@@ -409,8 +412,8 @@ func (b *Builder) learned(s detect.Signal) string {
 		case n.Level:
 			how = "outside its usual range"
 		}
-		fmt.Fprintf(&t, "- %s (%s): now %s, usually %s to %s; %s since %s\n", n.Query, n.Kind, number(n.Value), number(n.Lo),
-			number(n.Hi), how, n.Since.In(b.Location).Format("15:04"))
+		fmt.Fprintf(&t, "- %s (%s): now %s, usually %s to %s; %s since %s\n", n.Query, n.Kind, text(n.Value), text(n.Lo),
+			text(n.Hi), how, n.Since.In(b.Location).Format("15:04"))
 	}
 	return t.String()
 }

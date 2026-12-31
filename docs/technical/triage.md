@@ -59,6 +59,10 @@ with a `lookback_delta` of 150 s, and a series ends where that answer ends. One 
 its values. A store that doesn't know the parameter answers the same twice, and a series there ends up to five minutes
 late. The evidence pack's tables of a metric signal's values are read the same way.
 
+Large numbers are rounded to four digits, which would make every recent time since the epoch look alike. So the values
+of a metric that holds a point in time, told by its name (`node_boot_time_seconds`, `probe_ssl_earliest_cert_expiry`)
+and a value that can be one, are written as that time, to the minute, in the pack's tables too.
+
 Models sometimes send a log query there, such as `rate({job="api"}[5m])` or `{job="api"} |= "error"`. A metrics store
 refuses the second, and for the first would read every metric with those labels. Neither is run: the answer says to use
 the log tool, or to name the metric. Selectors without a metric's name are fine otherwise, as in `{job="api"}`.

@@ -178,14 +178,15 @@ func (t *Tools) queryMetrics(ctx context.Context, q string, hours float64) (stri
 	}
 	last := start.Add(end.Sub(start) / step * step)
 	var rows strings.Builder
+	text := valueText(q, end, t.Location)
 	for _, s := range ss {
 		sorted := make([]float64, len(s.Points))
 		for i, p := range s.Points {
 			sorted[i] = p.V
 		}
 		slices.Sort(sorted)
-		fmt.Fprintf(&rows, "{%s} min %s, median %s, max %s%s: %s\n", labelText(s.Labels), number(sorted[0]), number(stats.Median(sorted)),
-			number(sorted[len(sorted)-1]), cover(s.Points[0].T, s.Points[len(s.Points)-1].T, start, last, step, t.Location), values(s.Points, start, last, step))
+		fmt.Fprintf(&rows, "{%s} min %s, median %s, max %s%s: %s\n", labelText(s.Labels), text(sorted[0]), text(stats.Median(sorted)),
+			text(sorted[len(sorted)-1]), cover(s.Points[0].T, s.Points[len(s.Points)-1].T, start, last, step, t.Location), values(s.Points, start, last, step, text))
 	}
 	var b strings.Builder
 	clock := clockOver(start, last, t.Location)
@@ -295,12 +296,13 @@ func cover(from, to, start, last time.Time, step time.Duration, loc *time.Locati
 
 // values lists a series' value at each step from start to last, a dash where it has none. The list fills the range, so
 // its last place is always the range's end: a series that ended in a 0 doesn't read as 0 now. Three or more of the
-// same in a row are written once with their count, as a model that quotes a long row of them miscounts it.
-func values(ps []query.Point, start, last time.Time, step time.Duration) string {
+// same in a row are written once with their count, as a model that quotes a long row of them miscounts it. text writes
+// one value.
+func values(ps []query.Point, start, last time.Time, step time.Duration, text func(float64) string) string {
 	at := slices.Repeat([]string{"–"}, int(last.Sub(start)/step)+1)
 	for _, p := range ps {
 		if i := int((p.T.Sub(start) + step/2) / step); i >= 0 && i < len(at) {
-			at[i] = number(p.V)
+			at[i] = text(p.V)
 		}
 	}
 	var out []string

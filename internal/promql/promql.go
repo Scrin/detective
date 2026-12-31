@@ -125,6 +125,19 @@ func ReadsLogs(query string) bool {
 	return logs
 }
 
+// Metrics returns the metrics query's selectors name, each once.
+func Metrics(query string) []string {
+	var names []string
+	// A query that can't be read to its end still names those before.
+	_, _ = scan(query, true, nil, func(name, sel, _ string) string {
+		if m, named := metricName(name, sel); named && !slices.Contains(names, m) {
+			names = append(names, m)
+		}
+		return sel
+	})
+	return names
+}
+
 // Follows tells whether query's series last exactly as long as metric's: it only aggregates that metric, and compares,
 // filters and joins nothing, any of which can end a series whose metric still has values.
 func Follows(query, metric string) bool {

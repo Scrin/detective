@@ -177,6 +177,21 @@ func TestReadsLogs(t *testing.T) {
 }
 
 // TestFollows: only a query that does no more than aggregate a metric has series for exactly as long.
+func TestMetrics(t *testing.T) {
+	for q, want := range map[string][]string{
+		"node_boot_time_seconds": {"node_boot_time_seconds"},
+		`time() - max by (host) (node_boot_time_seconds{job="node"} offset 5m)`: {"node_boot_time_seconds"},
+		`up{job="a"} * on (host) build_info or up{job="b"}`:                     {"up", "build_info"},
+		`{__name__="up", job="api"}`:                                            {"up"},
+		`{job="api"}`:                                                           nil,
+		`up + rate(requests_total{job="a`:                                       {"up"},
+	} {
+		if got := Metrics(q); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", q, got, want)
+		}
+	}
+}
+
 func TestFollows(t *testing.T) {
 	for _, q := range []string{
 		"up", `up{job!="lab"}`, "max by (host, job) (up)", `sum without (instance) (up{job=~"api|web"})`, `max(up{zone="a"}) by (job)`, `{__name__="up"}`,
