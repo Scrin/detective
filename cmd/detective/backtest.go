@@ -47,6 +47,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	seed := fs.Duration("seed", 48*time.Hour, "log history read before -from to learn the usual templates; 0 skips logs' templates")
 	output := fs.String("output", "text", "text or json")
 	triage := fs.Int("triage", 0, "triage up to this many of the candidates, spread over the period, with the LLM as the live loop would")
+	parallel := fs.Int("parallel", 1, "how many candidates -triage judges at once; the llm's requests_per_minute still holds")
 	withAlerts := fs.Bool("alerts", false, "replay the alerts the metrics store's ALERTS series say fired, as Alertmanager's webhook would have sent them; with -triage, judge the candidates holding them")
 	rf := addReplayFlags(fs, true)
 	if err := fs.Parse(args); err != nil {
@@ -54,6 +55,9 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 	}
 	if err := rf.check(); err != nil {
 		return err
+	}
+	if *parallel < 1 {
+		return errors.New("-parallel must be 1 or more")
 	}
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
@@ -291,7 +295,7 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) (err erro
 		if replay != nil {
 			when = afterAlerts // the judgement their enrichment comes from
 		}
-		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine, judge, *triage, os.Stderr, when)
+		rs, err := replayTriage(ctx, cfg, eps, sources, lineSrc, engine, judge, *triage, *parallel, os.Stderr, when)
 		if err != nil {
 			return err
 		}

@@ -49,40 +49,56 @@ type replayed struct {
 
 // replayTriage triages up to n of the backtest's candidates as each looked when the live loop would have triaged it.
 // when, if set, gives a candidate's judgement time and the again item, as for one judged again after alerts joined it;
-// a zero time is the first triage's.
+// a zero time is the first triage's. Up to parallel are triaged at once; they're returned in the candidates' order.
 func replayTriage(ctx context.Context, cfg *config.Config, eps *conn.Endpoints, sources detect.Sources, lines detect.LineSource,
-	engine *detect.Engine, cands []correlate.Candidate, n int, progress io.Writer,
+	engine *detect.Engine, cands []correlate.Candidate, n, parallel int, progress io.Writer,
 	when func(correlate.Candidate) (time.Time, *agent.Again),
 ) ([]replayed, error) {
 	if cfg.LLM == nil {
 		return nil, fmt.Errorf("-triage needs an llm section in the config")
 	}
-	rps, err := newReplayers(cfg, cfg.LLM, eps, sources, lines, engine, 1)
+	picked := pick(cands, n)
+	rps, err := newReplayers(cfg, cfg.LLM, eps, sources, lines, engine, min(parallel, len(picked)))
 	if err != nil {
 		return nil, err
 	}
-	rp := rps[0]
-	picked := pick(cands, n)
-	var out []replayed
-	for i, c := range picked {
-		var r replayed
-		if when != nil {
-			at, again := when(c)
-			r = rp.triageAt(ctx, c, cands, at, again)
-		} else {
-			r = rp.triage(ctx, c, cands)
-		}
-		out = append(out, r)
-		verdict := r.Error
-		if r.Finding != nil {
-			verdict = r.Finding.Verdict.Verdict + " " + r.Finding.Verdict.Severity + ": " + r.Finding.Verdict.Title
-		}
-		calls := 0
-		if r.Case != nil {
-			calls = r.Case.ToolCalls
-		}
-		fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", i+1, len(picked), r.Took.Round(time.Second), calls, verdict)
+	free := make(chan *replayer, len(rps)) // a replayer replays one candidate's time at a time
+	for _, rp := range rps {
+		free <- rp
 	}
+	out := make([]replayed, len(picked))
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex // of done and progress
+		done int
+	)
+	for i, c := range picked {
+		rp := <-free
+		wg.Go(func() {
+			defer func() { free <- rp }()
+			var r replayed
+			if when != nil {
+				at, again := when(c)
+				r = rp.triageAt(ctx, c, cands, at, again)
+			} else {
+				r = rp.triage(ctx, c, cands)
+			}
+			out[i] = r
+			verdict := r.Error
+			if r.Finding != nil {
+				verdict = r.Finding.Verdict.Verdict + " " + r.Finding.Verdict.Severity + ": " + r.Finding.Verdict.Title
+			}
+			calls := 0
+			if r.Case != nil {
+				calls = r.Case.ToolCalls
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			done++
+			fmt.Fprintf(progress, "  triaged %d of %d (%s, %d tool calls): %s\n", done, len(picked), r.Took.Round(time.Second), calls, verdict)
+		})
+	}
+	wg.Wait()
 	return out, nil
 }
 

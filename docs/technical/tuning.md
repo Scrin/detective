@@ -8,7 +8,8 @@ signals, run it in shadow mode, label what it finds, and use the labels to hold 
 
 `detective backtest` runs the same detectors over history (`-from`, `-to`, by default the last week) and reports the
 candidates they would have raised, per day. `-triage N` also triages N of them with the LLM, spread over the period,
-each as it looked when it opened. Ten to twenty candidates a day on a small stack is usual.
+each as it looked when it opened; `-parallel M` has it judge M at once ([as in `eval`](#comparing-models-and-prompts)).
+Ten to twenty candidates a day on a small stack is usual.
 
 `-alerts` replays the alerts your Prometheus or Mimir rules fired, from the `ALERTS` series in the metrics store, as
 the [alerts webhook](alerts.md) would have taken them: it lists each with the candidate it joined or opened, and with

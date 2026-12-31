@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,6 +129,78 @@ func TestReplayersAtOnce(t *testing.T) {
 		if got := read.ends[fmt.Sprint("case", i)]; !got.Equal(at(i)) {
 			t.Errorf("case %d's tool read up to %s, want its own time, %s", i, got, at(i))
 		}
+	}
+}
+
+// TestReplayTriage checks that a backtest's triage judges as many candidates at once as it's told, never more, and
+// returns them in order, each judged as of its own time.
+func TestReplayTriage(t *testing.T) {
+	const n, parallel = 9, 3
+	caseName := regexp.MustCompile(`case\d+`)
+	var (
+		mu             sync.Mutex
+		asking, most   int
+		together, once = make(chan struct{}), sync.Once{}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		asking++
+		if most = max(most, asking); asking == parallel {
+			once.Do(func() { close(together) })
+		}
+		mu.Unlock()
+		select {
+		case <-together: // the first ones wait for each other, so they're surely at once
+		case <-time.After(5 * time.Second):
+		}
+		time.Sleep(20 * time.Millisecond) // and one too many would come while they're here
+		mu.Lock()
+		asking--
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+			"role":    "assistant",
+			"content": fmt.Sprintf(`{"verdict":"expected","severity":"info","confidence":"high","title":%q,"summary":"Judged.","causes":[],"next_checks":[]}`, caseName.FindString(req.Messages[1].Content)),
+		}}}})
+	}))
+	defer srv.Close()
+	cfg := &config.Config{Location: time.UTC, LLM: &config.LLM{
+		BaseURL: srv.URL + "/v1", Model: "m", Timeout: model.Duration(10 * time.Second),
+		MaxToolRounds: 2, Features: config.LLMFeatures{Tools: config.ToolsNative, ResponseFormat: "json_schema"},
+	}}
+	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	var cands []correlate.Candidate
+	for i := range n {
+		at := t0.Add(time.Duration(i) * 24 * time.Hour)
+		cands = append(cands, correlate.Candidate{ID: fmt.Sprint("c", i), Start: at, Signals: []detect.Signal{{ID: "s", Start: at, Summary: fmt.Sprintf("case%d is odd", i)}}})
+	}
+	var progress bytes.Buffer
+	src := detect.Sources{Metrics: &queriedAt{ends: map[string]time.Time{}}}
+	out, err := replayTriage(t.Context(), cfg, &conn.Endpoints{}, src, nil, nil, cands, n, parallel, &progress, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if most != parallel {
+		t.Errorf("%d judged at once, want %d", most, parallel)
+	}
+	if len(out) != n {
+		t.Fatalf("%d judged, want %d", len(out), n)
+	}
+	for i, r := range out {
+		if r.Error != "" || r.Finding == nil || r.Finding.Verdict.Title != fmt.Sprint("case", i) {
+			t.Errorf("answer %d is %+v (%s), want case%d's", i, r.Finding, r.Error, i)
+		}
+		if want := cands[i].Start.Add(replaySettle); r.Candidate != cands[i].ID || !r.At.Equal(want) {
+			t.Errorf("answer %d is %s's as of %s, want %s's as of %s", i, r.Candidate, r.At, cands[i].ID, want)
+		}
+	}
+	if p := progress.String(); strings.Count(p, "\n") != n || !strings.Contains(p, "triaged 9 of 9") {
+		t.Errorf("progress:\n%s", p)
 	}
 }
 
