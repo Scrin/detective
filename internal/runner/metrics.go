@@ -542,7 +542,7 @@ func (m *metrics) zero(cfg *config.Config) {
 		"signal", "series", "learned", "context", "fields", "breakdown", "operations", "trace", "self", "changes", "restarts",
 		"alerts", "neighbours", "recurrence", "past", "again", "note",
 	})
-	zeroCounters(m.evidenceMissing, []string{"series", "context", "fields", "breakdown", "counts", "operations", "trace", "restarts", "alerts", "silences", "past"})
+	zeroCounters(m.evidenceMissing, []string{"series", "context", "fields", "breakdown", "counts", "operations", "reasons", "trace", "restarts", "alerts", "silences", "past"})
 	zeroCounters(m.redactions, []string{"secret", "ip", "email", "url"})
 	zeroCounters(m.triageEndings, []string{agent.EndingAnswered, agent.EndingAsked, agent.EndingForcedFinal, agent.EndingRepaired, agent.EndingFailed})
 	zeroCounters(m.verifierCauses, []string{"kept", "dropped"})

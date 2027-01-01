@@ -20,14 +20,16 @@ The LLM gets an evidence pack that code builds and [redacts](redaction.md):
   requests a service receives, as `span_errors` does, or only those it makes to others, the values say so, or an error
   in its log from the other kind reads as the cause;
 - for a signal that counts a service's failed spans, such as `span_errors`, what failed: the same spans counted in Tempo
-  by name, HTTP status and message, reduced to patterns, each with an example trace, over the signal's first hour. It
-  takes one small TraceQL metrics query, for up to two such signals;
+  by name, HTTP status and message, reduced to patterns, each with an example trace, over the signal's first hour. Spans
+  with neither a status nor a message come with what their error event says (`404: No such cart`), as OpenTelemetry's
+  and OpenTracing's libraries record an exception, or requests refused for a good reason look like a fault. It takes one
+  or two small TraceQL metrics queries, for up to two such signals;
 - log examples with the lines around the first one and counts of the values their fields take;
 - a learned model's signal's series against the range its models saw, and, for up to two such signals, the values over
   time of the series that was furthest from usual when the signal opened;
 - a [trace signal](detection.md#traces)'s failing span and message, how often and when it failed, and its first example
-  trace summarised (its services, error spans and slowest spans), for up to two trace signals; the trace tools can read
-  more;
+  trace summarised (its services, error spans with what went wrong in them, and slowest spans), for up to two trace
+  signals; the trace tools can read more;
 - what changed, from two hours before it started: restarts, versions, reloads and annotations. The same change on several
   workloads of a group in the same minute, as when a deploy restarts a stack, is one line that names them. Of more than
   30 lines, those nearest to when a signal started are kept, with a count of the changes left out;

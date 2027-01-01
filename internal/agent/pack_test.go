@@ -482,6 +482,9 @@ func TestTraceExample(t *testing.T) {
 	spans := []tempo.Span{
 		{Service: "web", Name: "POST /pay", Start: t0, End: t0.Add(30 * time.Second), Error: true, StatusMessage: "upstream failed"},
 		{Service: "checkout", Name: "charge card", Start: t0, End: t0.Add(29 * time.Second), Error: true, StatusMessage: "dial 192.0.2.7: timeout"},
+		{Service: "stock", Name: "reserve", Start: t0, End: t0.Add(time.Second), Error: true, HTTPStatus: "404", ErrorEvent: "NoSuchItem: no item 7"},
+		{Service: "stock", Name: "count", Start: t0, End: t0.Add(time.Second), Error: true, HTTPStatus: "500", StatusMessage: "failed", ErrorEvent: "DBError: gone"},
+		{Service: "stock", Name: "list", Start: t0, End: t0.Add(time.Second), Error: true},
 	}
 	var missing []string
 	b := &agent.Builder{
@@ -507,7 +510,10 @@ func TestTraceExample(t *testing.T) {
 	if len(got) != 2 || !strings.Contains(got[0].Title, "new error one") || !strings.Contains(got[1].Title, "new error two") {
 		t.Fatalf("trace items %+v: want the first two signals'", got)
 	}
-	for _, want := range []string{"trace 4bf92f", "2 spans", "checkout (1)", `checkout "charge card": dial `, `web "POST /pay" 30s`} {
+	for _, want := range []string{
+		"trace 4bf92f", "5 spans", "checkout (1)", "stock \"reserve\", status 404: NoSuchItem: no item 7\n",
+		"stock \"count\", status 500: failed (DBError: gone)\n", "stock \"list\"\n", `checkout "charge card": dial `, `web "POST /pay" 30s`,
+	} {
 		if !strings.Contains(got[0].Text, want) {
 			t.Errorf("no %q in %q", want, got[0].Text)
 		}

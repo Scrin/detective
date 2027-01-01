@@ -96,7 +96,7 @@ func (t *Tools) Definitions() []llm.Tool {
 					"query":   map[string]any{"type": "string", "description": `TraceQL, such as {resource.service.name="api" && status=error}`},
 					"minutes": map[string]any{"type": "number", "description": "how far back, 5 to 360; default 60"},
 				}, "query"),
-			tool("get_trace_summary", "Summarise one trace: its services, error spans with their messages, and slowest spans.",
+			tool("get_trace_summary", "Summarise one trace: its services, error spans with their HTTP status and what went wrong, and slowest spans.",
 				map[string]any{"trace_id": map[string]any{"type": "string"}}, "trace_id"))
 	}
 	return defs
@@ -407,14 +407,21 @@ func (t *Tools) traceSummary(ctx context.Context, id string) (string, error) {
 	return summariseTrace(spans), nil
 }
 
-// summariseTrace is a trace's services, error spans with their messages, and slowest spans.
+// summariseTrace is a trace's services, error spans with what went wrong in them, and slowest spans.
 func summariseTrace(spans []tempo.Span) string {
 	services := map[string]int{}
 	var errs []string
 	for _, s := range spans {
 		services[s.Service]++
 		if s.Error {
-			errs = append(errs, fmt.Sprintf("%s %q: %s", s.Service, s.Name, s.StatusMessage))
+			line := fmt.Sprintf("%s %q", s.Service, s.Name)
+			if s.HTTPStatus != "" {
+				line += ", status " + s.HTTPStatus
+			}
+			if why := failedWhy(s); why != "" {
+				line += ": " + why
+			}
+			errs = append(errs, line)
 		}
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].End.Sub(spans[i].Start) > spans[j].End.Sub(spans[j].Start) })
@@ -437,6 +444,21 @@ func summariseTrace(spans []tempo.Span) string {
 		fmt.Fprintf(&b, "  %s %q %s\n", s.Service, s.Name, s.End.Sub(s.Start).Round(time.Millisecond))
 	}
 	return b.String()
+}
+
+// failedWhy is what a failed span says went wrong: its status message, and what its error event adds to it.
+func failedWhy(s tempo.Span) string {
+	event := s.ErrorEvent
+	if len(event) > operationText {
+		event = strings.ToValidUTF8(event[:operationText], "") + "…"
+	}
+	switch {
+	case s.StatusMessage == "" || strings.Contains(s.ErrorEvent, s.StatusMessage):
+		return event
+	case event == "" || strings.Contains(s.StatusMessage, event):
+		return s.StatusMessage
+	}
+	return s.StatusMessage + " (" + event + ")"
 }
 
 func (t *Tools) alerts(ctx context.Context) (string, error) {

@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/Scrin/detective/internal/logmine"
 	"github.com/Scrin/detective/internal/promql"
 	"github.com/Scrin/detective/internal/query"
+	"github.com/Scrin/detective/internal/source/tempo"
 )
 
 // A signal over span metrics says how many of a service's requests failed. Which ones is in the span metrics only when
@@ -41,7 +44,10 @@ type SpanCounter interface {
 }
 
 // statusAttrs are the attributes an HTTP request's status is in, by the current conventions and the ones before.
-var statusAttrs = []string{"span.http.response.status_code", "span.http.status_code"}
+var statusAttrs = []string{"span." + tempo.HTTPStatusAttr, "span." + tempo.OldHTTPStatusAttr}
+
+// eventAttrs are the attributes an error event says what went wrong in.
+var eventAttrs = []string{tempo.ExceptionTypeAttr, tempo.ExceptionMessageAttr, tempo.ErrorKindAttr, tempo.ErrorMessageAttr}
 
 // failedSpans is the service s is about and the TraceQL condition for the spans it counts as failed. ok is false when
 // s doesn't count one service's failed spans, as span metrics have them.
@@ -148,7 +154,11 @@ func (b *Builder) addOperations(ctx context.Context, p *Pack, s detect.Signal, n
 	}
 	q := "{ " + where + " } | count_over_time() by (name, span:statusMessage, " + strings.Join(statusAttrs, ", ") + ")"
 	ss, err := b.Spans.Metrics(ctx, q, from, to, time.Minute)
-	kinds, total := operations(ss)
+	kinds := operations(ss)
+	total := 0.0
+	for _, k := range kinds {
+		total += k.spans
+	}
 	if err == nil && total == 0 {
 		err = errors.New("no such spans in Tempo")
 	}
@@ -156,6 +166,10 @@ func (b *Builder) addOperations(ctx context.Context, p *Pack, s detect.Signal, n
 		b.missed("operations")
 		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "operations", "err", err)
 		return
+	}
+	kinds = b.addReasons(ctx, s, kinds, where, from, to)
+	if len(kinds) > operationLines {
+		kinds = mergeOperations(kinds)
 	}
 	clock := clockOver(from, to, b.Location)
 	var t strings.Builder
@@ -180,19 +194,95 @@ func (b *Builder) addOperations(ctx context.Context, p *Pack, s detect.Signal, n
 	p.Add(b.Redact, "operations", "what failed: "+s.Summary, text, untrustedRE.MatchString(text))
 }
 
+// addReasons gives the kinds of failed span that have neither a status message nor an HTTP status what their error event
+// says went wrong. It takes a query of its own, as Tempo groups by five values at most, made only when there are such
+// kinds: without it, triage is told that requests failed, but not whether they were refused, asked for what isn't there,
+// or broke something.
+func (b *Builder) addReasons(ctx context.Context, s detect.Signal, kinds []operation, where string, from, to time.Time) []operation {
+	said := map[string]bool{} // the names some of whose spans say why, or how they were answered
+	unsaid := false
+	for _, k := range kinds {
+		said[k.name] = said[k.name] || k.status != "" || k.message != ""
+	}
+	for _, k := range kinds {
+		unsaid = unsaid || !said[k.name]
+	}
+	if !unsaid {
+		return kinds
+	}
+	by := []string{"name"}
+	for _, a := range eventAttrs {
+		by = append(by, "event."+a)
+	}
+	q := fmt.Sprintf(`{ %s && span:statusMessage = "" && (event:name = %q || event:name = %q) } | count_over_time() by (%s)`,
+		where, tempo.ExceptionEvent, tempo.ErrorEvent, strings.Join(by, ", "))
+	ss, err := b.Spans.Metrics(ctx, q, from, to, time.Minute)
+	if err != nil {
+		b.missed("reasons")
+		logging.Or(b.Log).DebugContext(ctx, "evidence missing", "signal", s.ID, "item", "reasons", "err", err)
+		return kinds
+	}
+	why := map[string][]operation{}
+	for _, k := range operations(ss) {
+		if k.message != "" && !said[k.name] {
+			why[k.name] = append(why[k.name], k)
+		}
+	}
+	var out []operation
+	for _, k := range kinds {
+		for _, r := range why[k.name] {
+			r.spans = min(r.spans, k.spans)
+			k.spans -= r.spans
+			out = append(out, r)
+		}
+		if k.spans > 0 {
+			out = append(out, k)
+		}
+	}
+	sortOperations(out)
+	return out
+}
+
 // operation is one kind of failed span: its name, status and message, with what varies in them masked.
 type operation struct {
 	name, status, message, trace string
 	spans                        float64
 }
 
+// statusCodeRE finds an HTTP status of a failure in a message.
+var statusCodeRE = regexp.MustCompile(`(^|[\s("'=\[])[45]\d\d([\s:;,.)"'\]]|$)`)
+
+// codeDigits stand for a status code's digits while the rest of its message is masked: a code says what kind of failure
+// it was, which a number masked like the others wouldn't.
+const codeDigits = '\ue000'
+
+// maskMessage masks what varies in a message, but for a status code.
+func maskMessage(s string) string {
+	for range 2 { // codes next to each other share the space between, so a pass takes every other one
+		s = statusCodeRE.ReplaceAllStringFunc(s, func(m string) string {
+			return strings.Map(func(r rune) rune {
+				if r >= '0' && r <= '9' {
+					return codeDigits + r - '0'
+				}
+				return r
+			}, m)
+		})
+	}
+	return strings.Map(func(r rune) rune {
+		if r >= codeDigits && r <= codeDigits+9 {
+			return r - codeDigits + '0'
+		}
+		return r
+	}, logmine.MaskInPaths(s))
+}
+
 // operations adds the counted spans up by kind, the most frequent first.
-func operations(ss []query.TraceSeries) (kinds []operation, total float64) {
-	reduce := func(v string) string {
+func operations(ss []query.TraceSeries) (kinds []operation) {
+	reduce := func(v string, mask func(string) string) string {
 		if v = strings.TrimSpace(v); v == "nil" {
 			return ""
 		}
-		v = logmine.MaskInPaths(v)
+		v = mask(v)
 		if len(v) > operationText {
 			v = strings.ToValidUTF8(v[:operationText], "") + "…"
 		}
@@ -207,7 +297,17 @@ func operations(ss []query.TraceSeries) (kinds []operation, total float64) {
 		if n <= 0 {
 			continue
 		}
-		k := operation{name: reduce(s.Labels["name"]), message: reduce(s.Labels["statusMessage"])}
+		message := s.Labels["statusMessage"]
+		if message == "" {
+			event := map[string]string{}
+			for _, a := range eventAttrs {
+				if v := s.Labels["event."+a]; v != "nil" {
+					event[a] = v
+				}
+			}
+			message = tempo.ErrorReason(event)
+		}
+		k := operation{name: reduce(s.Labels["name"], logmine.MaskInPaths), message: reduce(message, maskMessage)}
 		for _, a := range statusAttrs {
 			if v := s.Labels[a]; k.status == "" && v != "nil" {
 				k.status = v
@@ -223,13 +323,46 @@ func operations(ss []query.TraceSeries) (kinds []operation, total float64) {
 		if kinds[i].trace == "" && len(s.TraceIDs) > 0 {
 			kinds[i].trace = s.TraceIDs[0]
 		}
-		total += n
 	}
+	sortOperations(kinds)
+	return kinds
+}
+
+func sortOperations(kinds []operation) {
 	sort.SliceStable(kinds, func(i, j int) bool {
 		if kinds[i].spans != kinds[j].spans {
 			return kinds[i].spans > kinds[j].spans
 		}
 		return kinds[i].name < kinds[j].name
 	})
-	return kinds, total
+}
+
+// mergeOperations makes one kind of those whose messages differ only in words the masks don't know, such as a user's or
+// a room's name, by the template they share. Messages with other status codes stay apart.
+func mergeOperations(kinds []operation) []operation {
+	miners := map[string]*logmine.Miner{}
+	clusters := make([]*logmine.Cluster, len(kinds))
+	for i, k := range kinds {
+		of := k.name + "\x00" + k.status + "\x00" + strings.Join(statusCodeRE.FindAllString(k.message, -1), " ")
+		if miners[of] == nil {
+			miners[of] = logmine.New()
+		}
+		clusters[i], _ = miners[of].Add(k.message)
+	}
+	at := map[*logmine.Cluster]int{}
+	var out []operation
+	for i, k := range kinds {
+		j, ok := at[clusters[i]]
+		if !ok {
+			j = len(out)
+			at[clusters[i]] = j
+			k.message = clusters[i].Template()
+			out = append(out, k)
+			continue
+		}
+		out[j].spans += k.spans
+		out[j].trace = cmp.Or(out[j].trace, k.trace)
+	}
+	sortOperations(out)
+	return out
 }

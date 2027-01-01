@@ -122,9 +122,17 @@ type spans struct {
 	err      error
 	asked    string
 	from, to time.Time
+	// events answers the query for what the spans' error events say; reasons is that query.
+	events    []query.TraceSeries
+	eventsErr error
+	reasons   string
 }
 
 func (s *spans) Metrics(_ context.Context, q string, from, to time.Time, _ time.Duration) ([]query.TraceSeries, error) {
+	if strings.Contains(q, "event:name") {
+		s.reasons = q
+		return s.events, s.eventsErr
+	}
 	s.asked, s.from, s.to = q, from, to
 	return s.series, s.err
 }
@@ -305,5 +313,79 @@ func TestOperations(t *testing.T) {
 		if _, missing := shareEvidence(t, r, sp, s, start.Add(6*time.Minute)); sp.asked != "" || slices.Contains(missing, "operations") {
 			t.Errorf("%s: asked %q, missing %v", name, sp.asked, missing)
 		}
+	}
+}
+
+// TestOperationReasons: failed spans with neither a status message nor an HTTP status come with what their error event
+// says, which takes a second query, made only for such spans. Messages alike but for a name the masks don't know are one
+// line when there are too many to list, and those with other status codes stay apart.
+func TestOperationReasons(t *testing.T) {
+	start := time.Date(2026, 11, 6, 9, 35, 0, 0, time.UTC)
+	r := &requests{start: start, rates: map[string][2]float64{"200": {0, 1.75}, "500": {0.25, 0.25}}}
+	one := func(n float64, id string, labels ...string) query.TraceSeries {
+		s := query.TraceSeries{Labels: map[string]string{}, Points: []query.Point{{T: start, V: n}}, TraceIDs: []string{id}}
+		for i := 0; i < len(labels); i += 2 {
+			s.Labels[labels[i]] = labels[i+1]
+		}
+		return s
+	}
+	const kind, message, kind2, message2 = "event.exception.type", "event.exception.message", "event.error.kind", "event.message"
+	sp := &spans{
+		series: []query.TraceSeries{
+			one(60, "a1", "name", "GetCart", "statusMessage", ""),
+			one(30, "a2", "name", "GetWishlist", "statusMessage", "nil", "span.http.status_code", "nil"),
+			one(5, "a3", "name", "Ping", "statusMessage", ""),
+			one(9, "a4", "name", "PlaceOrder", "statusMessage", "card refused"),
+			one(1, "a5", "name", "PlaceOrder", "statusMessage", ""),
+		},
+		events: []query.TraceSeries{
+			one(50, "b1", "name", "GetCart", kind, "nil", message, "nil", kind2, "<class 'shop.NotFoundError'>", message2, "404: No cart 1234567 found"),
+			one(4, "b2", "name", "GetCart", kind, "nil", message, "nil", kind2, "<class 'shop.Error'>", message2, "500: No cart 7654321 found"),
+			one(30, "b3", "name", "GetWishlist", kind, "java.net.SocketTimeoutException", message, "Read timed out", message2, "nil"),
+			one(1, "b4", "name", "PlaceOrder", message2, "another reason"),
+		},
+	}
+	items, missing := shareEvidence(t, r, sp, failures(start), start.Add(6*time.Minute))
+	want := `105 of checkout's failed spans are in the traces Tempo kept from 09:31 to 09:41, by kind:
+  50 × GetCart: shop.NotFoundError: 404: No cart <NUM> found; such as trace b1
+  30 × GetWishlist: java.net.SocketTimeoutException: Read timed out; such as trace b3
+  9 × PlaceOrder: card refused; such as trace a4
+  6 × GetCart; such as trace a1
+  5 × Ping; such as trace a3
+  4 × GetCart: shop.Error: 500: No cart <NUM> found; such as trace b2
+  1 × PlaceOrder; such as trace a5`
+	if got := items["operations"]; got != want || len(missing) > 0 {
+		t.Errorf("got\n%s\nwant\n%s\nmissing %v", got, want, missing)
+	}
+	wantQ := `{ resource.service.name = "checkout" && status = error && (kind = server || kind = consumer) && span:statusMessage = "" && ` +
+		`(event:name = "exception" || event:name = "error") } | count_over_time() by (name, event.exception.type, event.exception.message, event.error.kind, event.message)`
+	if sp.reasons != wantQ {
+		t.Errorf("asked\n%s\nwant\n%s", sp.reasons, wantQ)
+	}
+
+	// Without an answer, such as from a Tempo that doesn't know events, the names are there as before.
+	sp.eventsErr = errors.New("unknown scope")
+	items, missing = shareEvidence(t, r, sp, failures(start), start.Add(6*time.Minute))
+	if got := items["operations"]; !strings.Contains(got, "  60 × GetCart; such as trace a1\n") || !slices.Equal(missing, []string{"reasons"}) {
+		t.Errorf("without reasons, got\n%s\nmissing %v", got, missing)
+	}
+
+	// One message for each of many rooms.
+	sp = &spans{series: []query.TraceSeries{one(50, "a1", "name", "ReadMessages", "statusMessage", "")}}
+	for i := range 24 {
+		code := "403"
+		if i%12 == 0 {
+			code = "503"
+		}
+		room := string(rune('a'+i)) + "-room"
+		sp.events = append(sp.events, one(2, "b"+room, "name", "ReadMessages", message2, code+": User ann not in room "+room+", and previews are off"))
+	}
+	items, _ = shareEvidence(t, r, sp, failures(start), start.Add(6*time.Minute))
+	want = `50 of checkout's failed spans are in the traces Tempo kept from 09:31 to 09:41, by kind:
+  44 × ReadMessages: 403: User ann not in room <*> and previews are off; such as trace bb-room
+  4 × ReadMessages: 503: User ann not in room <*> and previews are off; such as trace ba-room
+  2 × ReadMessages; such as trace a1`
+	if got := items["operations"]; got != want {
+		t.Errorf("many alike, got\n%s\nwant\n%s", got, want)
 	}
 }

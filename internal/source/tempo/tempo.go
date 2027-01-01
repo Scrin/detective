@@ -2,9 +2,12 @@
 package tempo
 
 import (
+	"cmp"
 	"context"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Scrin/detective/internal/conn"
@@ -163,6 +166,45 @@ type Span struct {
 	Error      bool
 	// StatusMessage is the span's status message, when it has one.
 	StatusMessage string
+	// HTTPStatus is the HTTP status the request was answered with, when the span says.
+	HTTPStatus string
+	// ErrorEvent is what the span's first error event says went wrong, as ErrorReason puts it.
+	ErrorEvent string
+}
+
+// The attributes an HTTP request's status is in, by OpenTelemetry's current conventions and the ones before.
+const (
+	HTTPStatusAttr    = "http.response.status_code"
+	OldHTTPStatusAttr = "http.status_code"
+)
+
+// What failed is often only in an event on the span: OpenTelemetry's SDKs record an exception as an event
+// ExceptionEvent, with its type and message, and OpenTracing's, which services still send through Jaeger's libraries,
+// as an event ErrorEvent with the two in other attributes.
+const (
+	ExceptionEvent       = "exception"
+	ExceptionTypeAttr    = "exception.type"
+	ExceptionMessageAttr = "exception.message"
+	ErrorEvent           = "error"
+	ErrorKindAttr        = "error.kind"
+	ErrorMessageAttr     = "message"
+)
+
+// pythonClassRE matches how Python prints a class, as its OpenTracing library gives an error's kind.
+var pythonClassRE = regexp.MustCompile(`^<class '(.+)'>$`)
+
+// ErrorReason is what an error event's attributes, by name, say went wrong: the error's type and message, or the one
+// there is. A type the message holds already isn't repeated. It's "" when the event has neither.
+func ErrorReason(attrs map[string]string) string {
+	kind := strings.TrimSpace(cmp.Or(attrs[ExceptionTypeAttr], attrs[ErrorKindAttr]))
+	if m := pythonClassRE.FindStringSubmatch(kind); m != nil {
+		kind = m[1]
+	}
+	msg := strings.TrimSpace(cmp.Or(attrs[ExceptionMessageAttr], attrs[ErrorMessageAttr]))
+	if kind == "" || msg == "" || strings.Contains(msg, kind) {
+		return cmp.Or(msg, kind)
+	}
+	return kind + ": " + msg
 }
 
 // Trace returns a trace's spans.
@@ -182,6 +224,11 @@ func (c *Client) Trace(ctx context.Context, id string) ([]Span, error) {
 							Code    string `json:"code"`
 							Message string `json:"message"`
 						} `json:"status"`
+						Attributes []attribute `json:"attributes"`
+						Events     []struct {
+							Name       string      `json:"name"`
+							Attributes []attribute `json:"attributes"`
+						} `json:"events"`
 					} `json:"spans"`
 				} `json:"scopeSpans"`
 			} `json:"resourceSpans"`
@@ -200,10 +247,18 @@ func (c *Client) Trace(ctx context.Context, id string) ([]Span, error) {
 		}
 		for _, ss := range rs.ScopeSpans {
 			for _, sp := range ss.Spans {
-				out = append(out, Span{
+				span := Span{
 					Service: service, Name: sp.Name, Start: unixNano(sp.StartTimeUnixNano), End: unixNano(sp.EndTimeUnixNano),
 					Error: sp.Status.Code == "STATUS_CODE_ERROR", StatusMessage: sp.Status.Message,
-				})
+				}
+				attrs := values(sp.Attributes)
+				span.HTTPStatus = cmp.Or(attrs[HTTPStatusAttr], attrs[OldHTTPStatusAttr])
+				for _, e := range sp.Events {
+					if span.ErrorEvent == "" && (e.Name == ExceptionEvent || e.Name == ErrorEvent) {
+						span.ErrorEvent = ErrorReason(values(e.Attributes))
+					}
+				}
+				out = append(out, span)
 			}
 		}
 	}
@@ -221,6 +276,15 @@ type attrValue struct {
 	IntValue    string   `json:"intValue"` // an int64, which JSON carries as a string
 	DoubleValue *float64 `json:"doubleValue"`
 	BoolValue   *bool    `json:"boolValue"`
+}
+
+// values are the attributes' values as text, by name.
+func values(attrs []attribute) map[string]string {
+	out := make(map[string]string, len(attrs))
+	for _, a := range attrs {
+		out[a.Key] = a.Value.String()
+	}
+	return out
 }
 
 func (v attrValue) String() string {

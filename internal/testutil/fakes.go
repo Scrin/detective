@@ -222,12 +222,14 @@ func seriesMatches(sel string, s map[string]string) bool {
 }
 
 // FakeTempo serves the parts of the Tempo API Detective uses. With TraceQLMetric, a metrics query answers MetricSeries,
-// series in Tempo's JSON form; Queries records the TraceQL each was asked, and a search answers SearchTraces.
+// series in Tempo's JSON form; Queries records the TraceQL each was asked, a search answers SearchTraces, and a trace's
+// ID the trace in Traces, as JSON.
 type FakeTempo struct {
 	Services      []string
 	TraceQLMetric bool
 	MetricSeries  []any
 	SearchTraces  []map[string]any
+	Traces        map[string]json.RawMessage
 	Queries       []string
 }
 
@@ -262,6 +264,11 @@ func (f *FakeTempo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"traces": traces})
 	default:
+		id, ok := strings.CutPrefix(r.URL.Path, "/api/v2/traces/")
+		if trace := f.Traces[id]; ok && trace != nil {
+			writeJSON(w, map[string]any{"trace": trace})
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
