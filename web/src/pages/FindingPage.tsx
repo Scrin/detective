@@ -579,10 +579,11 @@ function FeedbackPanel({
             <span className="text-zinc-200">Noise</span> on a recurring one adds weight.
           </p>
           <p>
-            The next triage of the same problem sees the labels of up to five earlier findings, so labelling recurring
-            ones teaches Detective your environment. The note is for people; the LLM doesn’t see it. On a wrong cause,
-            write the real one there: <code className="text-zinc-300">detective eval</code> shows it beside a model’s
-            new explanation, so you can tell whether that one is right.
+            The next triage of the same problem sees the last three findings people labelled, so labelling recurring
+            ones teaches Detective your environment. Your note goes to the LLM with them, masked like all it gets, so
+            leave out what it shouldn’t see, such as people’s names. On a wrong cause, write the real one there: the
+            next triage sees it, and <code className="text-zinc-300">detective eval</code> shows it beside a model’s new
+            explanation, so you can tell whether that one is right.
           </p>
         </div>
       )}

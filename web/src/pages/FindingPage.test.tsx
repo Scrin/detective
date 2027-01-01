@@ -181,9 +181,9 @@ describe('FindingPage', () => {
     renderAt(`/findings/${fixtures.detail.finding.short_id}`)
     expect(await screen.findByText(/This one would have notified/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Useful/ })).toHaveAttribute('title', expect.stringMatching(/attention/))
-    expect(screen.queryByText(/The note is for people/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Your note goes to the LLM/)).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Which one?' }))
-    expect(screen.getByText(/The note is for people/)).toBeInTheDocument()
+    expect(screen.getByText(/Your note goes to the LLM/)).toBeInTheDocument()
   })
 
   it('records feedback from a key press, as JSON', async () => {

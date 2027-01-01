@@ -207,9 +207,9 @@ provider that reports each request's cost; the Status page and the Overview then
 ([counting the cost](technical/triage.md#counting-the-cost)).
 
 What the LLM gets is an evidence pack: the signals and their recent values, log lines from your scopes, changes,
-alerts and earlier findings, all redacted as above. Pick a provider whose terms suit that. A
-[`system_card`](technical/configuration.md#top-level), a short Markdown file about your environment (what depends on
-what, schedules, known noise), helps it judge.
+alerts and earlier findings with the feedback and notes people gave them, all redacted as above. Pick a provider whose
+terms suit that. A [`system_card`](technical/configuration.md#top-level), a short Markdown file about your environment
+(what depends on what, schedules, known noise), helps it judge.
 
 ## 7. See what it would have found
 

@@ -82,10 +82,12 @@ the tag `detective`.
 
 People mark a finding `useful`, `noise` or `wrong-cause`, with an optional note, in the [web UI](web-ui.md), with
 [`detective feedback`](cli.md) or through the [API](api.md#findings-and-candidates). Triage of the same problem later,
-the same signal on the same thing by any detector, sees the label, not the note. Feedback is also what
+the same signal on the same thing by any detector, sees the label and the note of the latest three findings that have
+one. The note goes to the LLM [masked](redaction.md) like all it gets, but masks don't catch everything, such as a
+person's name, so leave out what the LLM's provider shouldn't see. Feedback is also what
 [`detective eval`](tuning.md#comparing-models-and-prompts) scores models and prompts against, and what suggests
-suppression rules. On a wrong cause, the note is the place for the real one, if you know it: `detective eval` shows it
-beside a model's new explanation of the same finding.
+suppression rules. On a wrong cause, the note is the place for the real one, if you know it: later triage sees it, and
+`detective eval` shows it beside a model's new explanation of the same finding.
 
 Noise also acts at once on a finding that notified, or would have in shadow mode: `detective run` reads the feedback on
 its open findings each evaluation, wherever it was given, resolves the finding's alert and holds its candidate back at
