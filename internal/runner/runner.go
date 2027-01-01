@@ -50,8 +50,10 @@ import (
 
 // Startup history for the log template catalogue: a week the first time, a day after that to rebuild rates.
 const (
-	firstSeed      = 7 * 24 * time.Hour
-	laterSeed      = 24 * time.Hour
+	firstSeed = 7 * 24 * time.Hour
+	laterSeed = 24 * time.Hour
+	// seedShare is the most of Loki's time a later start's history read takes: Loki has others to answer.
+	seedShare      = 0.5
 	saveStateEvery = 10 * time.Minute
 	// saveBaselinesEvery is how often the signals' history is saved besides at a stop, for a crash to cost little
 	// to read again. It's megabytes, so it's saved seldom.
@@ -568,36 +570,14 @@ func (r *Runner) setup(ctx context.Context) error {
 			r.intake.SetClasses(classes)
 			r.intake.Wait = classifyWait
 		}
-		seedFrom := now.Add(-firstSeed)
 		if len(templates) > 0 {
-			seedFrom = now.Add(-laterSeed)
-			// Rates an earlier run saved spare reading the day again: only what it hadn't read yet.
-			snaps, err := r.st.Snapshots(ctx, detect.IntakeSnapshot)
-			if err != nil {
-				return err
-			}
-			var snap detect.Snapshot
-			if len(snaps) > 0 {
-				snap = snaps[0]
-			}
-			if readTo, why := r.intake.RestoreSnapshot(snap); why != "" {
-				r.logs.intake.InfoContext(ctx, "log rates not restored", "reason", why)
-			} else {
-				seedFrom = later(seedFrom, readTo)
-				r.logs.intake.InfoContext(ctx, "log rates restored", "read_to", readTo.UTC())
-			}
+			// A later start leaves Loki time for everyone else. The first doesn't rest: its read is the longest, and it's
+			// the one somebody waits for.
+			r.intake.History = logsQ.Paced(&query.Pace{Share: seedShare, Log: r.logs.query})
 		}
-		seed := now.Sub(seedFrom)
-		r.logs.intake.InfoContext(ctx, "reading log history to learn templates and their rates", "hours", seed.Hours(), "scopes", len(cfg.Scopes))
-		started := time.Now()
-		hctx, span := tracing.Start(ctx, "read log history", trace.WithAttributes(attribute.Float64("detective.hours", seed.Hours())))
-		err = r.intake.Seed(hctx, seedFrom, now.Add(-time.Duration(cfg.Detect.Lag)))
-		span.SetAttributes(tracing.Lines.Int(r.intake.Lines), tracing.Templates.Int(r.intake.Templates()))
-		tracing.End(span, &err)
-		if err != nil {
+		if err := r.readLogHistory(ctx, now, len(templates) == 0); err != nil {
 			return err
 		}
-		r.logs.intake.InfoContext(ctx, "log history read", "lines", r.intake.Lines, "templates", r.intake.Templates(), "duration", time.Since(started).Round(time.Second))
 		r.saveState(ctx)
 	}
 

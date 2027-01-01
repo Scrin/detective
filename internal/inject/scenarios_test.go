@@ -891,7 +891,7 @@ func TestRestartFromSnapshots(t *testing.T) {
 	for _, r := range []run{warm, cold} {
 		r.intake.Restore(templates, known)
 	}
-	readTo, why := warm.intake.RestoreSnapshot(rates)
+	readTo, _, why := warm.intake.RestoreSnapshot(rates)
 	if why != "" {
 		t.Fatal(why)
 	}

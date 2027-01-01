@@ -203,7 +203,7 @@ func TestIntakeRestartFromSnapshot(t *testing.T) {
 	}
 
 	warm := newIntake()
-	readTo, why := warm.RestoreSnapshot(snap)
+	readTo, _, why := warm.RestoreSnapshot(snap)
 	if why != "" || !readTo.Equal(restart) {
 		t.Fatalf("restored to %v: %q", readTo, why)
 	}
@@ -220,12 +220,6 @@ func TestIntakeRestartFromSnapshot(t *testing.T) {
 	}
 	if res := evaluate(t, cold, restart, day.Add(24*time.Hour)); len(res.Opened) != 2 {
 		t.Errorf("restarted by reading a day, opened %+v; the test wants the usual burst at 09:00 to look high too", res.Opened)
-	}
-
-	// Rates from other scopes aren't used.
-	other := detect.NewIntake(settings(), src, []config.Scope{{Name: "all", Logs: `{host="b"}`}}, inventory.NewMapping(config.Entities{Preset: "compose"}))
-	if _, why := other.RestoreSnapshot(snap); why != "the scopes or the entity settings changed" {
-		t.Errorf("rates restored into other scopes: %q", why)
 	}
 }
 

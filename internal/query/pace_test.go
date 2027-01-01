@@ -80,3 +80,24 @@ func TestPace(t *testing.T) {
 		t.Error("no pace waits")
 	}
 }
+
+// TestPaced: the paced copy rests after each request, and both take turns, so Loki still gets one query at a time.
+func TestPaced(t *testing.T) {
+	l := NewLogs(nil)
+	p := l.Paced(&Pace{Share: 0.5})
+	if l.Pace != nil || p.Pace == nil {
+		t.Errorf("the original's pace: %+v, the copy's: %+v", l.Pace, p.Pace)
+	}
+	if err := p.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	busy, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := l.acquire(busy); err == nil {
+		t.Error("the original got a turn during the copy's")
+	}
+	p.release()
+	if err := l.acquire(t.Context()); err != nil {
+		t.Error(err)
+	}
+}

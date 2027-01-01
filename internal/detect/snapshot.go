@@ -10,12 +10,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/Scrin/detective/internal/config"
 	"github.com/Scrin/detective/internal/inventory"
+	"github.com/Scrin/detective/internal/tracing"
 )
 
 // Snapshot is saved state a restart needs not to read again: a signal's baseline history, or what the log intake
@@ -281,6 +284,10 @@ type intakeState struct {
 	ReadTo time.Time
 	Counts map[string]map[int64]int
 	Recent map[string][]time.Time
+	// Queries are the scopes' queries the counts come from, and Entities the fingerprint of how streams mapped onto
+	// entities, for a run with other scopes to keep what still holds. Snapshots from before them have neither.
+	Queries  []string
+	Entities string
 }
 
 // fingerprint names the settings the intake's counts depend on: the scopes and how streams map onto entities.
@@ -296,10 +303,22 @@ func (in *Intake) fingerprint() string {
 	}{snapshotFormat, scopes, in.mapping.For(inventory.SourceLoki)})
 }
 
+// entitiesFingerprint names the settings that name the counts' entity groups: with others, no count is any use.
+func (in *Intake) entitiesFingerprint() string {
+	return hash(struct {
+		Format  int
+		Mapping inventory.MappingFor
+	}{snapshotFormat, in.mapping.For(inventory.SourceLoki)})
+}
+
 // Snapshot returns what the intake learned of its templates' usual rates and how far it read, for a restart to
 // start from. The templates themselves are saved with State.
 func (in *Intake) Snapshot() (Snapshot, error) {
-	data, err := encode(intakeState{ReadTo: in.readTo, Counts: in.counts, Recent: in.recent})
+	st := intakeState{ReadTo: in.readTo, Counts: in.counts, Recent: in.recent, Entities: in.entitiesFingerprint()}
+	for _, s := range in.scopes {
+		st.Queries = append(st.Queries, s.Logs)
+	}
+	data, err := encode(st)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -307,30 +326,71 @@ func (in *Intake) Snapshot() (Snapshot, error) {
 }
 
 // RestoreSnapshot loads the usual rates an earlier run learned, after Restore loaded its templates, and returns how
-// far that run read, from where Seed should go on. It returns why not when snap was made with other settings, or
-// can't be read: Seed then reads the history it always has.
-func (in *Intake) RestoreSnapshot(snap Snapshot) (time.Time, string) {
-	switch {
-	case snap.Name == "":
-		return time.Time{}, "no saved rates"
-	case snap.Fingerprint != in.fingerprint():
-		return time.Time{}, "the scopes or the entity settings changed"
+// far that run read, from where Seed should go on, and the scopes it didn't read as they are now: new ones, and ones
+// whose query changed. SeedScopes reads the history of those. It returns why not when the entity settings changed
+// since snap was made, or it can't be read: Seed then reads the history it always has.
+func (in *Intake) RestoreSnapshot(snap Snapshot) (readTo time.Time, unread []config.Scope, why string) {
+	if snap.Name == "" {
+		return time.Time{}, nil, "no saved rates"
 	}
 	var st intakeState
 	if err := decode(snap.Data, &st); err != nil {
-		return time.Time{}, "the saved rates can't be read: " + err.Error()
+		return time.Time{}, nil, "the saved rates can't be read: " + err.Error()
+	}
+	if snap.Fingerprint != in.fingerprint() {
+		switch {
+		case st.Entities == "":
+			return time.Time{}, nil, "the scopes or the entity settings changed"
+		case st.Entities != in.entitiesFingerprint():
+			return time.Time{}, nil, "the entity settings changed"
+		}
+		for _, s := range in.scopes {
+			if !slices.Contains(st.Queries, s.Logs) {
+				unread = append(unread, s)
+			}
+		}
 	}
 	if st.ReadTo.IsZero() {
-		return time.Time{}, "the saved rates were never read up to anywhere"
+		return time.Time{}, nil, "the saved rates were never read up to anywhere"
 	}
-	for k, v := range st.Counts {
-		in.counts[k] = v
-	}
-	for k, v := range st.Recent {
-		in.recent[k] = v
+	// A template that stopped coming, as when its scope was taken out, goes once its last count is too old to matter.
+	oldest := st.ReadTo.Unix()/3600 - rateDays*24
+	for k, hours := range st.Counts {
+		maps.DeleteFunc(hours, func(h int64, _ int) bool { return h < oldest })
+		if len(hours) > 0 {
+			in.counts[k] = hours
+			if rec := st.Recent[k]; len(rec) > 0 {
+				in.recent[k] = rec
+			}
+		}
 	}
 	in.readTo = st.ReadTo
-	return st.ReadTo, ""
+	return st.ReadTo, unread, ""
+}
+
+// SeedScopes reads the history of scopes from `from` to `to`, and adds their templates and rates to what
+// RestoreSnapshot loaded, without raising signals. to is where Seed goes on with every scope.
+func (in *Intake) SeedScopes(ctx context.Context, scopes []config.Scope, from, to time.Time) error {
+	counts, recent := in.counts, in.recent
+	in.counts, in.recent = map[string]map[int64]int{}, map[string][]time.Time{}
+	err := in.read(tracing.Bulk(ctx), scopes, from, to, &Result{}, false)
+	// The earlier run may have counted some of these lines: a scope whose query changed took part of them, or all. An
+	// hour both counted keeps the higher count, as their sum would count lines twice.
+	for k, hours := range in.counts {
+		if counts[k] == nil {
+			counts[k] = map[int64]int{}
+		}
+		for h, n := range hours {
+			counts[k][h] = max(counts[k][h], n)
+		}
+	}
+	for k, rec := range in.recent {
+		if old := recent[k]; len(old) == 0 || rec[len(rec)-1].After(old[len(old)-1]) || len(rec) > len(old) {
+			recent[k] = rec
+		}
+	}
+	in.counts, in.recent = counts, recent
+	return err
 }
 
 func later(a, b time.Time) time.Time {

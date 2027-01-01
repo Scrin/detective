@@ -73,10 +73,17 @@ Detective saves each signal's baseline history in its store (every 6 hours and w
 its log templates' usual rates (every 10 minutes and when it stops). A restart reads only what's newer, instead of two
 weeks of history from the metrics store and Loki and a day of log lines.
 
-- History saved with other settings, such as a changed signal query, scope or entity label lists of the signal's own
+- A signal's history saved with other settings, such as a changed query or entity label lists of the signal's own
   source, is read again whole; so is all of it when the store is empty. Another source's label lists don't count: a
   log signal's history stays when only the metrics' lists change. On a stack with about 1,700 series of two weeks, the
   saved history is at most about 20 MB.
+- Adding, changing or removing a [scope](configuration.md#scopes) keeps the rates learned from the others. The start
+  after it reads the last day of log lines of the new or changed scopes only, and the week before builds up as
+  Detective runs: until then, an error they have most weeks but not that day can look new. Changed label lists for
+  Loki name other entities, so then the last day of every scope is read. The first start with a version after v0.6.0
+  keeps the rates only when the scopes are the same as before; change them at a later one.
+- Apart from the very first start, which reads a week of log lines, a start rests as long after each request for log
+  lines as the request took, to leave Loki time for others.
 - Upgrading from v0.4.0 to a version after v0.5.0 reads the history whole once; upgrading to v0.4.1 or v0.5.0 first
   avoids it. From v0.3.0 or earlier, it's read whole once either way.
 - A stop in the middle of an evaluation ends its reads, and gives it 3 seconds to save, show and send what it found:

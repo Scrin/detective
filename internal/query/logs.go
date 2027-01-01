@@ -99,6 +99,13 @@ func (l *Logs) LabelValues(ctx context.Context, label, selector string, start, e
 	}, BackendLoki, "label_values", q, start, end)
 }
 
+// Paced returns a query layer over the same source whose requests keep pace p, and wait their turn with l's.
+func (l *Logs) Paced(p *Pace) *Logs {
+	c := *l
+	c.Pace = p
+	return &c
+}
+
 func (l *Logs) acquire(ctx context.Context) error {
 	select {
 	case l.sem <- struct{}{}:

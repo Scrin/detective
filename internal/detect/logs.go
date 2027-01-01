@@ -118,8 +118,10 @@ type LineSource interface {
 // Intake reads the scopes' log lines and turns them into signals: signature hits, templates never seen before, and
 // error templates far above their usual rate.
 type Intake struct {
-	set     Settings
-	src     LineSource
+	set Settings
+	src LineSource
+	// History, when set, is where Seed and SeedScopes read instead, such as one that rests between its requests.
+	History LineSource
 	scopes  []config.Scope
 	mapping inventory.Mapping
 	miner   *logmine.Miner
@@ -378,7 +380,7 @@ func (in *Intake) Seed(ctx context.Context, from, to time.Time) error {
 	ctx = tracing.Bulk(ctx)
 	in.warm = to
 	var res Result
-	if err := in.read(ctx, from, to, &res, false); err != nil {
+	if err := in.read(ctx, in.scopes, from, to, &res, false); err != nil {
 		return err
 	}
 	in.readTo = later(in.readTo, to)
@@ -391,7 +393,7 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	if in.warm.IsZero() {
 		in.warm = from
 	}
-	if err := in.read(ctx, from, to, &res, true); err != nil {
+	if err := in.read(ctx, in.scopes, from, to, &res, true); err != nil {
 		res.Errors = append(res.Errors, err)
 	}
 	in.readTo = later(in.readTo, to)
@@ -406,24 +408,27 @@ func (in *Intake) Evaluate(ctx context.Context, from, to time.Time) Result {
 	return res
 }
 
-// read reads the scopes' lines from `from` up to `to` an hour at a time, so a week of history at startup never
-// sits in memory at once.
-func (in *Intake) read(ctx context.Context, from, to time.Time, res *Result, signal bool) error {
+// read reads scopes' lines from `from` up to `to` an hour at a time, so a week of history at startup never sits in
+// memory at once.
+func (in *Intake) read(ctx context.Context, scopes []config.Scope, from, to time.Time, res *Result, signal bool) error {
+	src, phase := in.src, "live"
+	if !signal {
+		phase = "history"
+		if in.History != nil {
+			src = in.History
+		}
+	}
 	for start := from; start.Before(to); start = start.Add(readChunk) {
 		end := start.Add(readChunk)
 		if end.After(to) {
 			end = to
 		}
 		limit := max(1, int(end.Sub(start).Minutes())) * maxLinesPerMinute
-		for _, sc := range in.scopes {
-			phase := "live"
-			if !signal {
-				phase = "history"
-			}
+		for _, sc := range scopes {
 			sctx, span := tracing.Start(ctx, "read logs "+sc.Name, trace.WithAttributes(tracing.LogScope.String(sc.Name), tracing.Phase.String(phase),
 				tracing.From.String(start.UTC().Format(time.RFC3339)), tracing.To.String(end.UTC().Format(time.RFC3339))))
 			started := time.Now()
-			lines, truncated, err := in.src.Lines(sctx, sc.Logs, start, end, limit)
+			lines, truncated, err := src.Lines(sctx, sc.Logs, start, end, limit)
 			if err != nil {
 				tracing.Fail(span, err)
 				span.End()
