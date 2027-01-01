@@ -43,6 +43,16 @@ func (r *Runner) hold(ctx context.Context, c correlate.Candidate, s *correlate.S
 	return s.Action == config.SuppressSkipTriage
 }
 
+// markOrdinary marks the open candidates with what the trial rule for ordinary bursts would do with them, when it's on.
+func (r *Runner) markOrdinary(ctx context.Context, now time.Time) {
+	if r.cfg.Detect.OrdinaryBursts != config.OrdinaryMark {
+		return
+	}
+	for _, c := range r.corr.MarkOrdinary(now, settleFor, func(s detect.Signal) (detect.Precedent, bool) { return r.engine.Precedent(s, now) }) {
+		r.logs.correlate.DebugContext(ctx, "ordinary burst marked", "candidate", c.ID, "outcome", c.Ordinary.Outcome(), "why", c.Ordinary.Why)
+	}
+}
+
 // releaseHeld queues the triage of each open candidate that skipped it under a rule that no longer holds it back: a
 // signal no rule matches joined it, or the rule ended. One that's still held stays out of triage.
 func (r *Runner) releaseHeld(ctx context.Context, now time.Time, open []correlate.Candidate) {

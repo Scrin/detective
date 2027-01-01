@@ -116,6 +116,10 @@ func TestAPI(t *testing.T) {
 	f := finding.New(c, cs)
 	f.TraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	f.Judgement, f.JudgedAt, f.Signals, f.Added = 2, t0.Add(8*time.Minute), finding.SignalIDs(c), []string{c.Signals[1].ID}
+	c.Ordinary = &correlate.Ordinary{
+		From: t0, Released: t0.Add(4 * time.Minute),
+		Why: "rate/41 (host=db1.example.com/container_name=postgres) isn't a burst: the template detector found it.",
+	}
 	c.End = c.LastActive // the candidate ended later, without its finding: a restart before Detective ended both
 	if err := st.SaveCandidate(ctx, c, 42, t0); err != nil {
 		t.Fatal(err)

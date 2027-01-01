@@ -14,7 +14,9 @@ default; `server.web_ui: true` turns it on.
   resolved before the finding ended, when and why: judged again, checked again while it fired, or marked noise, which
   also holds the problem back at that severity; one the daily cap holds back says since when ([Notifications](notifications.md#alertmanager)). Keyboard shortcuts cover the whole review.
 - **Candidates:** what detection found before triage, including the candidates without a finding: those waiting for
-  triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured.
+  triage, those Detective wasn't running to triage, and every candidate when Detective has no LLM configured. With
+  [`detect.ordinary_bursts: mark`](correlation.md#ordinary-bursts-on-trial), a candidate's page and its finding's say
+  what the rule on trial would have done with it.
 - **Overview:** what Detective found over a period and how well it judged it:
   - a funnel from signals to notifications;
   - findings and signals a day;

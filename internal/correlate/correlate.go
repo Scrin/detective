@@ -73,6 +73,9 @@ type Candidate struct {
 	// another candidate, which would end its alert while the other was judged again and notified the same problem
 	// afresh. Candidates a signal links it with are folded into it instead. MarkNotified sets it.
 	Notified bool `json:"notified,omitempty"`
+	// Ordinary is what the trial rule for ordinary bursts would do with the candidate, when it's on and a burst opened
+	// the candidate. MarkOrdinary sets it.
+	Ordinary *Ordinary `json:"ordinary,omitempty"`
 }
 
 // Suppression is a suppression rule holding a candidate back: its name, its action (quiet or skip_triage) and its

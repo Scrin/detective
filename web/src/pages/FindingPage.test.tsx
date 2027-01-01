@@ -176,6 +176,13 @@ describe('FindingPage', () => {
     expect(screen.getByText(/<ip:3f2a9c>/)).toBeInTheDocument()
   })
 
+  it('says when the trial rule for ordinary bursts would have triaged it after all, and why', async () => {
+    mockApi()
+    renderAt(`/findings/${fixtures.detail.finding.short_id}`)
+    expect(await screen.findByText(/would have held this back at first, and triaged it from/)).toBeInTheDocument()
+    expect(screen.getByText(/isn't a burst: the template detector found it/)).toBeInTheDocument()
+  })
+
   it('says whether a finding needs a verdict, and helps choose one', async () => {
     mockApi()
     renderAt(`/findings/${fixtures.detail.finding.short_id}`)

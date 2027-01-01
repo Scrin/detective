@@ -85,6 +85,7 @@ type metrics struct {
 	alertsResolved   *prometheus.CounterVec
 	enrichments      *prometheus.CounterVec
 	suppressed       *prometheus.CounterVec
+	ordinary         *prometheus.CounterVec
 	loggedLines      *prometheus.CounterVec
 	ready            prometheus.Gauge
 	startSeconds     prometheus.Gauge
@@ -239,6 +240,10 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 			Name: "detective_suppressed_total",
 			Help: "Candidates a suppression rule held back, by rule and action: quiet (judged, never notifies) or skip_triage (not judged).",
 		}, []string{"rule", "action"}),
+		ordinary: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "detective_ordinary_bursts_total",
+			Help: "Ended candidates a burst opened, by what the trial rule for ordinary bursts would have done: held (never triaged), released (triaged later) or judged (as without it).",
+		}, []string{"outcome"}),
 		loggedLines: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "detective_logged_lines_total", Help: "Lines Detective logged, by level and component (none for lines without one).",
 		}, []string{"level", "component"}),
@@ -415,6 +420,7 @@ func newMetrics(reg *prometheus.Registry) *metrics {
 	f(m.alertsResolved)
 	f(m.enrichments)
 	f(m.suppressed)
+	f(m.ordinary)
 	f(m.loggedLines)
 	f(m.ready)
 	f(m.startSeconds)
@@ -511,6 +517,9 @@ func (m *metrics) zero(cfg *config.Config) {
 		correlate.LinkRelatedEntity, correlate.LinkHostLevel, correlate.LinkWave, correlate.LinkAlert,
 	})
 	zeroCounters(m.linksRefused, []string{correlate.RefusedJoinOnly, correlate.RefusedNoScope, correlate.RefusedSealed, correlate.RefusedNotified})
+	if cfg.Detect.OrdinaryBursts == config.OrdinaryMark {
+		zeroCounters(m.ordinary, []string{correlate.OrdinaryHeld, correlate.OrdinaryReleased, correlate.OrdinaryJudged})
+	}
 	for _, s := range cfg.Suppress {
 		zeroCounters(m.suppressed, []string{s.Name}, []string{s.Action})
 	}

@@ -32,6 +32,29 @@ When signals it didn't have join a candidate after its verdict, it's judged agai
 a signal that would join it opens a candidate of its own, which is judged, and only the candidate's own signals still
 come back to it, such as after a restart.
 
+## Ordinary bursts, on trial
+
+A baseline compares a value with its usual range at the same time of day, so a burst that comes most days at a
+different hour, such as a batch job's or a bot's, is a signal every time. A rule to hold such bursts back from triage
+is on trial. [`detect.ordinary_bursts: mark`](configuration.md#detect) notes on each candidate what the rule would do,
+and changes nothing: the candidate is triaged as ever, and the LLM isn't told.
+
+The rule is about candidates opened by a burst: a signal of the deviation or shift detector. It would hold one back
+while all of this is true:
+
+- **As high as usual:** on at least 4 of the 7 days before, at any hour, the series went at least 80% as far from the
+  burst's usual value, the same way.
+- **As long as usual:** the burst hasn't stayed that far for longer at a stretch than the longest on those days.
+- **Little else with it:** every signal that could open a candidate is such a burst, none is critical on its own, and
+  at most two others, such as the learned models', joined as evidence.
+
+Heights and lengths are read from the baselines' history in memory, at its step of 5 minutes or more, and cost no
+queries. With fewer than 7 [`baseline_days`](configuration.md#detect) it sees only that many days.
+
+When one of these stops being true, the rule would send the candidate to triage from then on. The candidate's and the
+finding's pages say what the rule would do and why, and `detective_ordinary_bursts_total` counts the outcomes. To judge
+the rule, compare its marks with the verdicts and your feedback: an anomaly it would have held back is a miss.
+
 ## Restarts
 
 Open candidates are saved, and carry on after a restart with their findings and annotations; see

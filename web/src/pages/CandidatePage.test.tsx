@@ -81,6 +81,26 @@ describe('CandidatePage', () => {
     expect(await screen.findByText(/Sealed: its finding has had all the judgements it gets/)).toBeInTheDocument()
   })
 
+  it('says what the trial rule for ordinary bursts would do, and nothing without it', async () => {
+    const d = fixtures.candidate
+    const ordinary = { from: d.candidate.start, held: true, why: 'span_latency went as far on 5 of the 7 days before.' }
+    mockApi({ candidate: { ...d, candidate: { ...d.candidate, end: d.candidate.last_active, ordinary } } })
+    const { unmount } = renderAt(`/candidates/${d.short_id}`)
+    expect(await screen.findByText(/would have held this back: it would never have been judged/)).toBeInTheDocument()
+    expect(screen.getByText(/on 5 of the 7 days before/)).toBeInTheDocument()
+    unmount()
+
+    mockApi({ candidate: { ...d, candidate: { ...d.candidate, end: undefined, ordinary } } })
+    const open = renderAt(`/candidates/${d.short_id}`)
+    expect(await screen.findByText(/would hold this back from triage so far/)).toBeInTheDocument()
+    open.unmount()
+
+    mockApi({ candidate: { ...d, candidate: { ...d.candidate, ordinary: undefined } } })
+    renderAt(`/candidates/${d.short_id}`)
+    expect(await screen.findByText('Last active')).toBeInTheDocument()
+    expect(screen.queryByText('Ordinary burst?')).not.toBeInTheDocument()
+  })
+
   it('marks a finding a quiet rule kept from notifying', async () => {
     const d = fixtures.candidate
     const rule = { rule: 'dev-box', action: 'quiet' as const, reason: 'a sandbox' }

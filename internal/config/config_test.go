@@ -120,8 +120,15 @@ func TestParseEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Timezone != "UTC" || !cfg.Notify.Shadow {
+	if cfg.Timezone != "UTC" || !cfg.Notify.Shadow || cfg.Detect.OrdinaryBursts != config.OrdinaryOff {
 		t.Errorf("defaults = %+v", cfg)
+	}
+	// off without quotes is the word, not YAML's false.
+	for _, mode := range []string{config.OrdinaryOff, config.OrdinaryMark} {
+		cfg, err := config.Parse([]byte("detect: { ordinary_bursts: "+mode+" }\n"), ".")
+		if err != nil || cfg.Detect.OrdinaryBursts != mode {
+			t.Errorf("ordinary_bursts %s: %v", mode, err)
+		}
 	}
 }
 
@@ -194,6 +201,7 @@ func TestParseErrors(t *testing.T) {
 		{"join_only not a regular expression", "sources: { prometheus: { url: https://m } }\nmetricml: { enabled: true, join_only: ['go_(gc'] }\n", "join_only \"go_(gc\" isn't a regular expression"},
 		{"trace errors lasting no time", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { enabled: true, sustained_for: 10s } } }\n", "traces.open.sustained_for: must be at least 1m"},
 		{"trace errors lasting in no minutes", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { min_minutes: 0 } } }\n", "traces.open.min_minutes: must be at least 1"},
+		{"an unknown way with ordinary bursts", "detect: { ordinary_bursts: hold }\n", `ordinary_bursts: must be off or mark, not "hold"`},
 		{"a negative cap of trace errors", "sources: { tempo: { url: https://t } }\ndetect: { traces: { open: { max_per_day: -1 } } }\n", "traces.open.max_per_day: must not be negative"},
 		{"push.enabled, gone", "metricml: { enabled: true, push: { enabled: true } }\n", "metricml.push.enabled is gone"},
 	} {

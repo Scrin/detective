@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { useCandidate, useSettings } from '../api/queries'
 import type { CandidateDetail, Finding, TriageState } from '../api/types'
 import { FeedbackBadge, NotifyMark, SeverityBadge, TriageMark } from '../components/badges'
+import { OrdinaryBurst } from '../components/OrdinaryBurst'
 import { Signals } from '../components/Signals'
 import { Timeline } from '../components/Timeline'
 import { ErrorBox, GrafanaLink, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
@@ -153,6 +154,7 @@ function CandidateView({ detail }: { detail: CandidateDetail }) {
               <p className="mt-1 text-zinc-300">{c.recurrence.map((d) => formatDay(d, tz)).join(', ')}</p>
             </Panel>
           )}
+          <OrdinaryBurst candidate={c} tz={tz} />
         </aside>
       </div>
     </div>

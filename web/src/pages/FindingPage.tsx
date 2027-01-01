@@ -21,6 +21,7 @@ import {
   VerdictBadge,
   feedbackLabels,
 } from '../components/badges'
+import { OrdinaryBurst } from '../components/OrdinaryBurst'
 import { Signals } from '../components/Signals'
 import { Timeline } from '../components/Timeline'
 import { ErrorBox, GrafanaLink, Kbd, Loading, Pair, Panel, grafanaTitle } from '../components/ui'
@@ -322,6 +323,7 @@ function FindingView({ detail, next, goNext }: { detail: Detail; next?: Finding;
               </p>
             </Panel>
           )}
+          <OrdinaryBurst candidate={detail.candidate} tz={tz} />
           <Panel title="Earlier occurrences">
             {detail.past.length === 0 ? (
               <p className="text-xs text-zinc-500">None for the same problem.</p>

@@ -97,6 +97,7 @@ detect:
   horizon: 24h # how far ahead saturation forecasts look
   critical_within: 4h # a forecast to exhaustion this close justifies critical on its own
   # disable: [span_requests]   # shipped catalogue signals to skip; `detective backtest` shows what each finds
+  # ordinary_bursts: mark   # a rule on trial: notes which bursts are as high and long as most days', and changes nothing
   # New kinds of error in traces, with sources.tempo. Their signals join other candidates; open lets one that lasts, such
   # as a job that keeps failing, open its own. detective_trace_errors_lasting_total counts what it would open.
   # traces:

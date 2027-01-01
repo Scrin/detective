@@ -761,6 +761,7 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 	active = append(active, r.metricml.active()...)
 	active = append(active, r.alerts.active()...)
 	r.corr.Refresh(active)
+	r.markOrdinary(cctx, to)
 	cspan.SetAttributes(attribute.Int("detective.signals.opened", len(res.Opened)), attribute.Int("detective.signals.closed", len(res.Closed)),
 		attribute.Int("detective.changes", len(res.Changes)), attribute.Int("detective.candidates.opened", len(opened)),
 		attribute.Int("detective.candidates.closed", len(closed)), attribute.Int("detective.candidates.merged", len(merged)))
@@ -839,6 +840,10 @@ func (r *Runner) tick(ctx context.Context, from, to time.Time) {
 		r.endFinding(ctx, c.ID, c.End, to)
 		r.summary.closed++
 		r.m.candidateSignals.Observe(float64(len(c.Signals)))
+		if c.Ordinary != nil {
+			r.m.ordinary.WithLabelValues(c.Ordinary.Outcome()).Inc()
+			r.logs.correlate.InfoContext(ctx, "ordinary burst rule tried", "candidate", c.ID, "outcome", c.Ordinary.Outcome(), "why", c.Ordinary.Why)
+		}
 		r.metricml.closed(c)
 		span.AddEvent("candidate closed", trace.WithAttributes(tracing.Candidate.String(c.ID)))
 		r.logs.correlate.InfoContext(ctx, "candidate closed", "id", c.ID, "title", c.Title, "minutes", c.End.Sub(c.Start).Minutes(),

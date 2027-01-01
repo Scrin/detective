@@ -55,6 +55,12 @@ const (
 	RestartCounter   = "counter"
 )
 
+// What detect.ordinary_bursts can be.
+const (
+	OrdinaryOff  = "off"
+	OrdinaryMark = "mark"
+)
+
 // Units a signal's values can have; they only change how values are written in summaries.
 var Units = []string{"", "ratio", "bytes", "seconds", "cores", "per_second", "count"}
 
@@ -76,6 +82,9 @@ type Detect struct {
 	CriticalWithin model.Duration `yaml:"critical_within"`
 	// Disable lists shipped catalogue signals to skip.
 	Disable []string `yaml:"disable"`
+	// OrdinaryBursts is the trial rule for bursts that are ordinary for their series: OrdinaryOff, or OrdinaryMark to
+	// mark the candidates it would hold back from triage, changing nothing else.
+	OrdinaryBursts string `yaml:"ordinary_bursts"`
 	// Traces is the detector of new kinds of error in traces (internal/traces).
 	Traces DetectTraces `yaml:"traces"`
 }
@@ -124,6 +133,7 @@ func DefaultDetect() Detect {
 		Persist:        DefaultPersist,
 		Horizon:        model.Duration(DefaultHorizon),
 		CriticalWithin: model.Duration(DefaultCriticalWithin),
+		OrdinaryBursts: OrdinaryOff,
 		Traces: DetectTraces{
 			KnownDays: 7, CloseAfter: model.Duration(30 * time.Minute),
 			Open: DetectTracesOpen{SustainedFor: model.Duration(15 * time.Minute), MinMinutes: 5, MaxPerDay: 3},
@@ -150,6 +160,9 @@ func (d *Detect) validate() error {
 	}
 	if d.Horizon <= 0 || d.CriticalWithin <= 0 || d.CriticalWithin > d.Horizon {
 		errs = append(errs, errors.New("horizon and critical_within: must be positive, and critical_within no longer than horizon"))
+	}
+	if d.OrdinaryBursts != OrdinaryOff && d.OrdinaryBursts != OrdinaryMark {
+		errs = append(errs, fmt.Errorf("ordinary_bursts: must be %s or %s, not %q", OrdinaryOff, OrdinaryMark, d.OrdinaryBursts))
 	}
 	if d.Traces.KnownDays < 1 || d.Traces.KnownDays > 90 {
 		errs = append(errs, errors.New("traces.known_days: must be between 1 and 90"))

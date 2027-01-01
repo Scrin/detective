@@ -220,6 +220,18 @@ export interface Candidate {
   /** Set when its finding has notified, or would have in shadow mode: it's never folded into another candidate, which
    * would end its alert; candidates linked with it are folded into it instead. */
   notified?: boolean
+  /** What the trial rule for ordinary bursts would do with it, with detect.ordinary_bursts on. */
+  ordinary?: Ordinary
+}
+
+/** What the trial rule for ordinary bursts would do with a candidate a burst opened; it changes nothing. */
+export interface Ordinary {
+  from: string
+  /** It would hold the candidate back from triage, so far or to its end. */
+  held: boolean
+  /** When it would have triaged the candidate after all, having held it back at first. */
+  released?: string
+  why: string
 }
 
 export interface Evidence {

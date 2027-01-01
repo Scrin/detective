@@ -258,7 +258,13 @@
     "recurrence": [
       "2026-11-03T09:35:00Z"
     ],
-    "title": "p95 latency of checkout rose (+1 related)"
+    "title": "p95 latency of checkout rose (+1 related)",
+    "ordinary": {
+      "from": "2026-11-06T09:35:00Z",
+      "held": false,
+      "released": "2026-11-06T09:39:00Z",
+      "why": "rate/41 (host=db1.example.com/container_name=postgres) isn't a burst: the template detector found it."
+    }
   },
   "earlier": [
     {
